@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"errors"
 	"hash/fnv"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"sort"
@@ -23,6 +24,7 @@ import (
 	"time"
 
 	"zoraxy-waf-plugin/internal/events"
+	"zoraxy-waf-plugin/internal/fieldscope"
 )
 
 const (
@@ -46,17 +48,26 @@ type Rule struct {
 // same method, same path pattern. One request that trips four XSS rules is
 // one finding with four rules, not four findings.
 type Finding struct {
-	Method    string    `json:"method"`
-	Path      string    `json:"path"`    // pattern: ID-like path segments shown as *
-	Example   string    `json:"example"` // newest concrete path
-	Rules     []Rule    `json:"rules"`
-	Count     int       `json:"count"`
-	WithLogin int       `json:"with_login"`        // requests that carried a login
-	Clients   []uint64  `json:"clients,omitempty"` // hashed client IPs (distinct, capped)
-	FirstSeen time.Time `json:"first_seen"`
-	LastSeen  time.Time `json:"last_seen"`
-	EventID   string    `json:"event_id,omitempty"`  // newest event
-	Dismissed bool      `json:"dismissed,omitempty"` // operator marked it as an attack
+	// LimitKind is set only for newly opted-in inspection policy findings.
+	// Historical attack findings and their auth classification are unchanged.
+	LimitKind        string    `json:"limit_kind,omitempty"`
+	MaxURLFields     int       `json:"max_url_fields,omitempty"`
+	MaxBodyFields    int       `json:"max_body_fields,omitempty"`
+	MaxBodyBytes     int       `json:"max_body_bytes,omitempty"`
+	ContentClass     string    `json:"content_class,omitempty"`
+	CountsIncomplete bool      `json:"counts_incomplete,omitempty"`
+	Method           string    `json:"method"`
+	Path             string    `json:"path"`    // pattern: ID-like path segments shown as *
+	Example          string    `json:"example"` // newest concrete path
+	Rules            []Rule    `json:"rules"`
+	Count            int       `json:"count"`
+	WithLogin        int       `json:"with_login"`        // requests that carried a login
+	Local            int       `json:"local,omitempty"`   // requests from a private network: the operator's own automation, not a scanner
+	Clients          []uint64  `json:"clients,omitempty"` // hashed client IPs (distinct, capped)
+	FirstSeen        time.Time `json:"first_seen"`
+	LastSeen         time.Time `json:"last_seen"`
+	EventID          string    `json:"event_id,omitempty"`  // newest event
+	Dismissed        bool      `json:"dismissed,omitempty"` // operator marked it as an attack
 }
 
 // HasRule reports whether the finding contains rule id.
@@ -190,11 +201,18 @@ func (s *Store) ObservePath(key, path string, login bool, now time.Time) {
 // (same as exception suggestions).
 func (s *Store) Record(key string, ev events.Event, login bool) {
 	sugg := events.Suggest(ev)
+	msg := map[int]string{}
 	if len(sugg) == 0 {
-		return
+		if len(ev.Matches) > 0 {
+			return // scoring and correlation rules only
+		}
+		// An engine that decides without naming rules (CrowdSec): the
+		// finding holds the host until someone looks at it.
+		sugg = []events.Suggestion{{RuleID: NoRuleID}}
+		msg[NoRuleID] = "Blocked by the engine without rule details: allow it in the engine's own settings, or mark it as an attack"
 	}
 	client := hashIP(ev.ClientIP)
-	msg := map[int]string{}
+	local := IsLocalEvent(ev)
 	for _, m := range ev.Matches {
 		if msg[m.RuleID] == "" {
 			msg[m.RuleID] = m.Message
@@ -221,7 +239,13 @@ func (s *Store) Record(key string, ev events.Event, login bool) {
 		f = &Finding{Method: ev.Method, Path: pattern, FirstSeen: ev.Time, Rules: []Rule{}}
 		h.Findings[k] = f
 	}
+	// New evidence reopens a finding marked as attack: it was decided without
+	// a login, or a rule it never showed fires now on a request with one.
+	reopen := login && f.Dismissed && f.WithLogin == 0
 	for _, sg := range sugg {
+		if normalized, err := fieldscope.Normalize(sg.Argument); err == nil {
+			sg.Argument = normalized
+		}
 		known := false
 		for i, r := range f.Rules {
 			if r.ID == sg.RuleID && r.Argument == sg.Argument {
@@ -230,6 +254,7 @@ func (s *Store) Record(key string, ev events.Event, login bool) {
 			}
 		}
 		if !known {
+			reopen = reopen || login && f.Dismissed
 			if len(f.Rules) < maxRulesPerFinding {
 				f.Rules = append(f.Rules, Rule{ID: sg.RuleID, Message: clip(msg[sg.RuleID], 200), Argument: sg.Argument})
 			} else if login {
@@ -241,9 +266,17 @@ func (s *Store) Record(key string, ev events.Event, login bool) {
 	if login {
 		f.WithLogin++
 	}
-	f.Example = ev.Path
+	if local {
+		f.Local++
+	}
+	if reopen {
+		f.Dismissed = false
+	}
+	// The example shows a request with a login once there is one.
+	if login || f.WithLogin == 0 {
+		f.Example, f.EventID = ev.Path, ev.ID
+	}
 	f.LastSeen = ev.Time
-	f.EventID = ev.ID
 	if client != 0 && len(f.Clients) < maxClientsPerFinding && !contains(f.Clients, client) {
 		f.Clients = append(f.Clients, client)
 	}
@@ -441,9 +474,16 @@ func FindingKey(method, pattern string) string { return method + " " + pattern }
 // scanner, not marked) to make room for a finding with a login.
 func evictScanner(h *Host) bool {
 	victim := ""
-	for k, f := range h.Findings {
-		if f.WithLogin == 0 && !f.Dismissed && (victim == "" || f.LastSeen.Before(h.Findings[victim].LastSeen)) {
-			victim = k
+	// Scanners from the internet first; findings from the own network only
+	// when there are none (behind another proxy every client is private).
+	for _, local := range []bool{false, true} {
+		for k, f := range h.Findings {
+			if f.LimitKind == "" && f.WithLogin == 0 && (f.Local > 0) == local && !f.Dismissed && (victim == "" || f.LastSeen.Before(h.Findings[victim].LastSeen)) {
+				victim = k
+			}
+		}
+		if victim != "" {
+			break
 		}
 	}
 	if victim == "" {
@@ -522,7 +562,17 @@ func idLike(seg string) bool {
 	}
 }
 
+// ClientKey is shared by lifetime learning and stored-event evidence.
+// Historical hashes cannot be rewritten without retaining the original IPs.
+func ClientKey(ip string) string {
+	a, err := netip.ParseAddr(ip)
+	if err != nil {
+		return ""
+	}
+	return a.Unmap().String()
+}
 func hashIP(ip string) uint64 {
+	ip = ClientKey(ip)
 	if ip == "" {
 		return 0
 	}
@@ -561,4 +611,43 @@ func SortedKeys(h Host) []string {
 		return keys[i] < keys[j]
 	})
 	return keys
+}
+
+// NoRuleID stands for a detection without rule details; no exception
+// resolves it, only marking the finding as an attack.
+const NoRuleID = 0
+
+// maxLocalFindings: automation of the own network hits a few endpoints. More
+// findings from private addresses without a login mean Zoraxy sits behind
+// another proxy and sees no real client addresses; they hold nothing then.
+const maxLocalFindings = 10
+
+// LocalHolds reports whether findings from private addresses hold the host
+// (see maxLocalFindings).
+func LocalHolds(h Host) bool {
+	n := 0
+	for _, f := range h.Findings {
+		if f.Local > 0 && f.WithLogin == 0 && !f.Dismissed {
+			n++
+		}
+	}
+	return n <= maxLocalFindings
+}
+
+// IsLocal reports a client in a private, loopback or link-local network.
+// Learning and retained-event evidence must use the same definition.
+func IsLocal(ip string) bool {
+	a, err := netip.ParseAddr(ip)
+	a = a.Unmap()
+	return err == nil && (a.IsPrivate() || a.IsLoopback() || a.IsLinkLocalUnicast())
+}
+func isLocal(ip string) bool { return IsLocal(ip) }
+
+// IsLocalEvent says whether a request came from a private address. When the
+// core's answer and the address the trusted proxy appended disagree
+// (client_ip_claimed is set), one of them was chosen by the client and the
+// plugin cannot know which: the request counts as local only if both are.
+func IsLocalEvent(ev events.Event) bool {
+	// No marker means a pre-fix event whose stored address may be client-chosen.
+	return ev.ClientIPChecked && IsLocal(ev.ClientIP) && (ev.ClientIPClaimed == "" || IsLocal(ev.ClientIPClaimed))
 }

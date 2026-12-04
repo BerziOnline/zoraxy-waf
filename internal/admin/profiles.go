@@ -28,7 +28,16 @@ func registerProfiles(mux *http.ServeMux, s *service.Service) {
 		if !method(w, r, "GET") {
 			return
 		}
-		p, err := s.PreviewProfile(r.URL.Query().Get("host"), r.URL.Query().Get("id"))
+		var p service.ProfilePreview
+		var err error
+		if r.URL.Query().Get("source") == "community" {
+			p, err = s.PreviewCommunityProfile(r.URL.Query().Get("host"), r.URL.Query().Get("id"), r.URL.Query().Get("catalogue_token"))
+		} else if r.URL.Query().Get("source") == "" {
+			p, err = s.PreviewProfile(r.URL.Query().Get("host"), r.URL.Query().Get("id"))
+		} else {
+			http.Error(w, "Unknown profile source", 400)
+			return
+		}
 		if err != nil {
 			http.Error(w, "Profile unavailable", 422)
 			return
@@ -40,6 +49,8 @@ func registerProfiles(mux *http.ServeMux, s *service.Service) {
 			return
 		}
 		var req struct {
+			Source         string `json:"source"`
+			CatalogueToken string `json:"catalogue_token"`
 			Host           string `json:"host"`
 			ID             string `json:"id"`
 			Action         string `json:"action"`
@@ -52,10 +63,14 @@ func registerProfiles(mux *http.ServeMux, s *service.Service) {
 			http.Error(w, "Invalid profile request", 400)
 			return
 		}
+		if req.Source != "" && (req.Source != "community" || req.Action != "apply") {
+			http.Error(w, "Unknown profile source/action", 400)
+			return
+		}
 		before, _ := s.HostStatuses(0)
 		open := map[string]bool{}
 		for _, h := range before {
-			if h.Host == req.Host {
+			if h.Host == config.CanonicalHost(req.Host) {
 				for _, f := range h.Findings {
 					if f.Status == "open" {
 						open[f.Key] = true
@@ -67,7 +82,11 @@ func registerProfiles(mux *http.ServeMux, s *service.Service) {
 		var err error
 		switch req.Action {
 		case "apply":
-			saved, err = s.ApplyProfile(req.Host, req.ID, req.ConfirmMethods, req.Revision)
+			if req.Source == "community" {
+				saved, err = s.ApplyCommunityProfile(req.Host, req.ID, req.CatalogueToken, req.Revision)
+			} else {
+				saved, err = s.ApplyProfile(req.Host, req.ID, req.ConfirmMethods, req.Revision)
+			}
 		case "remove":
 			saved, err = s.RemoveProfile(req.Host, req.ID, req.Revision)
 		case "dismiss":
@@ -90,7 +109,7 @@ func registerProfiles(mux *http.ServeMux, s *service.Service) {
 		after, _ := s.HostStatuses(0)
 		resolved := []string{}
 		for _, h := range after {
-			if h.Host == req.Host {
+			if h.Host == config.CanonicalHost(req.Host) {
 				for _, f := range h.Findings {
 					if open[f.Key] && f.Status == "resolved" {
 						resolved = append(resolved, f.Key)

@@ -1,0 +1,284 @@
+{
+  "note": "Synthetic example findings for UI tests: paths and rule IDs are typical for these public apps; all counts, login/local shares and times are invented.",
+  "findings": [
+    {
+      "host": "authentik.home.example",
+      "method": "GET",
+      "path": "/if/flow/*/",
+      "rules": [
+        {
+          "argument": "state",
+          "id": 942100
+        },
+        {
+          "argument": "code_challenge",
+          "id": 942100
+        }
+      ],
+      "count": 3,
+      "with_login": 3,
+      "local": 3,
+      "last_seen": "2026-11-16T12:00:00Z"
+    },
+    {
+      "host": "authentik.home.example",
+      "method": "GET",
+      "path": "/application/o/authorize/",
+      "rules": [
+        {
+          "argument": "state",
+          "id": 942100
+        },
+        {
+          "argument": "code_challenge",
+          "id": 942100
+        }
+      ],
+      "count": 3,
+      "with_login": 0,
+      "local": 3,
+      "last_seen": "2026-11-07T09:00:00Z"
+    },
+    {
+      "host": "immich.home.example",
+      "method": "POST",
+      "path": "/api/download/info",
+      "rules": [
+        {
+          "argument": "json.archiveSize",
+          "id": 942220
+        }
+      ],
+      "count": 2,
+      "with_login": 2,
+      "last_seen": "2026-11-08T10:00:00Z"
+    },
+    {
+      "host": "immich.home.example",
+      "method": "GET",
+      "path": "/api/activities",
+      "rules": [
+        {
+          "argument": "",
+          "id": 920420
+        }
+      ],
+      "count": 40,
+      "with_login": 40,
+      "last_seen": "2026-11-09T11:00:00Z"
+    },
+    {
+      "host": "immich.home.example",
+      "method": "POST",
+      "path": "/api/auth/validateToken",
+      "rules": [
+        {
+          "argument": "",
+          "id": 920180
+        },
+        {
+          "argument": "",
+          "id": 920420
+        }
+      ],
+      "count": 7,
+      "with_login": 7,
+      "last_seen": "2026-11-10T12:00:00Z"
+    },
+    {
+      "host": "immich.home.example",
+      "method": "GET",
+      "path": "/api/server/config",
+      "rules": [
+        {
+          "argument": "",
+          "id": 920420
+        }
+      ],
+      "count": 2,
+      "with_login": 2,
+      "last_seen": "2026-11-06T13:00:00Z"
+    },
+    {
+      "host": "immich.home.example",
+      "method": "GET",
+      "path": "/api/server/features",
+      "rules": [
+        {
+          "argument": "",
+          "id": 920420
+        }
+      ],
+      "count": 3,
+      "with_login": 3,
+      "last_seen": "2026-11-07T14:00:00Z"
+    },
+    {
+      "host": "immich.home.example",
+      "method": "GET",
+      "path": "/api/users/me/preferences",
+      "rules": [
+        {
+          "argument": "",
+          "id": 920420
+        }
+      ],
+      "count": 2,
+      "with_login": 2,
+      "last_seen": "2026-11-08T15:00:00Z"
+    },
+    {
+      "host": "immich.home.example",
+      "method": "GET",
+      "path": "/api/users/me",
+      "rules": [
+        {
+          "argument": "",
+          "id": 920420
+        }
+      ],
+      "count": 4,
+      "with_login": 4,
+      "last_seen": "2026-11-09T16:00:00Z"
+    },
+    {
+      "host": "mm.home.example",
+      "method": "POST",
+      "path": "/api/v4/users/*/posts/*/set_unread",
+      "rules": [
+        {
+          "argument": "",
+          "id": 920420
+        }
+      ],
+      "count": 3,
+      "with_login": 3,
+      "local": 3,
+      "last_seen": "2026-11-10T17:00:00Z"
+    },
+    {
+      "host": "mm.home.example",
+      "method": "POST",
+      "path": "/plugins/focalboard/api/v2/boards/*/blocks",
+      "rules": [
+        {
+          "argument": "json.0.title",
+          "id": 932370
+        }
+      ],
+      "count": 3,
+      "with_login": 3,
+      "local": 1,
+      "last_seen": "2026-11-06T18:00:00Z"
+    },
+    {
+      "host": "mm.home.example",
+      "method": "POST",
+      "path": "/api/v4/teams/*/files/search",
+      "rules": [
+        {
+          "argument": "json.terms",
+          "id": 932370
+        }
+      ],
+      "count": 2,
+      "with_login": 2,
+      "last_seen": "2026-11-07T19:00:00Z"
+    },
+    {
+      "host": "mm.home.example",
+      "method": "POST",
+      "path": "/api/v4/teams/*/posts/search",
+      "rules": [
+        {
+          "argument": "json.terms",
+          "id": 932370
+        }
+      ],
+      "count": 3,
+      "with_login": 3,
+      "last_seen": "2026-11-08T20:00:00Z"
+    },
+    {
+      "host": "mm.home.example",
+      "method": "PUT",
+      "path": "/api/v4/posts/*/patch",
+      "rules": [
+        {
+          "argument": "json.message",
+          "id": 942151
+        },
+        {
+          "argument": "json.message",
+          "id": 932340
+        },
+        {
+          "argument": "json.message",
+          "id": 932235
+        }
+      ],
+      "count": 4,
+      "with_login": 4,
+      "local": 2,
+      "last_seen": "2026-11-09T21:00:00Z"
+    },
+    {
+      "host": "mm.home.example",
+      "method": "PATCH",
+      "path": "/plugins/focalboard/api/v2/boards/*/blocks/*",
+      "rules": [
+        {
+          "argument": "json.title",
+          "id": 932370
+        }
+      ],
+      "count": 2,
+      "with_login": 2,
+      "local": 2,
+      "last_seen": "2026-11-10T22:00:00Z"
+    },
+    {
+      "host": "mm.home.example",
+      "method": "POST",
+      "path": "/api/v4/posts",
+      "rules": [
+        {
+          "argument": "json.message",
+          "id": 932125
+        },
+        {
+          "argument": "json.message",
+          "id": 932380
+        },
+        {
+          "argument": "json.message",
+          "id": 933210
+        },
+        {
+          "argument": "json.message",
+          "id": 932235
+        },
+        {
+          "argument": "json.message",
+          "id": 932230
+        },
+        {
+          "argument": "json.message",
+          "id": 932250
+        },
+        {
+          "argument": "json.message",
+          "id": 942151
+        },
+        {
+          "argument": "json.message",
+          "id": 930120
+        }
+      ],
+      "count": 5,
+      "with_login": 5,
+      "local": 2,
+      "last_seen": "2026-11-06T23:00:00Z"
+    }
+  ]
+}

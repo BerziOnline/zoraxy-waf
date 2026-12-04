@@ -91,9 +91,14 @@ func TestSniffBodySizeAskedFromZoraxyIsTheLargestHostSetting(t *testing.T) {
 	if c.SniffBodyKB() != 64 {
 		t.Fatalf("default: want 64, got %d", c.SniffBodyKB())
 	}
-	c.Hosts = map[string]config.HostOverride{"a.example": {Mode: config.ModeInherit, MaxBodyKB: 256}, "b.example": {Mode: config.ModeInherit, MaxBodyKB: 8}}
-	if c.SniffBodyKB() != 256 {
-		t.Fatalf("want the largest host setting 256, got %d", c.SniffBodyKB())
+	c.Hosts = map[string]config.HostOverride{"a.example": {Mode: config.ModeInherit, MaxBodyKB: 96}, "b.example": {Mode: config.ModeInherit, MaxBodyKB: 8}}
+	if c.SniffBodyKB() != 96 {
+		t.Fatalf("want the largest host setting 96, got %d", c.SniffBodyKB())
+	}
+	// A configuration above the cap (valid before) asks for the cap only.
+	c.Hosts["a.example"] = config.HostOverride{Mode: config.ModeInherit, MaxBodyKB: 512}
+	if c.SniffBodyKB() != config.MaxBodyKBLimit {
+		t.Fatalf("want the cap %d, got %d", config.MaxBodyKBLimit, c.SniffBodyKB())
 	}
 }
 
@@ -259,7 +264,7 @@ func TestSniffBodySizeNoteAcrossHosts(t *testing.T) {
 	s := newSvc(t, Options{})
 	setMode(t, s, config.ModeReport, func(c *config.Config) {
 		c.MaxBodyKB = 8
-		c.Hosts = map[string]config.HostOverride{"files.example": {Mode: config.ModeInherit, MaxBodyKB: 512}}
+		c.Hosts = map[string]config.HostOverride{"files.example": {Mode: config.ModeInherit, MaxBodyKB: 128}}
 	})
 	cut := func(host string, kb int) {
 		p := payload("POST", "/upload", string(bytes.Repeat([]byte("a"), kb*1024)))
@@ -276,7 +281,7 @@ func TestSniffBodySizeNoteAcrossHosts(t *testing.T) {
 	if s.Health().ZoraxyBodyKB != 64 {
 		t.Fatalf("a small-limit host cleared the note: %+v", s.Health())
 	}
-	cut("files.example", 512) // after a Zoraxy restart
+	cut("files.example", 128) // after a Zoraxy restart
 	if s.Health().ZoraxyBodyKB != 0 {
 		t.Fatalf("note must clear when the set size arrives: %+v", s.Health())
 	}

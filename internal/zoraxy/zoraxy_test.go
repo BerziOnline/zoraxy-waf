@@ -91,6 +91,13 @@ func TestRoutesFallsBackToTheAddressZoraxyListensOn(t *testing.T) {
 	if routes, _, err := c2.Routes(context.Background()); err != nil || len(routes) != 3 || c2.BaseURL != srv.URL {
 		t.Fatalf("unrelated first responder pinned: %v %s", err, c2.BaseURL)
 	}
+	// A refusal from Zoraxy says more than a later address without an answer.
+	deny := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Error(w, "no permission", 403) }))
+	defer deny.Close()
+	c3 := &Client{BaseURL: deny.URL, Candidates: []string{deny.URL, deadURL}, PluginID: "org.zoraxy.waf", HTTP: srv.Client()}
+	if _, _, err := c3.Routes(context.Background()); err == nil || strings.Contains(err.Error(), "not reachable") {
+		t.Fatalf("the refusal must not turn into 'not reachable': %v", err)
+	}
 	if n := New(8000, "k", "id"); n == nil || n.Candidates[0] != "http://127.0.0.1:8000" || len(n.Candidates) < 2 {
 		t.Fatalf("candidates: %+v", n)
 	}

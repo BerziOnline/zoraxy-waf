@@ -10,14 +10,18 @@ import (
 	"html"
 	"io"
 	"io/fs"
+	"log"
 	"net/http"
 	"runtime"
 	"strconv"
 	"strings"
 	"time"
+	"zoraxy-waf-plugin/internal/alerts"
 	"zoraxy-waf-plugin/internal/config"
 	"zoraxy-waf-plugin/internal/engine"
+	"zoraxy-waf-plugin/internal/engine/coraza"
 	"zoraxy-waf-plugin/internal/events"
+	"zoraxy-waf-plugin/internal/pathscope"
 	"zoraxy-waf-plugin/internal/service"
 )
 
@@ -31,47 +35,85 @@ func publicConfig(c config.Config) config.Config {
 	return c
 }
 
-// keepSinkTokens restores stored sink tokens the UI never saw ("stored" or empty).
+// keepSinkTokens restores the stored token of a receiver the UI shows as
+// "stored", but only for the same address: a token never follows a changed URL.
 func keepSinkTokens(c *config.Config, old config.Config) {
-	stored := map[string]string{}
+	stored := map[string]alerts.Sink{}
 	for _, k := range old.Alerts.Sinks {
-		stored[k.ID] = k.Token
+		stored[k.ID] = k
 	}
 	for i, k := range c.Alerts.Sinks {
-		if k.Token == "stored" || k.Token == "" {
-			c.Alerts.Sinks[i].Token = stored[k.ID]
+		if k.Token != "stored" {
+			continue
 		}
+		c.Alerts.Sinks[i].Token = ""
+		if was, ok := stored[k.ID]; ok && was.URL == k.URL {
+			c.Alerts.Sinks[i].Token = was.Token
+		}
+	}
+}
+
+// keepMailPassword restores the stored mail password the UI shows as
+// "stored", but only for the same server and user: a password never follows
+// a changed address.
+func keepMailPassword(c *config.Config, old config.Config) {
+	if c.Alerts.SMTP.Password != "stored" {
+		return
+	}
+	c.Alerts.SMTP.Password = ""
+	// The password belongs to the account on that server: another port or
+	// encryption keeps it, another server or user name never gets it.
+	if was := old.Alerts.SMTP; was.Host == c.Alerts.SMTP.Host && was.Username == c.Alerts.SMTP.Username {
+		c.Alerts.SMTP.Password = was.Password
 	}
 }
 
 // eventRow is an event as listed in the UI: the stored record plus the
 // derived attack category, so the table and the overview name attacks alike.
 type eventRow struct {
+	FieldBudget *service.FieldBudgetView `json:"field_budget,omitempty"`
+	LimitText   string                   `json:"limit_text,omitempty"`
 	events.Event
 	Category string `json:"category"`
+	Where    string `json:"where,omitempty"` // part of the request the attack was in
+	Rule     int    `json:"rule,omitempty"`  // first detection rule
 }
 
 func Handler(s *service.Service) http.Handler {
 	mux := http.NewServeMux()
 	registerProfiles(mux, s)
+	registerCommunity(mux, s)
+	registerReports(mux, s)
+	registerLimits(mux, s)
+	mux.HandleFunc("/ui/api/rule-facts", func(w http.ResponseWriter, r *http.Request) {
+		if !method(w, r, "GET") {
+			return
+		}
+		facts, err := coraza.RuleFacts()
+		if err != nil {
+			http.Error(w, "Rule details unavailable", 500)
+			return
+		}
+		service.JSON(w, facts)
+	})
 	mux.HandleFunc("/ui/api/state", func(w http.ResponseWriter, r *http.Request) {
 		if !method(w, r, "GET") {
 			return
 		}
 		c := s.Current()
-		service.JSON(w, map[string]any{"config": publicConfig(c), "api_key_set": c.CrowdSec.APIKey != "", "capabilities": s.Capabilities(), "health": s.Health(), "stats": s.Stats(), "event_stats": s.Events().Stats(), "load_error": s.LoadError(), "event_settings_restart_required": true, "gc_percent": s.GCPercent(), "gc_start_percent": s.GCStartPercent(), "cpu_cores": runtime.GOMAXPROCS(0), "alert_stats": s.Alerts().Stats(), "setup_required": c.SetupRequired(), "learning_error": s.Learning().LoadError()})
+		service.JSON(w, map[string]any{"field_cost": s.History().FieldCost(), "config": publicConfig(c), "api_key_set": c.CrowdSec.APIKey != "", "capabilities": s.Capabilities(), "health": s.Health(), "stats": s.Stats(), "event_stats": s.Events().Stats(), "load_error": s.LoadError(), "event_settings_restart_required": true, "gc_percent": s.GCPercent(), "gc_start_percent": s.GCStartPercent(), "cpu_cores": runtime.GOMAXPROCS(0), "alert_stats": s.Alerts().Stats(), "setup_required": c.SetupRequired(), "learning_error": s.Learning().LoadError()})
 	})
 	mux.HandleFunc("/ui/api/summary", func(w http.ResponseWriter, r *http.Request) {
 		if !method(w, r, "GET") {
 			return
 		}
-		service.JSON(w, summarize(s, time.Now(), time.Local))
+		service.JSON(w, summarize(s, time.Now(), time.Local, r.URL.Query().Get("period")))
 	})
 	mux.HandleFunc("/ui/api/widget", func(w http.ResponseWriter, r *http.Request) {
 		if !method(w, r, "GET") {
 			return
 		}
-		service.JSON(w, widget(summarize(s, time.Now(), time.Local)))
+		service.JSON(w, widget(summarize(s, time.Now(), time.Local, "7d")))
 	})
 	mux.HandleFunc("/ui/api/config", func(w http.ResponseWriter, r *http.Request) {
 		if !method(w, r, "PUT") {
@@ -108,6 +150,11 @@ func Handler(s *service.Service) http.Handler {
 				c.CrowdSec.APIKey = old.CrowdSec.APIKey
 			}
 			keepSinkTokens(&c, *old)
+			keepMailPassword(&c, *old)
+			// A page loaded before the setting existed does not send it.
+			if c.ExpiredExceptions == "" {
+				c.ExpiredExceptions = old.ExpiredExceptions
+			}
 			// The revision is owned by the service, never by the client.
 			*old = c.Clone()
 			return nil
@@ -141,10 +188,11 @@ func Handler(s *service.Service) http.Handler {
 		saved, err := s.Activate(req.Mode, req.Days, req.AcceptRisk)
 		if err != nil {
 			code := 400
+			msg := safeConfigError(err)
 			if errors.Is(err, service.ErrAlreadyActive) {
-				code = 409
+				code, msg = 409, err.Error()
 			}
-			http.Error(w, "Activation rejected: "+err.Error(), code)
+			http.Error(w, "Activation rejected: "+msg, code)
 			return
 		}
 		service.JSON(w, publicConfig(saved))
@@ -154,7 +202,11 @@ func Handler(s *service.Service) http.Handler {
 			return
 		}
 		rows, info := s.HostStatuses(20 * time.Second)
-		service.JSON(w, map[string]any{"hosts": rows, "routes": info, "learning": service.SummarizeLearning(rows), "suggest_after": service.SuggestMethodAfter, "crs_methods": config.CRSMethods, "app_methods": config.AppMethods})
+		budgetHosts := make([]string, 0, len(rows))
+		for _, row := range rows {
+			budgetHosts = append(budgetHosts, row.Host)
+		}
+		service.JSON(w, map[string]any{"field_budgets": s.FieldBudgetViewsForHosts(budgetHosts), "hosts": rows, "routes": info, "learning": service.SummarizeLearning(rows), "suggest_after": service.SuggestMethodAfter, "crs_methods": config.CRSMethods, "app_methods": config.AppMethods})
 	})
 	mux.HandleFunc("/ui/api/hosts/restart", func(w http.ResponseWriter, r *http.Request) {
 		if !method(w, r, "POST") {
@@ -243,6 +295,28 @@ func Handler(s *service.Service) http.Handler {
 		}
 		service.JSON(w, publicConfig(saved))
 	})
+	mux.HandleFunc("/ui/api/selftest", func(w http.ResponseWriter, r *http.Request) {
+		if !method(w, r, "POST") {
+			return
+		}
+		var input struct {
+			Host string `json:"host"`
+		}
+		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&input) != nil {
+			http.Error(w, "Invalid request body", 400)
+			return
+		}
+		result, err := s.SelfTest(r.Context(), input.Host)
+		if err != nil {
+			status := 400
+			if errors.Is(err, service.ErrSelfTestStopped) {
+				status = 503
+			}
+			http.Error(w, err.Error(), status)
+			return
+		}
+		service.JSON(w, result)
+	})
 	mux.HandleFunc("/ui/api/events", func(w http.ResponseWriter, r *http.Request) {
 		if !method(w, r, "GET") {
 			return
@@ -254,10 +328,32 @@ func Handler(s *service.Service) http.Handler {
 		}
 		list := s.Events().List(f)
 		out := make([]eventRow, 0, len(list))
+		budgets := s.FieldBudgetsForEvents(list)
 		for _, ev := range list {
-			out = append(out, eventRow{Event: ev, Category: ev.Category()})
+			m, _ := ev.FirstRule()
+			row := eventRow{LimitText: ev.LimitExplanation(), Event: ev, Category: ev.Category(), Where: ev.Where(), Rule: m.RuleID}
+			if v, ok := budgets[service.BudgetEventKey(ev)]; ok && ev.ContentClass == "structured" && ev.LimitKind() == "fields" {
+				row.FieldBudget = &v
+				row.LimitText = ev.LimitMeasurement()
+			}
+			out = append(out, row)
 		}
 		service.JSON(w, out)
+	})
+	mux.HandleFunc("/ui/api/events-retention", func(w http.ResponseWriter, r *http.Request) {
+		if !method(w, r, "GET") {
+			return
+		}
+		var oldest *time.Time
+		for _, ev := range s.Events().List(events.Filter{}) {
+			if !ev.Time.IsZero() && (oldest == nil || ev.Time.Before(*oldest)) {
+				stamp := ev.Time
+				oldest = &stamp
+			}
+		}
+		service.JSON(w, struct {
+			Oldest *time.Time `json:"oldest_kept"`
+		}{oldest})
 	})
 	mux.HandleFunc("/ui/api/export", func(w http.ResponseWriter, r *http.Request) {
 		if !method(w, r, "GET") {
@@ -270,21 +366,34 @@ func Handler(s *service.Service) http.Handler {
 		}
 		w.Header().Set("Content-Type", "application/x-ndjson")
 		w.Header().Set("Content-Disposition", `attachment; filename="waf-events.jsonl"`)
-		s.Events().Export(w, f)
+		if err := s.Events().Export(w, f); err != nil {
+			log.Printf("event export cut short: %v", err)
+		}
 	})
 	mux.HandleFunc("/ui/api/events/", func(w http.ResponseWriter, r *http.Request) {
 		if !method(w, r, "GET") {
 			return
 		}
 		id := strings.TrimPrefix(r.URL.Path, "/ui/api/events/")
-		id, ok := strings.CutSuffix(id, "/suggestions")
-		if !ok || strings.Contains(id, "/") {
+		id, suggestions := strings.CutSuffix(id, "/suggestions")
+		if strings.Contains(id, "/") {
 			http.NotFound(w, r)
 			return
 		}
 		ev, ok := s.Events().Get(id)
 		if !ok {
 			http.NotFound(w, r)
+			return
+		}
+		if !suggestions {
+			m, _ := ev.FirstRule()
+			row := eventRow{Event: ev, LimitText: ev.LimitExplanation(), Category: ev.Category(), Where: ev.Where(), Rule: m.RuleID}
+			if ev.ContentClass == "structured" && ev.LimitKind() == "fields" {
+				v := s.FieldBudget(ev.Host, ev.Method, ev.Path)
+				row.FieldBudget = &v
+				row.LimitText = ev.LimitMeasurement()
+			}
+			service.JSON(w, row)
 			return
 		}
 		if !s.Capabilities().RuleExclusions {
@@ -361,7 +470,9 @@ func sameCSRFToken(trusted, echo string) bool {
 func safeConfigError(err error) string {
 	// Validation strings contain configuration keys/IDs but not credentials.
 	// Compilation/IO/remote errors are intentionally not returned to clients.
-	if errors.Is(err, errConflict) || errors.Is(err, service.ErrActivationRequired) || errors.Is(err, service.ErrProfileConflict) {
+	var invalid config.ValidationError
+	if errors.Is(err, errConflict) || errors.Is(err, service.ErrActivationRequired) || errors.Is(err, service.ErrProfileConflict) ||
+		errors.As(err, &invalid) || errors.Is(err, config.ErrNotInHistory) {
 		return err.Error()
 	}
 	return "check field limits, host identities, engine settings and exception scope/expiry; previous configuration remains active"
@@ -376,7 +487,27 @@ func method(w http.ResponseWriter, r *http.Request, want string) bool {
 }
 func filter(r *http.Request) (events.Filter, error) {
 	q := r.URL.Query()
-	f := events.Filter{Host: q.Get("host"), Action: q.Get("action"), ClientIP: q.Get("client_ip"), Text: q.Get("text"), Limit: 200}
+	kind := q.Get("limit_kind")
+	if kind != "" && kind != "body" && kind != "fields" {
+		return events.Filter{}, errors.New("Invalid limit kind")
+	}
+	f := events.Filter{LimitKind: kind, Host: q.Get("host"), Action: q.Get("action"), ClientIP: q.Get("client_ip"), Text: q.Get("text"), Method: q.Get("method"), PathPattern: q.Get("path_pattern"), Limit: 200}
+	if f.PathPattern != "" && !pathscope.Valid(f.PathPattern) {
+		return f, errors.New("Invalid path pattern")
+	}
+	if x := q.Get("rule_ids"); x != "" {
+		parts := strings.Split(x, ",")
+		if len(parts) > 100 {
+			return f, errors.New("Too many rule IDs")
+		}
+		for _, p := range parts {
+			id, err := strconv.Atoi(p)
+			if err != nil || id < 1 {
+				return f, errors.New("Invalid rule IDs")
+			}
+			f.RuleIDs = append(f.RuleIDs, id)
+		}
+	}
 	if x := q.Get("rule_id"); x != "" {
 		v, e := strconv.Atoi(x)
 		if e != nil || v < 1 {
@@ -397,6 +528,16 @@ func filter(r *http.Request) (events.Filter, error) {
 			return f, errors.New("Invalid since timestamp")
 		}
 		f.Since = v
+	}
+	if x := q.Get("until"); x != "" {
+		v, e := time.Parse(time.RFC3339Nano, x)
+		if e != nil {
+			return f, errors.New("Invalid until timestamp")
+		}
+		f.Until = v
+	}
+	if !f.Since.IsZero() && !f.Until.IsZero() && f.Since.After(f.Until) {
+		return f, errors.New("Since must not be after until")
 	}
 	return f, nil
 }

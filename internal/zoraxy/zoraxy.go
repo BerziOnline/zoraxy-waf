@@ -11,6 +11,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -22,6 +23,7 @@ import (
 const (
 	EndpointProxyList    = "/plugin/api/proxy/list"
 	EndpointPluginGroups = "/plugin/api/plugins/groups/list"
+	EndpointGeoIP        = "/plugin/api/info/geoip"
 	maxResponse          = 8 << 20
 )
 
@@ -78,7 +80,9 @@ func New(port int, apiKey, pluginID string) *Client {
 	}
 	dial := &net.Dialer{Timeout: time.Second}
 	return &Client{BaseURL: cands[0], Candidates: cands, APIKey: apiKey, PluginID: pluginID,
-		HTTP: &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{DialContext: dial.DialContext, MaxIdleConns: 2, IdleConnTimeout: time.Minute}}}
+		HTTP: &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{DialContext: dial.DialContext, MaxIdleConns: 2, IdleConnTimeout: time.Minute},
+			// The bearer token goes to Zoraxy only, never along a redirect.
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 }
 
 func (c *Client) get(ctx context.Context, path string, out any) error {
@@ -102,7 +106,11 @@ func (c *Client) get(ctx context.Context, path string, out any) error {
 			c.mu.Unlock()
 			return nil
 		}
-		lastErr = err
+		// An answer (wrong status, wrong JSON) says more than a later
+		// address that does not answer at all.
+		if lastErr == nil || !errors.Is(err, errUnreachable) {
+			lastErr = err
+		}
 		if ctx.Err() != nil {
 			break
 		}
@@ -211,4 +219,13 @@ func portOf(base string) string {
 		return base[i+1:]
 	}
 	return "?"
+}
+
+// Country asks Zoraxy's GeoIP database for the ISO country code of an IP.
+func (c *Client) Country(ctx context.Context, ip string) (string, error) {
+	var out struct{ CountryIsoCode string }
+	if err := c.get(ctx, EndpointGeoIP+"?ip="+url.QueryEscape(ip), &out); err != nil {
+		return "", err
+	}
+	return out.CountryIsoCode, nil
 }

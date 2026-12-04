@@ -5,6 +5,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"strings"
 )
 
 // Request is one HTTP request as seen by Zoraxy before routing.
@@ -24,13 +25,21 @@ type Request struct {
 // Exclusion removes one rule, or one rule for one argument, from a single
 // transaction before evaluation.
 type Exclusion struct {
-	RuleID   int
-	Argument string // empty: remove the whole rule
+	Protocol  string
+	MediaType string
+	RuleID    int
+	Argument  string // empty: remove the whole rule
+	// AllRules removes Argument from every rule of the rule set (RuleID unused).
+	AllRules bool
 }
 
 type Options struct {
-	ParanoiaLevel int
-	Exclusions    []Exclusion
+	ParanoiaLevel    int
+	MaxFields        int    // zero: compatibility default
+	URLMaxFields     int    // zero inherits MaxFields; Coraza rejects unequal counts
+	URLFieldOverflow string // block|prefix; empty retains legacy joint field action
+	FieldOverflow    string // empty: legacy adapter block_notify; service always supplies policy
+	Exclusions       []Exclusion
 }
 
 // Match is a redaction-safe description of a matched rule: no matched values.
@@ -41,6 +50,10 @@ type Match struct {
 	Phase    int      `json:"phase,omitempty"`
 	Targets  []string `json:"targets,omitempty"` // e.g. ARGS_GET:q
 	Tags     []string `json:"tags,omitempty"`
+	// ValueSpaces describes Coraza's transformed matched value, never its
+	// contents or length. Nil means unknown. For multi-value matches, true
+	// means ALL matched values contain whitespace; a bare value wins.
+	ValueSpaces *bool `json:"value_spaces,omitempty"`
 }
 
 // Decision is the engine's evaluation. Interrupted means the engine would
@@ -54,6 +67,13 @@ type Decision struct {
 	// RuleDetails is false when the engine cannot report which rules
 	// matched (CrowdSec AppSec response protocol).
 	RuleDetails bool
+	// FieldLimit: the request has more fields than the engine reads; the
+	// fields behind the limit were not inspected. Set whether or not the
+	// limit rules rejected the request (an exception can lift them).
+	FieldLimit bool
+	// InspectionLimit is a safe reason token for resource exhaustion, even
+	// when limit/parser exceptions suppress the rule. Never parser text.
+	InspectionLimit string
 }
 
 type Capabilities struct {
@@ -64,6 +84,8 @@ type Capabilities struct {
 	RuleDetails    bool   `json:"rule_details"`
 	Challenge      bool   `json:"challenge"`
 	ResponsePhases bool   `json:"response_phases"`
+	FieldPolicy    bool   `json:"field_policy"`
+	FullInspection bool   `json:"full_inspection"` // false: no complete capture / hard resource isolation
 }
 
 type Health struct {
@@ -85,6 +107,18 @@ type Engine interface {
 }
 
 var (
-	ErrUnsupported = errors.New("unsupported by engine")
-	ErrChallenge   = errors.New("engine requested a challenge, which is not supported")
+	ErrResourceLimit = errors.New("inspection resource budget exhausted")
+	ErrUnsupported   = errors.New("unsupported by engine")
+	ErrChallenge     = errors.New("engine requested a challenge, which is not supported")
 )
+
+// Printable replaces control characters (line breaks included) in a name
+// taken from a request, so it cannot start a new line in an alert or a log.
+func Printable(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return '·'
+		}
+		return r
+	}, s)
+}

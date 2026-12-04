@@ -1,0 +1,1568 @@
+[
+  {
+    "name": "ordinary",
+    "input": {
+      "schema": "waf-profile-proposal/v2",
+      "service": "mattermost",
+      "profile_version": 3,
+      "kind": "exception",
+      "rules": [
+        942100
+      ],
+      "target_class": "sqli",
+      "argument": "json.message",
+      "method": "POST",
+      "path": "/api/v4/posts"
+    },
+    "output": "{\"argument\":\"json.message\",\"kind\":\"exception\",\"method\":\"POST\",\"path\":\"/api/v4/posts\",\"profile_version\":3,\"rules\":[942100],\"schema\":\"waf-profile-proposal/v2\",\"service\":\"mattermost\",\"target_class\":\"sqli\"}",
+    "error": "",
+    "fingerprint": "a89e66c436515d2288ecab6584ba84c915518c25e08bf800c1f030b6f095cbbd"
+  },
+  {
+    "name": "hide-123",
+    "input": {
+      "schema": "waf-profile-proposal/v2",
+      "service": "mattermost",
+      "profile_version": 3,
+      "kind": "exception",
+      "rules": [
+        942100
+      ],
+      "target_class": "sqli",
+      "argument": "json.message",
+      "method": "POST",
+      "path": "/api/123/view"
+    },
+    "output": "{\"argument\":\"json.message\",\"kind\":\"exception\",\"method\":\"POST\",\"path\":\"/api/*/view\",\"profile_version\":3,\"rules\":[942100],\"schema\":\"waf-profile-proposal/v2\",\"service\":\"mattermost\",\"target_class\":\"sqli\"}",
+    "error": "",
+    "fingerprint": "371566ccf0954acfe83abe592ba5c83d6da9da379ec3c53f97fe67a2911c7fc3"
+  },
+  {
+    "name": "hide-deadbeef",
+    "input": {
+      "schema": "waf-profile-proposal/v2",
+      "service": "mattermost",
+      "profile_version": 3,
+      "kind": "exception",
+      "rules": [
+        942100
+      ],
+      "target_class": "sqli",
+      "argument": "json.message",
+      "method": "POST",
+      "path": "/api/deadbeef/view"
+    },
+    "output": "{\"argument\":\"json.message\",\"kind\":\"exception\",\"method\":\"POST\",\"path\":\"/api/*/view\",\"profile_version\":3,\"rules\":[942100],\"schema\":\"waf-profile-proposal/v2\",\"service\":\"mattermost\",\"target_class\":\"sqli\"}",
+    "error": "",
+    "fingerprint": "371566ccf0954acfe83abe592ba5c83d6da9da379ec3c53f97fe67a2911c7fc3"
+  },
+  {
+    "name": "hide-550e8400-e29b-41d4-a716-446655440000",
+    "input": {
+      "schema": "waf-profile-proposal/v2",
+      "service": "mattermost",
+      "profile_version": 3,
+      "kind": "exception",
+      "rules": [
+        942100
+      ],
+      "target_class": "sqli",
+      "argument": "json.message",
+      "method": "POST",
+      "path": "/api/550e8400-e29b-41d4-a716-446655440000/view"
+    },
+    "output": "{\"argument\":\"json.message\",\"kind\":\"exception\",\"method\":\"POST\",\"path\":\"/api/*/view\",\"profile_version\":3,\"rules\":[942100],\"schema\":\"waf-profile-proposal/v2\",\"service\":\"mattermost\",\"target_class\":\"sqli\"}",
+    "error": "",
+    "fingerprint": "371566ccf0954acfe83abe592ba5c83d6da9da379ec3c53f97fe67a2911c7fc3"
+  },
+  {
+    "name": "hide-abcdefghijklmnopqrstuvwxyz",
+    "input": {
+      "schema": "waf-profile-proposal/v2",
+      "service": "mattermost",
+      "profile_version": 3,
+      "kind": "exception",
+      "rules": [
+        942100
+      ],
+      "target_class": "sqli",
+      "argument": "json.message",
+      "method": "POST",
+      "path": "/api/abcdefghijklmnopqrstuvwxyz/view"
+    },
+    "output": "{\"argument\":\"json.message\",\"kind\":\"exception\",\"method\":\"POST\",\"path\":\"/api/*/view\",\"profile_version\":3,\"rules\":[942100],\"schema\":\"waf-profile-proposal/v2\",\"service\":\"mattermost\",\"target_class\":\"sqli\"}",
+    "error": "",
+    "fingerprint": "371566ccf0954acfe83abe592ba5c83d6da9da379ec3c53f97fe67a2911c7fc3"
+  },
+  {
+    "name": "hide-dGVzdFNlY3JldFRva2VuMTIz",
+    "input": {
+      "schema": "waf-profile-proposal/v2",
+      "service": "mattermost",
+      "profile_version": 3,
+      "kind": "exception",
+      "rules": [
+        942100
+      ],
+      "target_class": "sqli",
+      "argument": "json.message",
+      "method": "POST",
+      "path": "/api/dGVzdFNlY3JldFRva2VuMTIz/view"
+    },
+    "output": "{\"argument\":\"json.message\",\"kind\":\"exception\",\"method\":\"POST\",\"path\":\"/api/*/view\",\"profile_version\":3,\"rules\":[942100],\"schema\":\"waf-profile-proposal/v2\",\"service\":\"mattermost\",\"target_class\":\"sqli\"}",
+    "error": "",
+    "fingerprint": "371566ccf0954acfe83abe592ba5c83d6da9da379ec3c53f97fe67a2911c7fc3"
+  },
+  {
+    "name": "hide-eyJhbGciOiJIUzI1NiJ9.payload.signature",
+    "input": {
+      "schema": "waf-profile-proposal/v2",
+      "service": "mattermost",
+      "profile_version": 3,
+      "kind": "exception",
+      "rules": [
+        942100
+      ],
+      "target_class": "sqli",
+      "argument": "json.message",
+      "method": "POST",
+      "path": "/api/eyJhbGciOiJIUzI1NiJ9.payload.signature/view"
+    },
+    "output": "{\"argument\":\"json.message\",\"kind\":\"exception\",\"method\":\"POST\",\"path\":\"/api/*/view\",\"profile_version\":3,\"rules\":[942100],\"schema\":\"waf-profile-proposal/v2\",\"service\":\"mattermost\",\"target_class\":\"sqli\"}",
+    "error": "",
+    "fingerprint": "371566ccf0954acfe83abe592ba5c83d6da9da379ec3c53f97fe67a2911c7fc3"
+  },
+  {
+    "name": "hide-team%2Fprivate",
+    "input": {
+      "schema": "waf-profile-proposal/v2",
+      "service": "mattermost",
+      "profile_version": 3,
+      "kind": "exception",
+      "rules": [
+        942100
+      ],
+      "target_class": "sqli",
+      "argument": "json.message",
+      "method": "POST",
+      "path": "/api/team%2Fprivate/view"
+    },
+    "output": "{\"argument\":\"json.message\",\"kind\":\"exception\",\"method\":\"POST\",\"path\":\"/api/*/view\",\"profile_version\":3,\"rules\":[942100],\"schema\":\"waf-profile-proposal/v2\",\"service\":\"mattermost\",\"target_class\":\"sqli\"}",
+    "error": "",
+    "fingerprint": "371566ccf0954acfe83abe592ba5c83d6da9da379ec3c53f97fe67a2911c7fc3"
+  },
+  {
+    "name": "hide-name@example.org",
+    "input": {
+      "schema": "waf-profile-proposal/v2",
+      "service": "mattermost",
+      "profile_version": 3,
+      "kind": "exception",
+      "rules": [
+        942100
+      ],
+      "target_class": "sqli",
+      "argument": "json.message",
+      "method": "POST",
+      "path": "/api/name@example.org/view"
+    },
+    "output": "{\"argument\":\"json.message\",\"kind\":\"exception\",\"method\":\"POST\",\"path\":\"/api/*/view\",\"profile_version\":3,\"rules\":[942100],\"schema\":\"waf-profile-proposal/v2\",\"service\":\"mattermost\",\"target_class\":\"sqli\"}",
+    "error": "",
+    "fingerprint": "371566ccf0954acfe83abe592ba5c83d6da9da379ec3c53f97fe67a2911c7fc3"
+  },
+  {
+    "name": "hide-192.0.2.1",
+    "input": {
+      "schema": "waf-profile-proposal/v2",
+      "service": "mattermost",
+      "profile_version": 3,
+      "kind": "exception",
+      "rules": [
+        942100
+      ],
+      "target_class": "sqli",
+      "argument": "json.message",
+      "method": "POST",
+      "path": "/api/192.0.2.1/view"
+    },
+    "output": "{\"argument\":\"json.message\",\"kind\":\"exception\",\"method\":\"POST\",\"path\":\"/api/*/view\",\"profile_version\":3,\"rules\":[942100],\"schema\":\"waf-profile-proposal/v2\",\"service\":\"mattermost\",\"target_class\":\"sqli\"}",
+    "error": "",
+    "fingerprint": "371566ccf0954acfe83abe592ba5c83d6da9da379ec3c53f97fe67a2911c7fc3"
+  },
+  {
+    "name": "hide-[2001:db8::1]",
+    "input": {
+      "schema": "waf-profile-proposal/v2",
+      "service": "mattermost",
+      "profile_version": 3,
+      "kind": "exception",
+      "rules": [
+        942100
+      ],
+      "target_class": "sqli",
+      "argument": "json.message",
+      "method": "POST",
+      "path": "/api/[2001:db8::1]/view"
+    },
+    "output": "{\"argument\":\"json.message\",\"kind\":\"exception\",\"method\":\"POST\",\"path\":\"/api/*/view\",\"profile_version\":3,\"rules\":[942100],\"schema\":\"waf-profile-proposal/v2\",\"service\":\"mattermost\",\"target_class\":\"sqli\"}",
+    "error": "",
+    "fingerprint": "371566ccf0954acfe83abe592ba5c83d6da9da379ec3c53f97fe67a2911c7fc3"
+  },
+  {
+    "name": "hide-company.example",
+    "input": {
+      "schema": "waf-profile-proposal/v2",
+      "service": "mattermost",
+      "profile_version": 3,
+      "kind": "exception",
+      "rules": [
+        942100
+      ],
+      "target_class": "sqli",
+      "argument": "json.message",
+      "method": "POST",
+      "path": "/api/company.example/view"
+    },
+    "output": "{\"argument\":\"json.message\",\"kind\":\"exception\",\"method\":\"POST\",\"path\":\"/api/*/view\",\"profile_version\":3,\"rules\":[942100],\"schema\":\"waf-profile-proposal/v2\",\"service\":\"mattermost\",\"target_class\":\"sqli\"}",
+    "error": "",
+    "fingerprint": "371566ccf0954acfe83abe592ba5c83d6da9da379ec3c53f97fe67a2911c7fc3"
+  },
+  {
+    "name": "hide-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    "input": {
+      "schema": "waf-profile-proposal/v2",
+      "service": "mattermost",
+      "profile_version": 3,
+      "kind": "exception",
+      "rules": [
+        942100
+      ],
+      "target_class": "sqli",
+      "argument": "json.message",
+      "method": "POST",
+      "path": "/api/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx/view"
+    },
+    "output": "{\"argument\":\"json.message\",\"kind\":\"exception\",\"method\":\"POST\",\"path\":\"/api/*/view\",\"profile_version\":3,\"rules\":[942100],\"schema\":\"waf-profile-proposal/v2\",\"service\":\"mattermost\",\"target_class\":\"sqli\"}",
+    "error": "",
+    "fingerprint": "371566ccf0954acfe83abe592ba5c83d6da9da379ec3c53f97fe67a2911c7fc3"
+  },
+  {
+    "name": "hide-Ab3Def4Ghi5Jkl6Mno7Pqr8",
+    "input": {
+      "schema": "waf-profile-proposal/v2",
+      "service": "mattermost",
+      "profile_version": 3,
+      "kind": "exception",
+      "rules": [
+        942100
+      ],
+      "target_class": "sqli",
+      "argument": "json.message",
+      "method": "POST",
+      "path": "/api/Ab3Def4Ghi5Jkl6Mno7Pqr8/view"
+    },
+    "output": "{\"argument\":\"json.message\",\"kind\":\"exception\",\"method\":\"POST\",\"path\":\"/api/*/view\",\"profile_version\":3,\"rules\":[942100],\"schema\":\"waf-profile-proposal/v2\",\"service\":\"mattermost\",\"target_class\":\"sqli\"}",
+    "error": "",
+    "fingerprint": "371566ccf0954acfe83abe592ba5c83d6da9da379ec3c53f97fe67a2911c7fc3"
+  },
+  {
+    "name": "flow-name-residual",
+    "input": {
+      "schema": "waf-profile-proposal/v2",
+      "service": "authentik",
+      "profile_version": 3,
+      "kind": "exception",
+      "rules": [
+        942100
+      ],
+      "target_class": "sqli",
+      "argument": "next",
+      "method": "GET",
+      "path": "/if/flow/company-login/"
+    },
+    "output": "{\"argument\":\"next\",\"kind\":\"exception\",\"method\":\"GET\",\"path\":\"/if/flow/company-login/\",\"profile_version\":3,\"rules\":[942100],\"schema\":\"waf-profile-proposal/v2\",\"service\":\"authentik\",\"target_class\":\"sqli\"}",
+    "error": "",
+    "fingerprint": "3ab8c4bf3e0ac2f659631bab0bc181b4c6911fb5841135903eca324f8a2b75fc"
+  },
+  {
+    "name": "interior-stars",
+    "input": {
+      "schema": "waf-profile-proposal/v2",
+      "service": "mattermost",
+      "profile_version": 3,
+      "kind": "exception",
+      "rules": [
+        942100
+      ],
+      "target_class": "sqli",
+      "argument": "json.message",
+      "method": "POST",
+      "path": "/api/v4/users/*/posts/*/set_unread"
+    },
+    "output": "{\"argument\":\"json.message\",\"kind\":\"exception\",\"method\":\"POST\",\"path\":\"/api/v4/users/*/posts/*/set_unread\",\"profile_version\":3,\"rules\":[942100],\"schema\":\"waf-profile-proposal/v2\",\"service\":\"mattermost\",\"target_class\":\"sqli\"}",
+    "error": "",
+    "fingerprint": "5f26957e0b5c89d3cd62b84c268272b15caf17cf19f4a651dbe74d5d7843ce04"
+  },
+  {
+    "name": "field-id",
+    "input": {
+      "schema": "waf-profile-proposal/v2",
+      "service": "mattermost",
+      "profile_version": 3,
+      "kind": "exception",
+      "rules": [
+        942100
+      ],
+      "target_class": "sqli",
+      "argument": "json.123.message",
+      "method": "POST",
+      "path": "/api/v4/posts"
+    },
+    "output": "{\"argument\":\"json.*.message\",\"kind\":\"exception\",\"method\":\"POST\",\"path\":\"/api/v4/posts\",\"profile_version\":3,\"rules\":[942100],\"schema\":\"waf-profile-proposal/v2\",\"service\":\"mattermost\",\"target_class\":\"sqli\"}",
+    "error": "",
+    "fingerprint": "b7914edc8ba5e60ce974a90b49b3f8bf14b40ef27ece86f9f0115134508ad8b3"
+  },
+  {
+    "name": "field-mail",
+    "input": {
+      "schema": "waf-profile-proposal/v2",
+      "service": "mattermost",
+      "profile_version": 3,
+      "kind": "exception",
+      "rules": [
+        942100
+      ],
+      "target_class": "sqli",
+      "argument": "json.name@example.org",
+      "method": "POST",
+      "path": "/api/v4/posts"
+    },
+    "output": "{\"argument\":\"json.*.org\",\"kind\":\"exception\",\"method\":\"POST\",\"path\":\"/api/v4/posts\",\"profile_version\":3,\"rules\":[942100],\"schema\":\"waf-profile-proposal/v2\",\"service\":\"mattermost\",\"target_class\":\"sqli\"}",
+    "error": "",
+    "fingerprint": "fbc2902d69bd954bcbe14585d3e6dc95824552763355c7ad987c10c03f828311"
+  },
+  {
+    "name": "service-domain",
+    "input": {
+      "schema": "waf-profile-proposal/v2",
+      "service": "private.example",
+      "profile_version": 3,
+      "kind": "exception",
+      "rules": [
+        942100
+      ],
+      "target_class": "sqli",
+      "argument": "json.message",
+      "method": "POST",
+      "path": "/api/v4/posts"
+    },
+    "output": "",
+    "error": "Use a public service ID, not a domain, address or token.",
+    "fingerprint": ""
+  },
+  {
+    "name": "query",
+    "input": {
+      "schema": "waf-profile-proposal/v2",
+      "service": "mattermost",
+      "profile_version": 3,
+      "kind": "exception",
+      "rules": [
+        942100
+      ],
+      "target_class": "sqli",
+      "argument": "json.message",
+      "method": "POST",
+      "path": "/api/posts?secret=123"
+    },
+    "output": "",
+    "error": "Remove the query string or fragment before sharing this path.",
+    "fingerprint": ""
+  },
+  {
+    "name": "all-rule",
+    "input": {
+      "schema": "waf-profile-proposal/v2",
+      "service": "mattermost",
+      "profile_version": 3,
+      "kind": "exception",
+      "rules": [],
+      "target_class": "secret",
+      "argument": "json.message",
+      "method": "POST",
+      "path": "/api/v4/posts"
+    },
+    "output": "",
+    "error": "This exception is not safe to publish; it must stay local.",
+    "fingerprint": ""
+  },
+  {
+    "name": "unknown-rule",
+    "input": {
+      "schema": "waf-profile-proposal/v2",
+      "service": "mattermost",
+      "profile_version": 3,
+      "kind": "exception",
+      "rules": [
+        942999
+      ],
+      "target_class": "sqli",
+      "argument": "json.message",
+      "method": "POST",
+      "path": "/api/v4/posts"
+    },
+    "output": "",
+    "error": "This exception is not safe to publish; it must stay local.",
+    "fingerprint": ""
+  },
+  {
+    "name": "base64-no-digits",
+    "input": {
+      "schema": "waf-profile-proposal/v2",
+      "service": "mattermost",
+      "profile_version": 3,
+      "kind": "exception",
+      "rules": [
+        942100
+      ],
+      "target_class": "sqli",
+      "argument": "json.message",
+      "method": "POST",
+      "path": "/api/QWxhZGRpbjpvcGVu/view"
+    },
+    "output": "{\"argument\":\"json.message\",\"kind\":\"exception\",\"method\":\"POST\",\"path\":\"/api/*/view\",\"profile_version\":3,\"rules\":[942100],\"schema\":\"waf-profile-proposal/v2\",\"service\":\"mattermost\",\"target_class\":\"sqli\"}",
+    "error": "",
+    "fingerprint": "371566ccf0954acfe83abe592ba5c83d6da9da379ec3c53f97fe67a2911c7fc3"
+  },
+  {
+    "name": "empty-body",
+    "input": {
+      "schema": "waf-profile-proposal/v2",
+      "service": "mattermost",
+      "profile_version": 3,
+      "kind": "exception",
+      "rules": [
+        920180
+      ],
+      "target_class": "protocol",
+      "argument": "",
+      "method": "POST",
+      "path": "/api/v4/posts",
+      "protocol": "empty-body"
+    },
+    "output": "{\"argument\":\"\",\"kind\":\"exception\",\"method\":\"POST\",\"path\":\"/api/v4/posts\",\"profile_version\":3,\"protocol\":\"empty-body\",\"rules\":[920180],\"schema\":\"waf-profile-proposal/v2\",\"service\":\"mattermost\",\"target_class\":\"protocol\"}",
+    "error": "",
+    "fingerprint": "b99d4d9b89a17008c8541f1b17a5b03c9e21e9067c7ea0c8b5d8e8d82c8f123c"
+  },
+  {
+    "name": "body-form",
+    "input": {
+      "schema": "waf-profile-proposal/v2",
+      "service": "mattermost",
+      "profile_version": 3,
+      "kind": "exception",
+      "rules": [
+        920420
+      ],
+      "target_class": "protocol",
+      "argument": "",
+      "method": "POST",
+      "path": "/api/v4/posts",
+      "protocol": "body-form"
+    },
+    "output": "{\"argument\":\"\",\"kind\":\"exception\",\"method\":\"POST\",\"path\":\"/api/v4/posts\",\"profile_version\":3,\"protocol\":\"body-form\",\"rules\":[920420],\"schema\":\"waf-profile-proposal/v2\",\"service\":\"mattermost\",\"target_class\":\"protocol\"}",
+    "error": "",
+    "fingerprint": "e4a98dc43c13f5e2f75def2e4b4352a62a42983fd4992ffa146d71089b0f8b04"
+  },
+  {
+    "name": "unknown-variant",
+    "input": {
+      "schema": "waf-profile-proposal/v2",
+      "service": "mattermost",
+      "profile_version": 3,
+      "kind": "exception",
+      "rules": [
+        920420
+      ],
+      "target_class": "protocol",
+      "argument": "",
+      "method": "POST",
+      "path": "/api/v4/posts",
+      "protocol": "unknown-variant"
+    },
+    "output": "",
+    "error": "This exception is not safe to publish; it must stay local.",
+    "fingerprint": ""
+  },
+  {
+    "name": "prefix-plain",
+    "input": {
+      "schema": "waf-profile-proposal/v2",
+      "service": "mattermost",
+      "profile_version": 3,
+      "kind": "exception",
+      "rules": [
+        920420
+      ],
+      "target_class": "protocol",
+      "argument": "",
+      "method": "GET",
+      "path": "/api/*"
+    },
+    "output": "",
+    "error": "This exception is not safe to publish; it must stay local.",
+    "fingerprint": ""
+  },
+  {
+    "name": "prefix-empty-body",
+    "input": {
+      "schema": "waf-profile-proposal/v2",
+      "service": "mattermost",
+      "profile_version": 3,
+      "kind": "exception",
+      "rules": [
+        920180
+      ],
+      "target_class": "protocol",
+      "argument": "",
+      "method": "GET",
+      "path": "/api/*",
+      "protocol": "empty-body"
+    },
+    "output": "",
+    "error": "This exception is not safe to publish; it must stay local.",
+    "fingerprint": ""
+  },
+  {
+    "name": "interior-empty-body",
+    "input": {
+      "schema": "waf-profile-proposal/v2",
+      "service": "mattermost",
+      "profile_version": 3,
+      "kind": "exception",
+      "rules": [
+        920180
+      ],
+      "target_class": "protocol",
+      "argument": "",
+      "method": "GET",
+      "path": "/api/*/view",
+      "protocol": "empty-body"
+    },
+    "output": "{\"argument\":\"\",\"kind\":\"exception\",\"method\":\"GET\",\"path\":\"/api/*/view\",\"profile_version\":3,\"protocol\":\"empty-body\",\"rules\":[920180],\"schema\":\"waf-profile-proposal/v2\",\"service\":\"mattermost\",\"target_class\":\"protocol\"}",
+    "error": "",
+    "fingerprint": "3efa5abeb52d6f463cca61753e8cdbc9a7f945aca792c9a7030d8ffb7ec69a9b"
+  },
+  {
+    "name": "prefix-body-form",
+    "input": {
+      "schema": "waf-profile-proposal/v2",
+      "service": "mattermost",
+      "profile_version": 3,
+      "kind": "exception",
+      "rules": [
+        920420
+      ],
+      "target_class": "protocol",
+      "argument": "",
+      "method": "GET",
+      "path": "/api/*",
+      "protocol": "body-form"
+    },
+    "output": "",
+    "error": "This exception is not safe to publish; it must stay local.",
+    "fingerprint": ""
+  },
+  {
+    "name": "interior-body-form",
+    "input": {
+      "schema": "waf-profile-proposal/v2",
+      "service": "mattermost",
+      "profile_version": 3,
+      "kind": "exception",
+      "rules": [
+        920420
+      ],
+      "target_class": "protocol",
+      "argument": "",
+      "method": "GET",
+      "path": "/api/*/view",
+      "protocol": "body-form"
+    },
+    "output": "{\"argument\":\"\",\"kind\":\"exception\",\"method\":\"GET\",\"path\":\"/api/*/view\",\"profile_version\":3,\"protocol\":\"body-form\",\"rules\":[920420],\"schema\":\"waf-profile-proposal/v2\",\"service\":\"mattermost\",\"target_class\":\"protocol\"}",
+    "error": "",
+    "fingerprint": "477addef2799b7f09c8b246fb609bb1a61b09e99e0edbd62c0c52b210d086953"
+  },
+  {
+    "name": "orphan-media",
+    "input": {
+      "schema": "waf-profile-proposal/v2",
+      "service": "mattermost",
+      "profile_version": 3,
+      "kind": "exception",
+      "rules": [
+        920420
+      ],
+      "target_class": "protocol",
+      "argument": "",
+      "method": "GET",
+      "path": "/api/view",
+      "media_type": "application/json"
+    },
+    "output": "",
+    "error": "This exception is not safe to publish; it must stay local.",
+    "fingerprint": ""
+  },
+  {
+    "name": "refuted-empty-nonprotocol",
+    "input": {
+      "schema": "waf-profile-proposal/v2",
+      "service": "mattermost",
+      "profile_version": 3,
+      "kind": "exception",
+      "rules": [
+        942100
+      ],
+      "target_class": "sqli",
+      "argument": "",
+      "method": "POST",
+      "path": "/api/v4/posts"
+    },
+    "output": "",
+    "error": "This exception is not safe to publish; it must stay local.",
+    "fingerprint": ""
+  },
+  {
+    "name": "sanitized-media",
+    "input": {
+      "schema": "waf-profile-proposal/v2",
+      "service": "mattermost",
+      "profile_version": 3,
+      "kind": "exception",
+      "rules": [
+        920420
+      ],
+      "target_class": "protocol",
+      "argument": "",
+      "method": "GET",
+      "path": "/users/12345/view",
+      "protocol": "body-form"
+    },
+    "output": "{\"argument\":\"\",\"kind\":\"exception\",\"method\":\"GET\",\"path\":\"/users/*/view\",\"profile_version\":3,\"protocol\":\"body-form\",\"rules\":[920420],\"schema\":\"waf-profile-proposal/v2\",\"service\":\"mattermost\",\"target_class\":\"protocol\"}",
+    "error": "",
+    "fingerprint": "80d13c1f6c00c9cdbf9c2c900a3af7b8f61c7bf14ec95abb8b2ac5ca32c987a6"
+  },
+  {
+    "name": "sanitized-without-media",
+    "input": {
+      "schema": "waf-profile-proposal/v2",
+      "service": "mattermost",
+      "profile_version": 3,
+      "kind": "exception",
+      "rules": [
+        920420
+      ],
+      "target_class": "protocol",
+      "argument": "",
+      "method": "GET",
+      "path": "/users/12345/view"
+    },
+    "output": "",
+    "error": "This exception is not safe to publish; it must stay local.",
+    "fingerprint": ""
+  },
+  {
+    "name": "sanitized-terminal-media",
+    "input": {
+      "schema": "waf-profile-proposal/v2",
+      "service": "mattermost",
+      "profile_version": 3,
+      "kind": "exception",
+      "rules": [
+        920420
+      ],
+      "target_class": "protocol",
+      "argument": "",
+      "method": "GET",
+      "path": "/users/12345",
+      "protocol": "body-form"
+    },
+    "output": "",
+    "error": "This exception is not safe to publish; it must stay local.",
+    "fingerprint": ""
+  },
+  {
+    "name": "path-01ARZ3NDEKTSV4RRFFQ69G5FAV",
+    "input": {
+      "schema": "waf-profile-proposal/v2",
+      "service": "mattermost",
+      "profile_version": 3,
+      "kind": "exception",
+      "rules": [
+        942100
+      ],
+      "target_class": "sqli",
+      "argument": "json.message",
+      "method": "POST",
+      "path": "/api/01ARZ3NDEKTSV4RRFFQ69G5FAV/view"
+    },
+    "output": "{\"argument\":\"json.message\",\"kind\":\"exception\",\"method\":\"POST\",\"path\":\"/api/*/view\",\"profile_version\":3,\"rules\":[942100],\"schema\":\"waf-profile-proposal/v2\",\"service\":\"mattermost\",\"target_class\":\"sqli\"}",
+    "error": "",
+    "fingerprint": "371566ccf0954acfe83abe592ba5c83d6da9da379ec3c53f97fe67a2911c7fc3"
+  },
+  {
+    "name": "field-01ARZ3NDEKTSV4RRFFQ69G5FAV",
+    "input": {
+      "schema": "waf-profile-proposal/v2",
+      "service": "mattermost",
+      "profile_version": 3,
+      "kind": "exception",
+      "rules": [
+        942100
+      ],
+      "target_class": "sqli",
+      "argument": "json.01ARZ3NDEKTSV4RRFFQ69G5FAV",
+      "method": "POST",
+      "path": "/api/v4/posts"
+    },
+    "output": "",
+    "error": "This field name contains private data without a sufficiently narrow field scope.",
+    "fingerprint": ""
+  },
+  {
+    "name": "path-0000000000000000000000000Z",
+    "input": {
+      "schema": "waf-profile-proposal/v2",
+      "service": "mattermost",
+      "profile_version": 3,
+      "kind": "exception",
+      "rules": [
+        942100
+      ],
+      "target_class": "sqli",
+      "argument": "json.message",
+      "method": "POST",
+      "path": "/api/0000000000000000000000000Z/view"
+    },
+    "output": "{\"argument\":\"json.message\",\"kind\":\"exception\",\"method\":\"POST\",\"path\":\"/api/*/view\",\"profile_version\":3,\"rules\":[942100],\"schema\":\"waf-profile-proposal/v2\",\"service\":\"mattermost\",\"target_class\":\"sqli\"}",
+    "error": "",
+    "fingerprint": "371566ccf0954acfe83abe592ba5c83d6da9da379ec3c53f97fe67a2911c7fc3"
+  },
+  {
+    "name": "field-0000000000000000000000000Z",
+    "input": {
+      "schema": "waf-profile-proposal/v2",
+      "service": "mattermost",
+      "profile_version": 3,
+      "kind": "exception",
+      "rules": [
+        942100
+      ],
+      "target_class": "sqli",
+      "argument": "json.0000000000000000000000000Z",
+      "method": "POST",
+      "path": "/api/v4/posts"
+    },
+    "output": "",
+    "error": "This field name contains private data without a sufficiently narrow field scope.",
+    "fingerprint": ""
+  },
+  {
+    "name": "path-1234abc",
+    "input": {
+      "schema": "waf-profile-proposal/v2",
+      "service": "mattermost",
+      "profile_version": 3,
+      "kind": "exception",
+      "rules": [
+        942100
+      ],
+      "target_class": "sqli",
+      "argument": "json.message",
+      "method": "POST",
+      "path": "/api/1234abc/view"
+    },
+    "output": "{\"argument\":\"json.message\",\"kind\":\"exception\",\"method\":\"POST\",\"path\":\"/api/*/view\",\"profile_version\":3,\"rules\":[942100],\"schema\":\"waf-profile-proposal/v2\",\"service\":\"mattermost\",\"target_class\":\"sqli\"}",
+    "error": "",
+    "fingerprint": "371566ccf0954acfe83abe592ba5c83d6da9da379ec3c53f97fe67a2911c7fc3"
+  },
+  {
+    "name": "field-1234abc",
+    "input": {
+      "schema": "waf-profile-proposal/v2",
+      "service": "mattermost",
+      "profile_version": 3,
+      "kind": "exception",
+      "rules": [
+        942100
+      ],
+      "target_class": "sqli",
+      "argument": "json.1234abc",
+      "method": "POST",
+      "path": "/api/v4/posts"
+    },
+    "output": "",
+    "error": "This field name contains private data without a sufficiently narrow field scope.",
+    "fingerprint": ""
+  },
+  {
+    "name": "path-ABC1234",
+    "input": {
+      "schema": "waf-profile-proposal/v2",
+      "service": "mattermost",
+      "profile_version": 3,
+      "kind": "exception",
+      "rules": [
+        942100
+      ],
+      "target_class": "sqli",
+      "argument": "json.message",
+      "method": "POST",
+      "path": "/api/ABC1234/view"
+    },
+    "output": "{\"argument\":\"json.message\",\"kind\":\"exception\",\"method\":\"POST\",\"path\":\"/api/*/view\",\"profile_version\":3,\"rules\":[942100],\"schema\":\"waf-profile-proposal/v2\",\"service\":\"mattermost\",\"target_class\":\"sqli\"}",
+    "error": "",
+    "fingerprint": "371566ccf0954acfe83abe592ba5c83d6da9da379ec3c53f97fe67a2911c7fc3"
+  },
+  {
+    "name": "field-ABC1234",
+    "input": {
+      "schema": "waf-profile-proposal/v2",
+      "service": "mattermost",
+      "profile_version": 3,
+      "kind": "exception",
+      "rules": [
+        942100
+      ],
+      "target_class": "sqli",
+      "argument": "json.ABC1234",
+      "method": "POST",
+      "path": "/api/v4/posts"
+    },
+    "output": "",
+    "error": "This field name contains private data without a sufficiently narrow field scope.",
+    "fingerprint": ""
+  },
+  {
+    "name": "readable-abcdefg",
+    "input": {
+      "schema": "waf-profile-proposal/v2",
+      "service": "mattermost",
+      "profile_version": 3,
+      "kind": "exception",
+      "rules": [
+        942100
+      ],
+      "target_class": "sqli",
+      "argument": "json.message",
+      "method": "POST",
+      "path": "/api/abcdefg/view"
+    },
+    "output": "{\"argument\":\"json.message\",\"kind\":\"exception\",\"method\":\"POST\",\"path\":\"/api/abcdefg/view\",\"profile_version\":3,\"rules\":[942100],\"schema\":\"waf-profile-proposal/v2\",\"service\":\"mattermost\",\"target_class\":\"sqli\"}",
+    "error": "",
+    "fingerprint": "4442c58c1f3172face0db8e52d9557ca2af5dcf96978300e8f2a9d45395e7ac0"
+  },
+  {
+    "name": "readable-abcdefa",
+    "input": {
+      "schema": "waf-profile-proposal/v2",
+      "service": "mattermost",
+      "profile_version": 3,
+      "kind": "exception",
+      "rules": [
+        942100
+      ],
+      "target_class": "sqli",
+      "argument": "json.message",
+      "method": "POST",
+      "path": "/api/abcdefa/view"
+    },
+    "output": "{\"argument\":\"json.message\",\"kind\":\"exception\",\"method\":\"POST\",\"path\":\"/api/abcdefa/view\",\"profile_version\":3,\"rules\":[942100],\"schema\":\"waf-profile-proposal/v2\",\"service\":\"mattermost\",\"target_class\":\"sqli\"}",
+    "error": "",
+    "fingerprint": "8299778853adc14b78b115316526c0fe63ebdc9dd0b07a4b78382e7ff838bf23"
+  },
+  {
+    "name": "readable-archive",
+    "input": {
+      "schema": "waf-profile-proposal/v2",
+      "service": "mattermost",
+      "profile_version": 3,
+      "kind": "exception",
+      "rules": [
+        942100
+      ],
+      "target_class": "sqli",
+      "argument": "json.message",
+      "method": "POST",
+      "path": "/api/archive/view"
+    },
+    "output": "{\"argument\":\"json.message\",\"kind\":\"exception\",\"method\":\"POST\",\"path\":\"/api/archive/view\",\"profile_version\":3,\"rules\":[942100],\"schema\":\"waf-profile-proposal/v2\",\"service\":\"mattermost\",\"target_class\":\"sqli\"}",
+    "error": "",
+    "fingerprint": "9056ddecbe04fec0d94397aaa9e7714f2d1913451a78cd76a53666deeef62250"
+  },
+  {
+    "name": "readable-123456g",
+    "input": {
+      "schema": "waf-profile-proposal/v2",
+      "service": "mattermost",
+      "profile_version": 3,
+      "kind": "exception",
+      "rules": [
+        942100
+      ],
+      "target_class": "sqli",
+      "argument": "json.message",
+      "method": "POST",
+      "path": "/api/123456g/view"
+    },
+    "output": "{\"argument\":\"json.message\",\"kind\":\"exception\",\"method\":\"POST\",\"path\":\"/api/123456g/view\",\"profile_version\":3,\"rules\":[942100],\"schema\":\"waf-profile-proposal/v2\",\"service\":\"mattermost\",\"target_class\":\"sqli\"}",
+    "error": "",
+    "fingerprint": "b06d1e9ae2d367e50138b92881a86a1175238f4e064b3decc60ebcf0cf95d2c2"
+  },
+  {
+    "name": "unicode-path-accent",
+    "input": {
+      "schema": "waf-profile-proposal/v2",
+      "service": "mattermost",
+      "profile_version": 3,
+      "kind": "exception",
+      "rules": [
+        942100
+      ],
+      "target_class": "sqli",
+      "argument": "json.message",
+      "method": "POST",
+      "path": "/api/é/view"
+    },
+    "output": "{\"argument\":\"json.message\",\"kind\":\"exception\",\"method\":\"POST\",\"path\":\"/api/*/view\",\"profile_version\":3,\"rules\":[942100],\"schema\":\"waf-profile-proposal/v2\",\"service\":\"mattermost\",\"target_class\":\"sqli\"}",
+    "error": "",
+    "fingerprint": "371566ccf0954acfe83abe592ba5c83d6da9da379ec3c53f97fe67a2911c7fc3"
+  },
+  {
+    "name": "unicode-field-accent",
+    "input": {
+      "schema": "waf-profile-proposal/v2",
+      "service": "mattermost",
+      "profile_version": 3,
+      "kind": "exception",
+      "rules": [
+        942100
+      ],
+      "target_class": "sqli",
+      "argument": "json.é",
+      "method": "POST",
+      "path": "/api/v4/posts"
+    },
+    "output": "",
+    "error": "This field name contains private data without a sufficiently narrow field scope.",
+    "fingerprint": ""
+  },
+  {
+    "name": "unicode-path-astral",
+    "input": {
+      "schema": "waf-profile-proposal/v2",
+      "service": "mattermost",
+      "profile_version": 3,
+      "kind": "exception",
+      "rules": [
+        942100
+      ],
+      "target_class": "sqli",
+      "argument": "json.message",
+      "method": "POST",
+      "path": "/api/😀/view"
+    },
+    "output": "{\"argument\":\"json.message\",\"kind\":\"exception\",\"method\":\"POST\",\"path\":\"/api/*/view\",\"profile_version\":3,\"rules\":[942100],\"schema\":\"waf-profile-proposal/v2\",\"service\":\"mattermost\",\"target_class\":\"sqli\"}",
+    "error": "",
+    "fingerprint": "371566ccf0954acfe83abe592ba5c83d6da9da379ec3c53f97fe67a2911c7fc3"
+  },
+  {
+    "name": "unicode-field-astral",
+    "input": {
+      "schema": "waf-profile-proposal/v2",
+      "service": "mattermost",
+      "profile_version": 3,
+      "kind": "exception",
+      "rules": [
+        942100
+      ],
+      "target_class": "sqli",
+      "argument": "json.😀",
+      "method": "POST",
+      "path": "/api/v4/posts"
+    },
+    "output": "",
+    "error": "This field name contains private data without a sufficiently narrow field scope.",
+    "fingerprint": ""
+  },
+  {
+    "name": "unicode-path-han",
+    "input": {
+      "schema": "waf-profile-proposal/v2",
+      "service": "mattermost",
+      "profile_version": 3,
+      "kind": "exception",
+      "rules": [
+        942100
+      ],
+      "target_class": "sqli",
+      "argument": "json.message",
+      "method": "POST",
+      "path": "/api/中/view"
+    },
+    "output": "{\"argument\":\"json.message\",\"kind\":\"exception\",\"method\":\"POST\",\"path\":\"/api/*/view\",\"profile_version\":3,\"rules\":[942100],\"schema\":\"waf-profile-proposal/v2\",\"service\":\"mattermost\",\"target_class\":\"sqli\"}",
+    "error": "",
+    "fingerprint": "371566ccf0954acfe83abe592ba5c83d6da9da379ec3c53f97fe67a2911c7fc3"
+  },
+  {
+    "name": "unicode-field-han",
+    "input": {
+      "schema": "waf-profile-proposal/v2",
+      "service": "mattermost",
+      "profile_version": 3,
+      "kind": "exception",
+      "rules": [
+        942100
+      ],
+      "target_class": "sqli",
+      "argument": "json.中",
+      "method": "POST",
+      "path": "/api/v4/posts"
+    },
+    "output": "",
+    "error": "This field name contains private data without a sufficiently narrow field scope.",
+    "fingerprint": ""
+  },
+  {
+    "name": "unicode-path-ascii-control",
+    "input": {
+      "schema": "waf-profile-proposal/v2",
+      "service": "mattermost",
+      "profile_version": 3,
+      "kind": "exception",
+      "rules": [
+        942100
+      ],
+      "target_class": "sqli",
+      "argument": "json.message",
+      "method": "POST",
+      "path": "/api/\u0001/view"
+    },
+    "output": "{\"argument\":\"json.message\",\"kind\":\"exception\",\"method\":\"POST\",\"path\":\"/api/*/view\",\"profile_version\":3,\"rules\":[942100],\"schema\":\"waf-profile-proposal/v2\",\"service\":\"mattermost\",\"target_class\":\"sqli\"}",
+    "error": "",
+    "fingerprint": "371566ccf0954acfe83abe592ba5c83d6da9da379ec3c53f97fe67a2911c7fc3"
+  },
+  {
+    "name": "unicode-field-ascii-control",
+    "input": {
+      "schema": "waf-profile-proposal/v2",
+      "service": "mattermost",
+      "profile_version": 3,
+      "kind": "exception",
+      "rules": [
+        942100
+      ],
+      "target_class": "sqli",
+      "argument": "json.\u0001",
+      "method": "POST",
+      "path": "/api/v4/posts"
+    },
+    "output": "",
+    "error": "This field name contains private data without a sufficiently narrow field scope.",
+    "fingerprint": ""
+  },
+  {
+    "name": "unicode-raw-bound-4091",
+    "input": {
+      "schema": "waf-profile-proposal/v2",
+      "service": "mattermost",
+      "profile_version": 3,
+      "kind": "exception",
+      "rules": [
+        942100
+      ],
+      "target_class": "sqli",
+      "argument": "json.message",
+      "method": "POST",
+      "path": "/api/ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé/view"
+    },
+    "output": "{\"argument\":\"json.message\",\"kind\":\"exception\",\"method\":\"POST\",\"path\":\"/api/*/view\",\"profile_version\":3,\"rules\":[942100],\"schema\":\"waf-profile-proposal/v2\",\"service\":\"mattermost\",\"target_class\":\"sqli\"}",
+    "error": "",
+    "fingerprint": "371566ccf0954acfe83abe592ba5c83d6da9da379ec3c53f97fe67a2911c7fc3"
+  },
+  {
+    "name": "unicode-raw-bound-4092",
+    "input": {
+      "schema": "waf-profile-proposal/v2",
+      "service": "mattermost",
+      "profile_version": 3,
+      "kind": "exception",
+      "rules": [
+        942100
+      ],
+      "target_class": "sqli",
+      "argument": "json.message",
+      "method": "POST",
+      "path": "/api/éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé/view"
+    },
+    "output": "",
+    "error": "This exception is not safe to publish; it must stay local.",
+    "fingerprint": ""
+  },
+  {
+    "name": "segment-bound-63",
+    "input": {
+      "schema": "waf-profile-proposal/v2",
+      "service": "mattermost",
+      "profile_version": 3,
+      "kind": "exception",
+      "rules": [
+        942100
+      ],
+      "target_class": "sqli",
+      "argument": "json.message",
+      "method": "POST",
+      "path": "/api/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx/view"
+    },
+    "output": "{\"argument\":\"json.message\",\"kind\":\"exception\",\"method\":\"POST\",\"path\":\"/api/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx/view\",\"profile_version\":3,\"rules\":[942100],\"schema\":\"waf-profile-proposal/v2\",\"service\":\"mattermost\",\"target_class\":\"sqli\"}",
+    "error": "",
+    "fingerprint": "372f49beb0bbef423b587ba21c49abfe601245c41b34fea1b9a22ad66f8cc84b"
+  },
+  {
+    "name": "segment-bound-64",
+    "input": {
+      "schema": "waf-profile-proposal/v2",
+      "service": "mattermost",
+      "profile_version": 3,
+      "kind": "exception",
+      "rules": [
+        942100
+      ],
+      "target_class": "sqli",
+      "argument": "json.message",
+      "method": "POST",
+      "path": "/api/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx/view"
+    },
+    "output": "{\"argument\":\"json.message\",\"kind\":\"exception\",\"method\":\"POST\",\"path\":\"/api/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx/view\",\"profile_version\":3,\"rules\":[942100],\"schema\":\"waf-profile-proposal/v2\",\"service\":\"mattermost\",\"target_class\":\"sqli\"}",
+    "error": "",
+    "fingerprint": "b2e7a25e7d162f4c99676fc0cf264ddaeec99d4c031e997c233e9daeac0a9817"
+  },
+  {
+    "name": "segment-bound-65",
+    "input": {
+      "schema": "waf-profile-proposal/v2",
+      "service": "mattermost",
+      "profile_version": 3,
+      "kind": "exception",
+      "rules": [
+        942100
+      ],
+      "target_class": "sqli",
+      "argument": "json.message",
+      "method": "POST",
+      "path": "/api/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx/view"
+    },
+    "output": "{\"argument\":\"json.message\",\"kind\":\"exception\",\"method\":\"POST\",\"path\":\"/api/*/view\",\"profile_version\":3,\"rules\":[942100],\"schema\":\"waf-profile-proposal/v2\",\"service\":\"mattermost\",\"target_class\":\"sqli\"}",
+    "error": "",
+    "fingerprint": "371566ccf0954acfe83abe592ba5c83d6da9da379ec3c53f97fe67a2911c7fc3"
+  },
+  {
+    "name": "field-bound-255",
+    "input": {
+      "schema": "waf-profile-proposal/v2",
+      "service": "mattermost",
+      "profile_version": 3,
+      "kind": "exception",
+      "rules": [
+        942100
+      ],
+      "target_class": "sqli",
+      "argument": "a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a",
+      "method": "POST",
+      "path": "/api/v4/posts"
+    },
+    "output": "{\"argument\":\"a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a\",\"kind\":\"exception\",\"method\":\"POST\",\"path\":\"/api/v4/posts\",\"profile_version\":3,\"rules\":[942100],\"schema\":\"waf-profile-proposal/v2\",\"service\":\"mattermost\",\"target_class\":\"sqli\"}",
+    "error": "",
+    "fingerprint": "ce49352027a5622cded622c67d6cabd86199cd730961a9b6139249aa33e1b694"
+  },
+  {
+    "name": "field-bound-256",
+    "input": {
+      "schema": "waf-profile-proposal/v2",
+      "service": "mattermost",
+      "profile_version": 3,
+      "kind": "exception",
+      "rules": [
+        942100
+      ],
+      "target_class": "sqli",
+      "argument": "a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.",
+      "method": "POST",
+      "path": "/api/v4/posts"
+    },
+    "output": "",
+    "error": "This field name contains private data without a sufficiently narrow field scope.",
+    "fingerprint": ""
+  },
+  {
+    "name": "field-bound-257",
+    "input": {
+      "schema": "waf-profile-proposal/v2",
+      "service": "mattermost",
+      "profile_version": 3,
+      "kind": "exception",
+      "rules": [
+        942100
+      ],
+      "target_class": "sqli",
+      "argument": "a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a",
+      "method": "POST",
+      "path": "/api/v4/posts"
+    },
+    "output": "",
+    "error": "This field name contains private data without a sufficiently narrow field scope.",
+    "fingerprint": ""
+  },
+  {
+    "name": "path-bound-1024",
+    "input": {
+      "schema": "waf-profile-proposal/v2",
+      "service": "mattermost",
+      "profile_version": 3,
+      "kind": "exception",
+      "rules": [
+        942100
+      ],
+      "target_class": "sqli",
+      "argument": "json.message",
+      "method": "POST",
+      "path": "/api/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a"
+    },
+    "output": "{\"argument\":\"json.message\",\"kind\":\"exception\",\"method\":\"POST\",\"path\":\"/api/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a\",\"profile_version\":3,\"rules\":[942100],\"schema\":\"waf-profile-proposal/v2\",\"service\":\"mattermost\",\"target_class\":\"sqli\"}",
+    "error": "",
+    "fingerprint": "356eb800c1fd11950d6f6d90c6e10347068daf8cd7905920e1bb9500ce0b083c"
+  },
+  {
+    "name": "path-bound-1025",
+    "input": {
+      "schema": "waf-profile-proposal/v2",
+      "service": "mattermost",
+      "profile_version": 3,
+      "kind": "exception",
+      "rules": [
+        942100
+      ],
+      "target_class": "sqli",
+      "argument": "json.message",
+      "method": "POST",
+      "path": "/api/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/"
+    },
+    "output": "",
+    "error": "This exception is not safe to publish; it must stay local.",
+    "fingerprint": ""
+  },
+  {
+    "name": "array0",
+    "input": {
+      "schema": "waf-profile-proposal/v2",
+      "service": "mattermost",
+      "profile_version": 3,
+      "kind": "exception",
+      "rules": [
+        942100
+      ],
+      "target_class": "sqli",
+      "argument": "json.0.title",
+      "method": "POST",
+      "path": "/api/v4/posts"
+    },
+    "output": "{\"argument\":\"json.*.title\",\"kind\":\"exception\",\"method\":\"POST\",\"path\":\"/api/v4/posts\",\"profile_version\":3,\"rules\":[942100],\"schema\":\"waf-profile-proposal/v2\",\"service\":\"mattermost\",\"target_class\":\"sqli\"}",
+    "error": "",
+    "fingerprint": "d7cf1283a3d4b83d3c83575bbb50e50b18582a14662dc4d53107fe1ac611decc"
+  },
+  {
+    "name": "array1",
+    "input": {
+      "schema": "waf-profile-proposal/v2",
+      "service": "mattermost",
+      "profile_version": 3,
+      "kind": "exception",
+      "rules": [
+        942100
+      ],
+      "target_class": "sqli",
+      "argument": "json.1.title",
+      "method": "POST",
+      "path": "/api/v4/posts"
+    },
+    "output": "{\"argument\":\"json.*.title\",\"kind\":\"exception\",\"method\":\"POST\",\"path\":\"/api/v4/posts\",\"profile_version\":3,\"rules\":[942100],\"schema\":\"waf-profile-proposal/v2\",\"service\":\"mattermost\",\"target_class\":\"sqli\"}",
+    "error": "",
+    "fingerprint": "d7cf1283a3d4b83d3c83575bbb50e50b18582a14662dc4d53107fe1ac611decc"
+  },
+  {
+    "name": "array7",
+    "input": {
+      "schema": "waf-profile-proposal/v2",
+      "service": "mattermost",
+      "profile_version": 3,
+      "kind": "exception",
+      "rules": [
+        942100
+      ],
+      "target_class": "sqli",
+      "argument": "json.7.title",
+      "method": "POST",
+      "path": "/api/v4/posts"
+    },
+    "output": "{\"argument\":\"json.*.title\",\"kind\":\"exception\",\"method\":\"POST\",\"path\":\"/api/v4/posts\",\"profile_version\":3,\"rules\":[942100],\"schema\":\"waf-profile-proposal/v2\",\"service\":\"mattermost\",\"target_class\":\"sqli\"}",
+    "error": "",
+    "fingerprint": "d7cf1283a3d4b83d3c83575bbb50e50b18582a14662dc4d53107fe1ac611decc"
+  },
+  {
+    "name": "form",
+    "input": {
+      "schema": "waf-profile-proposal/v2",
+      "service": "mattermost",
+      "profile_version": 3,
+      "kind": "exception",
+      "rules": [
+        942100
+      ],
+      "target_class": "sqli",
+      "argument": "a[0][title]",
+      "method": "POST",
+      "path": "/api/v4/posts"
+    },
+    "output": "{\"argument\":\"a[*][title]\",\"kind\":\"exception\",\"method\":\"POST\",\"path\":\"/api/v4/posts\",\"profile_version\":3,\"rules\":[942100],\"schema\":\"waf-profile-proposal/v2\",\"service\":\"mattermost\",\"target_class\":\"sqli\"}",
+    "error": "",
+    "fingerprint": "7f05095cb1b33e12527fce5c9524405bec794c7c49deb79b2f080cf6ea88bc1e"
+  },
+  {
+    "name": "form-nested",
+    "input": {
+      "schema": "waf-profile-proposal/v2",
+      "service": "mattermost",
+      "profile_version": 3,
+      "kind": "exception",
+      "rules": [
+        942100
+      ],
+      "target_class": "sqli",
+      "argument": "a[items][7][title]",
+      "method": "POST",
+      "path": "/api/v4/posts"
+    },
+    "output": "{\"argument\":\"a[items][*][title]\",\"kind\":\"exception\",\"method\":\"POST\",\"path\":\"/api/v4/posts\",\"profile_version\":3,\"rules\":[942100],\"schema\":\"waf-profile-proposal/v2\",\"service\":\"mattermost\",\"target_class\":\"sqli\"}",
+    "error": "",
+    "fingerprint": "0c90ba5ec73bb9b7f6b1b37e2dd2f7493eda7cf1244e4df3b353ded62a80feb1"
+  },
+  {
+    "name": "private",
+    "input": {
+      "schema": "waf-profile-proposal/v2",
+      "service": "mattermost",
+      "profile_version": 3,
+      "kind": "exception",
+      "rules": [
+        942100
+      ],
+      "target_class": "sqli",
+      "argument": "json.1234abc.title",
+      "method": "POST",
+      "path": "/api/v4/posts"
+    },
+    "output": "{\"argument\":\"json.*.title\",\"kind\":\"exception\",\"method\":\"POST\",\"path\":\"/api/v4/posts\",\"profile_version\":3,\"rules\":[942100],\"schema\":\"waf-profile-proposal/v2\",\"service\":\"mattermost\",\"target_class\":\"sqli\"}",
+    "error": "",
+    "fingerprint": "d7cf1283a3d4b83d3c83575bbb50e50b18582a14662dc4d53107fe1ac611decc"
+  },
+  {
+    "name": "utf8",
+    "input": {
+      "schema": "waf-profile-proposal/v2",
+      "service": "mattermost",
+      "profile_version": 3,
+      "kind": "exception",
+      "rules": [
+        942100
+      ],
+      "target_class": "sqli",
+      "argument": "json.é.title",
+      "method": "POST",
+      "path": "/api/v4/posts"
+    },
+    "output": "{\"argument\":\"json.*.title\",\"kind\":\"exception\",\"method\":\"POST\",\"path\":\"/api/v4/posts\",\"profile_version\":3,\"rules\":[942100],\"schema\":\"waf-profile-proposal/v2\",\"service\":\"mattermost\",\"target_class\":\"sqli\"}",
+    "error": "",
+    "fingerprint": "d7cf1283a3d4b83d3c83575bbb50e50b18582a14662dc4d53107fe1ac611decc"
+  },
+  {
+    "name": "star",
+    "input": {
+      "schema": "waf-profile-proposal/v2",
+      "service": "mattermost",
+      "profile_version": 3,
+      "kind": "exception",
+      "rules": [
+        942100
+      ],
+      "target_class": "sqli",
+      "argument": "json.*.title",
+      "method": "POST",
+      "path": "/api/v4/posts"
+    },
+    "output": "{\"argument\":\"json.*.title\",\"kind\":\"exception\",\"method\":\"POST\",\"path\":\"/api/v4/posts\",\"profile_version\":3,\"rules\":[942100],\"schema\":\"waf-profile-proposal/v2\",\"service\":\"mattermost\",\"target_class\":\"sqli\"}",
+    "error": "",
+    "fingerprint": "d7cf1283a3d4b83d3c83575bbb50e50b18582a14662dc4d53107fe1ac611decc"
+  },
+  {
+    "name": "root",
+    "input": {
+      "schema": "waf-profile-proposal/v2",
+      "service": "mattermost",
+      "profile_version": 3,
+      "kind": "exception",
+      "rules": [
+        942100
+      ],
+      "target_class": "sqli",
+      "argument": "123.title",
+      "method": "POST",
+      "path": "/api/v4/posts"
+    },
+    "output": "",
+    "error": "This field name contains private data without a sufficiently narrow field scope.",
+    "fingerprint": ""
+  },
+  {
+    "name": "all-private",
+    "input": {
+      "schema": "waf-profile-proposal/v2",
+      "service": "mattermost",
+      "profile_version": 3,
+      "kind": "exception",
+      "rules": [
+        942100
+      ],
+      "target_class": "sqli",
+      "argument": "json.0.1",
+      "method": "POST",
+      "path": "/api/v4/posts"
+    },
+    "output": "",
+    "error": "This field name contains private data without a sufficiently narrow field scope.",
+    "fingerprint": ""
+  },
+  {
+    "name": "unanchored",
+    "input": {
+      "schema": "waf-profile-proposal/v2",
+      "service": "mattermost",
+      "profile_version": 3,
+      "kind": "exception",
+      "rules": [
+        942100
+      ],
+      "target_class": "sqli",
+      "argument": "json.*",
+      "method": "POST",
+      "path": "/api/v4/posts"
+    },
+    "output": "",
+    "error": "This field name contains private data without a sufficiently narrow field scope.",
+    "fingerprint": ""
+  },
+  {
+    "name": "part-star",
+    "input": {
+      "schema": "waf-profile-proposal/v2",
+      "service": "mattermost",
+      "profile_version": 3,
+      "kind": "exception",
+      "rules": [
+        942100
+      ],
+      "target_class": "sqli",
+      "argument": "json.t*itle",
+      "method": "POST",
+      "path": "/api/v4/posts"
+    },
+    "output": "",
+    "error": "This field name contains private data without a sufficiently narrow field scope.",
+    "fingerprint": ""
+  },
+  {
+    "name": "empty-part",
+    "input": {
+      "schema": "waf-profile-proposal/v2",
+      "service": "mattermost",
+      "profile_version": 3,
+      "kind": "exception",
+      "rules": [
+        942100
+      ],
+      "target_class": "sqli",
+      "argument": "json..title",
+      "method": "POST",
+      "path": "/api/v4/posts"
+    },
+    "output": "",
+    "error": "This field name contains private data without a sufficiently narrow field scope.",
+    "fingerprint": ""
+  },
+  {
+    "name": "brackets",
+    "input": {
+      "schema": "waf-profile-proposal/v2",
+      "service": "mattermost",
+      "profile_version": 3,
+      "kind": "exception",
+      "rules": [
+        942100
+      ],
+      "target_class": "sqli",
+      "argument": "a[][title]",
+      "method": "POST",
+      "path": "/api/v4/posts"
+    },
+    "output": "",
+    "error": "This field name contains private data without a sufficiently narrow field scope.",
+    "fingerprint": ""
+  },
+  {
+    "name": "utf8-255",
+    "input": {
+      "schema": "waf-profile-proposal/v2",
+      "service": "mattermost",
+      "profile_version": 3,
+      "kind": "exception",
+      "rules": [
+        942100
+      ],
+      "target_class": "sqli",
+      "argument": "json.éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé.title",
+      "method": "POST",
+      "path": "/api/v4/posts"
+    },
+    "output": "{\"argument\":\"json.*.title\",\"kind\":\"exception\",\"method\":\"POST\",\"path\":\"/api/v4/posts\",\"profile_version\":3,\"rules\":[942100],\"schema\":\"waf-profile-proposal/v2\",\"service\":\"mattermost\",\"target_class\":\"sqli\"}",
+    "error": "",
+    "fingerprint": "d7cf1283a3d4b83d3c83575bbb50e50b18582a14662dc4d53107fe1ac611decc"
+  },
+  {
+    "name": "utf8-257",
+    "input": {
+      "schema": "waf-profile-proposal/v2",
+      "service": "mattermost",
+      "profile_version": 3,
+      "kind": "exception",
+      "rules": [
+        942100
+      ],
+      "target_class": "sqli",
+      "argument": "json.ééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé.title",
+      "method": "POST",
+      "path": "/api/v4/posts"
+    },
+    "output": "",
+    "error": "This field name contains private data without a sufficiently narrow field scope.",
+    "fingerprint": ""
+  }
+]

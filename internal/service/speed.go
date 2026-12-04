@@ -7,7 +7,7 @@ import (
 
 // gcControl sets the Go GC target of this plugin process (admin setting
 // "Speed", config gc_target). Zoraxy's own collector is a different process
-// and cannot be changed from here. Measured effect: docs/PERFORMANCE.md §4.
+// and cannot be changed from here.
 type gcControl struct {
 	mu       sync.Mutex
 	set      func(int) int

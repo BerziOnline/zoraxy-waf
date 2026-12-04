@@ -452,7 +452,7 @@ func TestFailedRestartKeepsTheLearningRecord(t *testing.T) {
 	}
 }
 
-// Round 3: activation on a fresh install without data directory, and a
+// Activation on a fresh install without data directory, and a
 // failed save (learning write or config write) keeps the learning record.
 func TestActivationCreatesTheDataDirectory(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "plugin", "data")
@@ -563,5 +563,34 @@ func TestSummarizeLearningCountsEveryMode(t *testing.T) {
 	}
 	if sum.NextHost != "d" || !sum.NextAt.Equal(soon) || sum.NextOpen != 2 {
 		t.Fatalf("next host %+v", sum)
+	}
+}
+
+// An alias never turns a primary host into an alias: not its own route's,
+// not another route's, whatever the order of the routes.
+func TestAliasNeverOverridesAPrimaryHost(t *testing.T) {
+	s, _ := learningService(t, 7)
+	src := &fakeRoutes{tags: []string{"waf"}, routes: []zoraxy.Route{
+		{Host: "old.example", Aliases: []string{"mm.example", "old.example"}, Tags: []string{"waf"}, Protected: true, Disabled: true},
+		{Host: "mm.example", Tags: []string{"waf"}, Protected: true},
+		{Host: "*.wild.example", Tags: []string{"waf"}, Protected: true},
+	}}
+	s.SetRouteSource(src)
+	rows, _ := s.HostStatuses(time.Minute)
+	byHost := map[string]HostStatus{}
+	for _, r := range rows {
+		byHost[r.Host] = r
+	}
+	if r := byHost["mm.example"]; r.Route != "" || r.Disabled || r.Learning == nil {
+		t.Fatalf("primary host turned into an alias: %+v", r)
+	}
+	if r := byHost["old.example"]; r.Route != "" {
+		t.Fatalf("a route's own host listed as its alias: %+v", r)
+	}
+	if r := byHost["*.wild.example"]; r.Learning != nil {
+		t.Fatalf("a wildcard route learns through its hosts, not as a row: %+v", r)
+	}
+	if sum := SummarizeLearning(rows); sum.Learning != 1 {
+		t.Fatalf("summary: %+v", sum)
 	}
 }

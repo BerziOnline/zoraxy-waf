@@ -1,6 +1,8 @@
 package service
 
 import (
+	"net/url"
+	"strings"
 	"testing"
 	"time"
 	"zoraxy-waf-plugin/internal/config"
@@ -29,6 +31,11 @@ func TestApplyProfileResolvesGroupedFindings(t *testing.T) {
 		t.Fatal("fixture must have three open findings")
 	}
 	rev := s.Current().Revision
+	// The review says beforehand what applying resolves, and changes nothing.
+	pr, err := s.PreviewProfile(host, "mattermost")
+	if err != nil || pr.Open != 3 || pr.Covers != 2 || s.Current().Revision != rev || len(s.Current().Exceptions) != 0 {
+		t.Fatalf("preview: open=%d covers=%d err=%v", pr.Open, pr.Covers, err)
+	}
 	if _, err := s.ApplyProfile(host, "mattermost", false, rev); err == nil {
 		t.Fatal("method widening needs consent")
 	}
@@ -40,7 +47,7 @@ func TestApplyProfileResolvesGroupedFindings(t *testing.T) {
 		t.Fatalf("profile must resolve exactly two grouped findings: %+v", status(t, s, host))
 	}
 	for _, e := range c.Exceptions {
-		if e.Source != mattermostSource(t) || e.Argument == "" || e.ExpiresAt.Sub(e.CreatedAt) != config.MaxExceptionLife {
+		if e.Source != mattermostSource(t) || e.Argument == "" || e.ExpiresAt.Sub(e.CreatedAt) != config.DefaultExceptionLife {
 			t.Fatal(e)
 		}
 	}
@@ -135,5 +142,73 @@ func TestImmichProfileScope(t *testing.T) {
 	p.Host, p.Hostname, p.RouteID = "other.example", "other.example", "other.example"
 	if code, _ := postSniff(t, s, p); code != wire.SniffDeny {
 		t.Fatalf("the exception must not reach other hosts, got %d", code)
+	}
+}
+
+// The authentik profile takes three random-secret fields of the token endpoint
+// out of inspection, on that one path and host; the rest still blocks.
+func TestAuthentikProfileScope(t *testing.T) {
+	s := newSvc(t, Options{})
+	setMode(t, s, config.ModeBlock)
+	token := func(path, code, clientID string) wire.InspectPayload {
+		v := url.Values{"grant_type": {"urn:ietf:params:oauth:grant-type:device_code"}, "client_id": {clientID}, "device_code": {code}}
+		p := payload("POST", path, v.Encode())
+		p.BodyIncluded = true
+		return p
+	}
+	random := "aQ7' OR '1'='1'--" // trips CRS the way random device codes do by chance
+	if code, _ := postSniff(t, s, token("/application/o/token/", random, "client1")); code != wire.SniffDeny {
+		t.Fatalf("without the profile the device code blocks, got %d", code)
+	}
+	if _, err := s.ApplyProfile("shop.example", "authentik", true, s.Current().Revision); err != nil {
+		t.Fatal(err)
+	}
+	if code, _ := postSniff(t, s, token("/application/o/token/", random, "client1")); code != wire.SniffSkip {
+		t.Fatalf("with the profile the device code must pass, got %d", code)
+	}
+	for _, path := range []string{"/application/o/authorize/", "/application/o/token/x", "/api/v3/core/users/"} {
+		if code, _ := postSniff(t, s, token(path, random, "client1")); code != wire.SniffDeny {
+			t.Fatalf("the exception must not reach %s, got %d", path, code)
+		}
+	}
+	if code, _ := postSniff(t, s, token("/application/o/token/", "abc", "x' OR '1'='1")); code != wire.SniffDeny {
+		t.Fatalf("other fields of the token request must still block, got %d", code)
+	}
+	p := token("/application/o/token/", random, "client1")
+	p.Host, p.Hostname, p.RouteID = "other.example", "other.example", "other.example"
+	if code, _ := postSniff(t, s, p); code != wire.SniffDeny {
+		t.Fatalf("the exception must not reach other hosts, got %d", code)
+	}
+}
+
+func TestSecretExceptionCoversItsFieldOnly(t *testing.T) {
+	now := time.Now()
+	ex := config.Exception{AllRules: true, Host: "auth.example", Method: "POST", Path: "/application/o/token/", Argument: "device_code", CreatedAt: now.Add(-time.Hour), ExpiresAt: now.Add(time.Hour)}
+	f := &learning.Finding{Method: "POST", Path: "/application/o/token/"}
+	if !exceptionCovers(ex, "auth.example", f, learning.Rule{ID: 942190, Argument: "device_code"}) {
+		t.Fatal("any rule in the field must be covered")
+	}
+	if exceptionCovers(ex, "auth.example", f, learning.Rule{ID: 942190, Argument: "client_id"}) {
+		t.Fatal("another field must not be covered")
+	}
+	if exceptionCovers(ex, "auth.example", f, learning.Rule{ID: 920420}) {
+		t.Fatal("a whole-request rule must not be covered")
+	}
+}
+
+func TestProfileExceptionCarriesItsSafetyStatement(t *testing.T) {
+	p, ok := profiles.Get("authentik")
+	if !ok {
+		t.Fatal("authentik profile missing")
+	}
+	got := profileExceptions("auth.example", p, time.Now())
+	if len(got) != 3 {
+		t.Fatalf("want 3 exceptions, got %d", len(got))
+	}
+	for i, ex := range got {
+		safety := p.Exceptions[i].AcceptedBlindSpot[profiles.ClassSecret]
+		if safety == "" || !strings.Contains(ex.Reason, safety) || !strings.Contains(ex.Reason, p.Exceptions[i].Reason) {
+			t.Fatalf("stored reason lacks the reason or the safety statement: %q", ex.Reason)
+		}
 	}
 }

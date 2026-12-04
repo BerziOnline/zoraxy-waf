@@ -222,6 +222,15 @@ func TestTimeoutAndContext(t *testing.T) {
 	if _, err := e.Inspect(ctx, request("q=1"), engine.Options{}); err == nil {
 		t.Fatal("cancelled context accepted")
 	}
+	// The request's own deadline ran out while AppSec did not answer: an
+	// engine failure, whatever timeout fired first.
+	slow, _ := New(Config{URL: srv.URL, APIKey: "k", Timeout: 5 * time.Second})
+	defer slow.Close()
+	dl, stop := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer stop()
+	if _, err := slow.Inspect(dl, request("q=1"), engine.Options{}); err == nil || slow.Health().OK {
+		t.Fatalf("a deadline while AppSec hangs must count as a failure: err=%v health=%+v", err, slow.Health())
+	}
 }
 
 func TestRuleExclusionsRejected(t *testing.T) {

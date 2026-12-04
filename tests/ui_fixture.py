@@ -20,6 +20,7 @@ API_KEY = "local-ui-fixture-key"
 ROUTES = b'[{"ProxyType":1,"RootOrMatchingDomain":"shop.example","MatchingDomainAlias":[],"Tags":["waf"],"Disabled":false},' \
          b'{"ProxyType":1,"RootOrMatchingDomain":"api.example","MatchingDomainAlias":["www.api.example"],"Tags":["waf"],"Disabled":false},' \
          b'{"ProxyType":1,"RootOrMatchingDomain":"chat.example.test","MatchingDomainAlias":[],"Tags":["waf"],"Disabled":false,"ActiveOrigins":[{"OriginIpOrDomain":"chat-backend.example.test:8065"}]},' \
+         b'{"ProxyType":1,"RootOrMatchingDomain":"sso.example.test","MatchingDomainAlias":[],"Tags":["waf"],"Disabled":false,"ActiveOrigins":[{"OriginIpOrDomain":"sso-backend.example.test:9000"}]},' \
          b'{"ProxyType":1,"RootOrMatchingDomain":"static.example","MatchingDomainAlias":null,"Tags":["cdn"],"Disabled":false}]'
 GROUPS = b'{"waf":["org.zoraxy.waf"],"cdn":["org.example.cache"]}'
 # Zoraxy shows plugin UIs in this frame (src/web/components/plugincontext.html):
@@ -35,6 +36,9 @@ class Proxy(http.server.BaseHTTPRequestHandler):
         if self.path == "/zoraxy.html":
             self.send_response(200); self.send_header("Content-Type", "text/html"); self.send_header("Content-Length", str(len(ZORAXY_FRAME))); self.end_headers()
             self.wfile.write(ZORAXY_FRAME); return
+        if self.path.startswith("/plugin/api/info/geoip?ip="):  # Zoraxy's GeoIP lookup
+            ip = self.path.split("=", 1)[1]
+            api[self.path] = json.dumps({"CountryIsoCode": "NL" if ip.startswith("198.51.100.") else "US" if ip.startswith("203.0.113.") else "", "ContinetCode": ""}).encode()
         if self.path in api:
             if self.headers.get("Authorization") != "Bearer " + API_KEY:
                 self.send_error(401); return
@@ -80,13 +84,24 @@ class Proxy(http.server.BaseHTTPRequestHandler):
 def main():
     scratch = os.environ.get("TMPDIR", tempfile.gettempdir())
     with tempfile.TemporaryDirectory(prefix="waf-ui-", dir=scratch) as data:
+        if os.environ.get("WAF_LIMIT_LEGACY_FIXTURE"):
+            # Historical field controls must keep their upgrade assertions;
+            # the new limit-policy walkthrough separately covers fresh defaults.
+            Path(data, "config.json").write_text(json.dumps({"schema_version": 1, "mode": "off", "field_overflow": "prefix_notify", "expired_exceptions": "keep"}))
         if os.environ.get("WAF_PROFILE_FIXTURE"):
             now = datetime.now(timezone.utc).isoformat()
             Path(data, "config.json").write_text(json.dumps({"mode": "learn", "learning": {"days": 7, "activated_at": now}}))
             findings = {}
             for path, arg, rules in [("/api/v4/posts", "json.message", [932125, 932380]), ("/plugins/playbooks/api/v0/query", "json.query", [932235]), ("/unrelated", "json.title", [941100])]:
                 findings["POST " + path] = {"method": "POST", "path": path, "example": path, "rules": [{"id": r, "argument": arg} for r in rules], "count": 8, "with_login": 8, "clients": [1, 2], "first_seen": now, "last_seen": now}
-            Path(data, "learning.json").write_text(json.dumps({"chat.example.test": {"since": now, "requests": 32, "paths": {"/api/v4/posts": 12, "/plugins/playbooks/api/v0/query": 8}, "findings": findings}}))
+            token = {"POST /application/o/token/": {"method": "POST", "path": "/application/o/token/", "example": "/application/o/token/", "rules": [{"id": 942190, "argument": "device_code"}, {"id": 942540, "argument": "device_code"}], "count": 5, "with_login": 5, "clients": [3], "first_seen": now, "last_seen": now}}
+            Path(data, "learning.json").write_text(json.dumps({"chat.example.test": {"since": now, "requests": 32, "paths": {"/api/v4/posts": 12, "/plugins/playbooks/api/v0/query": 8}, "findings": findings},
+                                                               "sso.example.test": {"since": now, "requests": 20, "paths": {"/application/o/token/": 5, "/if/flow/default-authentication-flow/": 15}, "findings": token}}))
+        if os.environ.get("WAF_OPS_FIXTURE"):
+            from ops_fixture import seed
+            seed(data)
+            from budget_fixture import seed as budget_seed
+            budget_seed(data)
         plugin = subprocess.Popen([str(ROOT / "zoraxy-waf-plugin"), "-configure", '{"port":18482,"zoraxy_port":18483,"api_key":"%s"}' % API_KEY],
                                   env={**os.environ, "ZORAXY_WAF_DATA_DIR": data})
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 18483), Proxy)

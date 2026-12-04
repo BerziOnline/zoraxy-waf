@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{{.Title}} · Zoraxy WAF</title><link rel="stylesheet" href="report.css"><script src="report.js" defer></script></head>
+<body><main>
+<header><img src="logo.svg" alt="" width="40" height="40"><div><h1>{{.Title}}</h1><p class="muted">Zoraxy WAF · created {{.Generated.Format "2 Jan 2006 15:04"}}</p></div></header>
+<nav class="noprint">Period: <a href="report?period=7d">last 7 days</a> · <a href="report?period=30d">last 30 days</a> · <a href="report?period=weekly">last full week</a> · <a href="report?period=monthly">last full month</a> <button id="print" type="button">Print or save as PDF</button></nav>
+<p class="status">{{.Status}}</p>
+{{if .CountsIncomplete}}<p class="muted">Request counters do not cover this whole period.{{if .CountsSince.After .From}} Recorded since {{.CountsSince.Format "2 Jan 2006 15:04"}}.{{end}} Missing records are not evidence of complete inspection.</p>{{end}}
+{{if .Todo}}<section><h2>To do now</h2><ul class="todo">{{range .Todo}}<li class="{{if .Info}}info{{else}}warn{{end}}">{{.Label}}{{if .Hint}} <span class="muted">{{.Hint}}</span>{{end}}</li>{{end}}</ul></section>{{end}}
+{{if .Notes}}<section><h2>Notes</h2><ul class="todo">{{range .Notes}}<li class="info">{{.Label}}{{if .Hint}} <span class="muted">{{.Hint}}</span>{{end}}</li>{{end}}</ul></section>{{end}}
+<section><h2>Numbers</h2><table class="numbers"><thead><tr><th></th><th>This period</th>{{if .Prev}}<th>Previous period</th><th>Change</th>{{end}}</tr></thead><tbody>
+{{$p := .Prev}}
+<tr><th>Attacks</th><td>{{n .Counts.Attacks}}</td>{{if $p}}<td>{{n $p.Attacks}}</td><td>{{delta .Counts.Attacks $p.Attacks}}</td>{{end}}</tr>
+<tr><th>Blocked</th><td>{{n .Counts.Blocked}}</td>{{if $p}}<td>{{n $p.Blocked}}</td><td>{{delta .Counts.Blocked $p.Blocked}}</td>{{end}}</tr>
+<tr><th>Not blocked <span class="muted">learning, report only</span></th><td>{{n .Counts.WouldBlock}}</td>{{if $p}}<td>{{n $p.WouldBlock}}</td><td>{{delta .Counts.WouldBlock $p.WouldBlock}}</td>{{end}}</tr>
+<tr><th>Not fully inspected <span class="muted">engine errors, overload, passed partly inspected</span></th><td>{{n (add .Counts.Error .Counts.Partial)}}</td>{{if $p}}<td>{{n (add $p.Error $p.Partial)}}</td><td>{{delta (add .Counts.Error .Counts.Partial) (add $p.Error $p.Partial)}}</td>{{end}}</tr>
+<tr><th>Requests recorded</th><td>{{n .Counts.Total}}</td>{{if $p}}<td>{{n $p.Total}}</td><td>{{delta .Counts.Total $p.Total}}</td>{{end}}</tr>
+</tbody></table></section>
+{{with .Ranking}}{{if .Attacks}}
+<section class="grid"><div><h2>Attack types</h2>{{template "rows" .Categories}}</div><div><h2>Top targets</h2>{{template "rows" .Hosts}}{{with $.MoreHosts}}<p class="muted">+ {{n .}} attacks on other hosts</p>{{end}}</div></section>
+<section><h2>Top rules</h2><table><thead><tr><th>Rule</th><th class="num">Attacks</th></tr></thead><tbody>{{range .Rules}}<tr><td>{{.Key}} <span class="muted">{{.Label}}</span></td><td class="num">{{est .Count .Over}}</td></tr>{{end}}</tbody></table>{{with $.MoreRules}}<p class="muted">+ {{n .}} attacks from other rules</p>{{end}}</section>
+<section><h2>Top sources</h2><div class="scroll"><table class="sources"><thead><tr><th>IP</th><th class="num">Attacks</th><th>Hosts</th><th>Attack types</th><th>Seen</th></tr></thead><tbody>{{range .IPs}}<tr><td class="nowrap" data-label="IP">{{.IP}}{{if .Country}} <span class="muted">{{.Country}}</span>{{end}}</td><td class="num" data-label="Attacks">{{est .Count .Over}}</td><td data-label="Hosts">{{range $i, $h := .Hosts}}{{if $i}}, {{end}}{{$h}}{{end}}</td><td data-label="Attack types">{{range $i, $c := .Categories}}{{if $i}}, {{end}}{{$c}}{{end}}</td><td class="muted nowrap" data-label="Seen">{{seen .First .Last}}</td></tr>{{end}}</tbody></table></div>{{with $.MoreIPs}}<p class="muted">+ {{n .}} attacks from other IPs</p>{{end}}</section>
+{{if .Countries}}<section><h2>Top countries</h2>{{template "rows" .Countries}}</section>{{end}}
+{{end}}{{end}}
+{{if .Incomplete}}{{if not .Ranking.Since.IsZero}}<p class="muted">Rankings on record since {{.Ranking.Since.Format "2 Jan 2006"}}.</p>{{end}}{{end}}
+{{if .Estimated}}<p class="muted">≤: at most. Only the 200 largest entries per list and day are counted exactly.</p>{{end}}
+{{if .Changes}}<section><h2>Changes to the protection</h2><ul>{{range .Changes}}<li>{{.}}</li>{{end}}{{if .More}}<li>and {{.More}} more</li>{{end}}</ul></section>{{end}}
+<footer class="muted">The report contains no values from requests (query, body, headers). IP addresses can be personal data.</footer>
+</main></body></html>
+{{define "rows"}}<table><thead><tr><th></th><th class="num">Attacks</th><th class="num">IPs</th></tr></thead><tbody>{{range .}}<tr><td>{{.Key}}</td><td class="num">{{est .Count .Over}}</td><td class="num muted">{{ips .}}</td></tr>{{else}}<tr><td class="muted" colspan="3">none</td></tr>{{end}}</tbody></table>{{end}}

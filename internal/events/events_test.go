@@ -61,7 +61,7 @@ func TestNewEventRedactsSecrets(t *testing.T) {
 }
 
 func TestRingNewestFirstBoundedAndFilters(t *testing.T) {
-	s := newStore(t.TempDir(), 100, 1<<20, 2, 16, true)
+	s := newStore(t.TempDir(), 100, 1<<20, 2, 16, false) // ring-only: stored history is tested separately
 	defer s.Close()
 	for i := 0; i < 150; i++ {
 		ev := Event{ID: fmt.Sprintf("e%03d", i), Time: time.Unix(int64(i), 0), Host: "a.example", Action: ActionAllowed, ClientIP: "198.51.100.1", Path: "/x"}
@@ -89,6 +89,12 @@ func TestRingNewestFirstBoundedAndFilters(t *testing.T) {
 	}
 	if len(s.List(Filter{Since: time.Unix(145, 0)})) != 5 {
 		t.Fatal("since filter")
+	}
+	// "Not fully inspected": engine errors and oversized bodies in one list.
+	s.Add(Event{ID: "err", Time: time.Unix(200, 0), Action: ActionError})
+	s.Add(Event{ID: "big", Time: time.Unix(201, 0), Action: ActionOversize})
+	if got := s.List(Filter{Action: ActionError + "," + ActionOversize}); len(got) != 2 || got[0].ID != "big" {
+		t.Fatalf("action list filter: %d", len(got))
 	}
 }
 
@@ -203,5 +209,35 @@ func TestNewIDUnique(t *testing.T) {
 			t.Fatalf("bad id %q", id)
 		}
 		seen[id] = true
+	}
+}
+
+// Values hidden in the query shape: an encoded "=", a bare token. A bare
+// short word stays (a flag); a value that contains "[redacted]" pieces
+// cannot corrupt the placeholder.
+func TestRedactionOfUnusualQueriesAndPlaceholders(t *testing.T) {
+	if got := redactQuery("token%3Dtok-SECRET-1&eyJhbGciOiJIUzI1NiJ9.SECRET&debug"); got != "token=[redacted]&[redacted]&debug" {
+		t.Fatalf("query: %q", got)
+	}
+	r := &engine.Request{Method: "GET", RawURI: "/x?a=redacted-dact&b=dact&eyJ-bare-SECRET-token", Host: "shop.example", Header: map[string][]string{}}
+	ev := FromRequest(r, []engine.Match{{RuleID: 1, Message: "found redacted-dact and dact and eyJ-bare-SECRET-token"}})
+	if m := ev.Matches[0].Message; m != "found [redacted] and [redacted] and [redacted]" {
+		t.Fatalf("scrubbed message: %q", m)
+	}
+}
+
+// Add racing Close never sends on a closed queue.
+func TestAddDuringCloseDoesNotPanic(t *testing.T) {
+	for i := 0; i < 20; i++ {
+		s := NewStore(t.TempDir(), 64, 1<<20, 1)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			for j := 0; j < 2000; j++ {
+				s.Add(Event{ID: NewID(), Host: "a.example"})
+			}
+		}()
+		s.Close()
+		<-done
 	}
 }

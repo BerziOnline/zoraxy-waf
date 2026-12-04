@@ -15,7 +15,7 @@ const fixture = spawn('python3', [join(__dirname, 'ui_fixture.py')], {env:proces
    fixture.stdout.on('data',data=>{process.stdout.write(data);if(String(data).includes('UI fixture ready')){clearTimeout(timer);resolve();}});
    fixture.once('exit',code=>{clearTimeout(timer);reject(new Error('Fixture exited: '+code));});
   });
-  // PLAYWRIGHT_CHANNEL=bundled uses Playwright's own Chromium (dev pool); default: installed Chrome.
+  // PLAYWRIGHT_CHANNEL=bundled uses Playwright's own Chromium (headless test machines); default: installed Chrome.
   const channel=process.env.PLAYWRIGHT_CHANNEL||'chrome';
   browser=await chromium.launch({headless:true,chromiumSandbox:false,...(channel==='bundled'?{}:{channel})});
   // The journey runs inside a copy of Zoraxy's sandboxed plugin frame, like in production:

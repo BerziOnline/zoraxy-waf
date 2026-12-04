@@ -15,13 +15,27 @@ const fixture=spawn('python3',[join(__dirname,'ui_fixture.py')],{env:{...process
   const learning=async()=>{await frame.locator('#notice').waitFor({state:'hidden'});await frame.locator('[data-tab="learning"]').click();await frame.locator('.profile-suggestion[data-profile="mattermost"]').waitFor();};
   const review=async()=>{await frame.locator('.profile-suggestion[data-profile="mattermost"]').getByRole('button',{name:'Review profile',exact:true}).click();await frame.locator('.profile-review').waitFor();};
   await learning();await shot('suggestion-light','Mattermost suggestion from traffic and route evidence');
-  await review();await shot('review-light','Review field-scoped exceptions before applying');
+  await review();if(!/38 rules \(932120–932390\) stop checking field json\.message/.test(await frame.locator('.profile-review').innerText()))throw new Error('long rule lists must be shown as a count');await shot('review-light','Review field-scoped exceptions before applying');
   await frame.evaluate(()=>localStorage.setItem('theme','dark'));await frame.goto(base);await learning();await review();await shot('review-dark','Profile review in dark mode');
   await frame.evaluate(()=>localStorage.removeItem('theme'));await frame.goto(base);await learning();await review();await top.setViewportSize({width:390,height:1050});await shot('review-mobile','Profile review on mobile');await top.setViewportSize({width:1280,height:1050});
   await frame.locator('.profile-review input[type="checkbox"]').check();await frame.getByRole('button',{name:'Apply profile',exact:true}).click();await frame.locator('.profile-review .inline-notice').filter({hasText:'2 findings resolved.'}).waitFor();await shot('applied','Apply profile with feedback from refreshed findings');
   await frame.locator('[data-tab="hosts"]').click();await frame.locator('#host-list').filter({hasText:/Mattermost v\d/}).waitFor();await shot('hosts-light','Applied profile shown beside its host');
   await top.setViewportSize({width:390,height:1050});await shot('hosts-mobile','Applied host profile on mobile');await top.setViewportSize({width:1280,height:1050});
-  await frame.locator('[data-tab="exceptions"]').click();await shot('exceptions-light','Profile provenance in the exceptions list');
+  await frame.locator('[data-tab="exceptions"]').click();
+  // One row per profile line, not per rule: the 38 command rules on json.message are one row.
+  const rows=await frame.locator('#exception-list tbody tr').allInnerTexts(), stored=(await (await top.request.get(base+'api/state')).json()).config.exceptions.length;
+  if(!(rows.length<stored&&rows.some(t=>/38 rules \(932120–932390\)/.test(t))))throw new Error(`exceptions must be grouped by profile line: ${rows.length} rows for ${stored} exceptions`);
+  await shot('exceptions-light','Profile provenance in the exceptions list');
+  // A secret field: the review shows the field is not inspected and why that is safe.
+  await frame.locator('[data-tab="learning"]').click();const sso=frame.locator('.profile-suggestion[data-profile="authentik"]');await sso.waitFor();
+  await sso.getByRole('button',{name:'Review profile',exact:true}).click();const ssoReview=sso.locator('.profile-review');await ssoReview.filter({hasText:'Field device_code is not inspected'}).waitFor();
+  const reviewText=await ssoReview.innerText();if(!/never interprets it/.test(reviewText))throw new Error('safety statement missing in the review: '+reviewText.slice(0,400));
+  await shot('secret-review','Review a field that no rule inspects, with the reason it is safe');
+  await top.setViewportSize({width:390,height:1050});await shot('secret-review-mobile','Secret-field review on mobile');await top.setViewportSize({width:1280,height:1050});
+  await ssoReview.locator('input[type="checkbox"]').check();await ssoReview.getByRole('button',{name:'Apply profile',exact:true}).click();await frame.locator('.profile-review .inline-notice').filter({hasText:/authentik v2 applied/}).waitFor();
+  await frame.locator('[data-tab="exceptions"]').click();await frame.locator('section#exceptions').filter({hasText:'field device_code not inspected'}).waitFor();
+  await shot('secret-exceptions','Exceptions list: a field without inspection');
+  await top.setViewportSize({width:390,height:1050});await shot('secret-exceptions-mobile','Exceptions list with long reasons on mobile');await top.setViewportSize({width:1280,height:1050});
   fs.writeFileSync(join(out,'profiles.json'),JSON.stringify({steps,page_errors:errors,mobile_overflow_px:overflow},null,2));
   console.log(JSON.stringify({out,steps:steps.length,page_errors:errors.length,mobile_overflow_px:overflow}));if(errors.length||overflow)process.exitCode=1;
  }catch(e){console.error(e);process.exitCode=1;}finally{if(browser)await browser.close();fixture.kill('SIGTERM');await new Promise(r=>fixture.exitCode!==null?r():fixture.once('exit',r));}

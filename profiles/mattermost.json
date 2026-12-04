@@ -2,7 +2,7 @@
   "schema_version": 1,
   "id": "mattermost",
   "name": "Mattermost",
-  "version": 2,
+  "version": 4,
   "homepage": "https://mattermost.com",
   "detect": {
     "paths": [
@@ -17,15 +17,53 @@
   "exceptions": [
     {
       "rules": [
+        932120,
         932125,
+        932130,
+        932140,
+        932160,
+        932171,
+        932175,
+        932190,
+        932200,
+        932210,
+        932220,
+        932230,
+        932231,
+        932232,
+        932235,
+        932236,
+        932238,
+        932240,
+        932250,
+        932260,
+        932270,
+        932271,
+        932280,
+        932281,
+        932300,
+        932301,
+        932310,
+        932311,
+        932320,
+        932321,
+        932330,
+        932331,
+        932340,
+        932350,
+        932370,
+        932371,
         932380,
-        932235
+        932390
       ],
       "method": "POST",
       "path": "/api/v4/posts",
       "argument": "json.message",
-      "reason": "Chat messages can contain text that looks like shell or PowerShell commands.",
-      "target_class": "command"
+      "reason": "Chat messages quote shell commands, for example when people share how to run something.",
+      "target_class": "command",
+      "accepted_blind_spot": {
+        "command": "The Mattermost server stores chat messages as text and never passes them to a shell; plugins and outgoing integrations are outside this profile."
+      }
     },
     {
       "rules": [
@@ -55,6 +93,103 @@
       "path": "/api/v4/posts/*",
       "argument": "json.props.attachments.0.actions.0.integration.url",
       "reason": "Interactive message buttons call integration URLs, which can point to an internal IP address.",
+      "target_class": "rfi"
+    },
+    {
+      "rules": [
+        930100,
+        930110,
+        930120
+      ],
+      "method": "POST",
+      "path": "/hooks/*",
+      "argument": "json.text",
+      "reason": "Webhook messages from monitoring tools quote file paths such as system files.",
+      "target_class": "traversal",
+      "accepted_blind_spot": {
+        "traversal": "The Mattermost server stores webhook text as a chat message and never passes it to a shell or the file system; plugins and outgoing integrations are outside this profile."
+      }
+    },
+    {
+      "rules": [
+        932120,
+        932125,
+        932130,
+        932140,
+        932160,
+        932171,
+        932175,
+        932190,
+        932200,
+        932210,
+        932220,
+        932230,
+        932231,
+        932232,
+        932235,
+        932236,
+        932238,
+        932240,
+        932250,
+        932260,
+        932270,
+        932271,
+        932280,
+        932281,
+        932300,
+        932301,
+        932310,
+        932311,
+        932320,
+        932321,
+        932330,
+        932331,
+        932340,
+        932350,
+        932370,
+        932371,
+        932380,
+        932390
+      ],
+      "method": "POST",
+      "path": "/hooks/*",
+      "argument": "json.text",
+      "reason": "Webhook messages from monitoring tools quote shell commands.",
+      "target_class": "command",
+      "accepted_blind_spot": {
+        "command": "The Mattermost server stores webhook text as a chat message and never passes it to a shell or the file system; plugins and outgoing integrations are outside this profile."
+      }
+    },
+    {
+      "rules": [931120],
+      "method": "POST",
+      "path": "/api/v4/posts",
+      "argument": "json.message",
+      "reason": "Chat messages can start with a link and end with a question mark; Mattermost stores this field as text, not as a remote file to include.",
+      "target_class": "rfi"
+    },
+    {
+      "rules": [931120],
+      "method": "PUT",
+      "path": "/api/v4/posts/*/patch",
+      "argument": "json.message",
+      "reason": "Edited chat messages can start with a link and end with a question mark; Mattermost stores this field as text, not as a remote file to include.",
+      "target_class": "rfi"
+    },
+    {
+      "rules": [931120],
+      "method": "PATCH",
+      "path": "/plugins/focalboard/api/v2/boards/*/blocks/*",
+      "argument": "json.title",
+      "reason": "Card titles can start with a link and end with a question mark; Focalboard stores titles as text, not as remote files to include.",
+      "target_class": "rfi"
+    },
+    {
+      "rules": [931120],
+      "method": "POST",
+      "path": "/plugins/focalboard/api/v2/boards/*/blocks",
+      "argument": "json.*.title",
+      "reason": "New cards arrive as array items whose titles can start with a link and end with a question mark; Focalboard stores titles as text, not as remote files to include.",
       "target_class": "rfi"
     }
   ]

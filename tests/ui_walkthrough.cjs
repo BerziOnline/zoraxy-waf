@@ -45,6 +45,19 @@ const req = (host, uri, ip, extra = {}) => ({ method: 'GET', host, hostname: hos
   for (let i = 0; i < 3; i++) await page.request.post(inspect, { data: req('shop.example', '/search?q=%3Cb%3Esale%3C/b%3E%20%3Cscript%3E', '192.0.2.31', { header: { 'User-Agent': ['Mozilla/5.0'], Accept: ['text/html'], Cookie: ['session=abc'] } }) });
   await page.reload(); await page.locator('#hm-today').filter({ hasText: /^[1-9]/ }).waitFor(); await page.waitForTimeout(1500);
   await shot('Overview after one hour of traffic (simulated)', 'reload the page', { name: 'overview', mobile: true, full: true });
+  // The printable report opens outside the sandboxed frame, light and dark, desktop and phone.
+  for (const theme of ['light', 'dark']) {
+   await page.evaluate(t => localStorage.setItem('theme', t), theme);
+   const [report] = await Promise.all([page.waitForEvent('popup'), page.locator('#report-open').click()]);
+   report.on('pageerror', e => errors.push('report: ' + e.message)); report.on('console', m => { if (m.type() === 'error') errors.push('report: ' + m.text()); });
+   await report.waitForLoadState('networkidle'); n++; const id = String(n).padStart(2, '0'), files = [`${id}-report-${theme}.png`, `${id}-report-${theme}-mobile.png`];
+   await report.setViewportSize({ width: 1280, height: 900 }); await report.screenshot({ path: join(out, files[0]), fullPage: true });
+   await report.setViewportSize({ width: 390, height: 844 }); await report.waitForTimeout(300); await report.screenshot({ path: join(out, files[1]), fullPage: true });
+   const wide = await report.evaluate(() => document.documentElement.scrollWidth - innerWidth); if (wide > 0) errors.push(`report overflows the phone width by ${wide} px`);
+   const text = await report.locator('main').innerText(); if (!/Last 7 days/.test(text) || !/Top sources/.test(text) || /alert\(1\)|etc\/passwd/.test(text)) errors.push('report content: ' + text.slice(0, 300));
+   steps.push({ step: n, title: `Printable report (${theme})`, action: 'click "Report" under Rankings', feedback: '', files }); await report.close();
+  }
+  await page.evaluate(() => localStorage.removeItem('theme'));
 
   await tabTo('hosts'); await page.locator('#host-list').filter({ hasText: 'www.api.example' }).waitFor({ timeout: 15000 });
   await shot('Hosts tab', 'click tab "Hosts"', { name: 'hosts', mobile: true, full: true });

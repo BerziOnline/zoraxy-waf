@@ -1,0 +1,6 @@
+'use strict';
+const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs');
+const load=()=>import('data:text/javascript;base64,'+Buffer.from(fs.readFileSync(__dirname+'/../internal/admin/web/limit-alerts.js','utf8')).toString('base64'));
+test('visibility defaults and explicit opt outs',async()=>{const m=await load();assert.deepEqual(m.limitAlertValues({}),{limit_block_delivery:'first_then_summary',limit_alert_window_minutes:15,limit_partial_alerts:true,learning_limit_alerts:true});assert.equal(m.limitAlertValues({limit_partial_alerts:false}).limit_partial_alerts,false);});
+test('warning distinguishes missing destination and disabled delivery',async()=>{const m=await load();assert.equal(m.limitAlertWarning({}),'Limit blocks cannot be reported: no e-mail address or webhook configured.');assert.match(m.limitAlertWarning({sinks:[{}],enabled:false}),/disabled/);assert.equal(m.limitAlertWarning({sinks:[{}],enabled:true}),'');});
+test('delivery choices have concrete cap and effects, no off choice',async()=>{const m=await load();assert.equal(m.LIMIT_MESSAGE_CAP,200);assert.match(m.deliveryHint('every_block'),/above 200 per minute.*bundled/);assert.match(m.deliveryHint('first_then_summary'),/within a minute.*exact counts/);assert.throws(()=>m.deliveryHint('off'));});

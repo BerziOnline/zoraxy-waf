@@ -6,6 +6,7 @@ package history
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -14,7 +15,7 @@ import (
 )
 
 const (
-	keepHours = 31 * 24
+	keepHours = 33 * 24 // a monthly report reaches back to the 1st of the last month
 	fileName  = "history.json"
 )
 
@@ -25,6 +26,10 @@ type Counts struct {
 	WouldBlock uint64 `json:"would_block"`
 	Error      uint64 `json:"error"`
 	Oversize   uint64 `json:"oversize"`
+	// Partial: requests that reached their service partly inspected, whatever
+	// the decision above (RecordPartial). An attribute of requests counted
+	// above, not a decision of its own: not part of Total.
+	Partial uint64 `json:"partial"`
 }
 
 func (c *Counts) add(o Counts) {
@@ -33,7 +38,12 @@ func (c *Counts) add(o Counts) {
 	c.WouldBlock += o.WouldBlock
 	c.Error += o.Error
 	c.Oversize += o.Oversize
+	c.Partial += o.Partial
 }
+
+// NotFullyInspected: engine errors and overload (not inspected) plus requests
+// that reached their service partly inspected.
+func (c Counts) NotFullyInspected() uint64 { return c.Error + c.Partial }
 
 // Attacks are decisions where the engine found an attack, regardless of mode.
 func (c Counts) Attacks() uint64 { return c.Blocked + c.WouldBlock }
@@ -41,14 +51,43 @@ func (c Counts) Attacks() uint64 { return c.Blocked + c.WouldBlock }
 // Total is every inspected request in the bucket.
 func (c Counts) Total() uint64 { return c.Allowed + c.Blocked + c.WouldBlock + c.Error + c.Oversize }
 
+// Partial counts requests that reached their service only partly inspected:
+// more fields than the engine reads, or a body longer than the inspected
+// prefix (a JSON, form or XML body, or any other body such as a file upload).
+type Partial struct {
+	Fields uint64 `json:"fields,omitempty"`
+	Body   uint64 `json:"body,omitempty"`
+	Upload uint64 `json:"upload,omitempty"`
+}
+
+func (p *Partial) add(o Partial) {
+	p.Fields += o.Fields
+	p.Body += o.Body
+	p.Upload += o.Upload
+}
+
+// HostPartial is the Partial of one host; Host "" collects the hosts beyond
+// MaxPartialHosts of an hour.
+type HostPartial struct {
+	Host string `json:"host"`
+	Partial
+}
+
+// MaxPartialHosts bounds the hosts counted per hour (host names come from
+// requests).
+const MaxPartialHosts = 64
+
 type bucket struct {
 	T int64 `json:"t"` // unix hour start
 	Counts
+	PartialHosts map[string]Partial `json:"partial_hosts,omitempty"`
 }
 
 type file struct {
-	Version int      `json:"version"`
-	Hours   []bucket `json:"hours"`
+	FieldCosts    []float64 `json:"field_costs,omitempty"`
+	Version       int       `json:"version"`
+	Hours         []bucket  `json:"hours"`
+	RecoveredFile string    `json:"recovered_file,omitempty"`
 }
 
 // Point is one chart bar: the bucket start and its counts.
@@ -64,39 +103,103 @@ type Summary struct {
 	H24       Counts  `json:"h24"`        // last 24 hours
 	D7        Counts  `json:"d7"`         // last 7 days incl. today
 	D30       Counts  `json:"d30"`        // last 30 days incl. today
+	PrevH24   Counts  `json:"prev_h24"`   // the 24 hours before H24
 	Hours     []Point `json:"hours"`      // 24 hourly bars, oldest first
 	Days      []Point `json:"days"`       // 30 daily bars, oldest first
 	Since     string  `json:"since"`      // first bucket on record, RFC3339, "" when empty
-	DaysKnown int     `json:"days_known"` // complete local days with data, caps the 7-day average
+	DaysKnown int     `json:"days_known"` // complete local days on record before today, at most 30
+	UsualDay  float64 `json:"usual_day"`  // attacks per day over the UsualDays complete days before today
+	UsualDays int     `json:"usual_days"` // min(DaysKnown, 7); 0: no usual day yet
+	// PartialH24: per host, requests of the last 24 hours that passed partly inspected.
+	PartialH24    []HostPartial `json:"partial_h24"`
+	StorageError  string        `json:"storage_error,omitempty"`
+	RecoveredFile string        `json:"recovered_file,omitempty"`
 }
 
 // Store is safe for concurrent use.
 type Store struct {
-	mu      sync.Mutex
-	path    string
-	now     func() time.Time
-	buckets map[int64]*Counts
-	dirty   bool
+	fieldCosts    []float64
+	flushMu       sync.Mutex
+	mu            sync.Mutex
+	path          string
+	now           func() time.Time
+	buckets       map[int64]*Counts
+	partial       map[int64]map[string]*Partial
+	dirty         bool
+	loadErr       error // prevents any overwrite when existing history could not be read or preserved
+	writeErr      error
+	recoveredFile string
 }
 
 // New loads <dir>/history.json; a missing or unreadable file starts empty (the
 // WAF must never refuse to start because of statistics).
 func New(dir string, now func() time.Time) *Store {
-	s := &Store{path: filepath.Join(dir, fileName), now: now, buckets: map[int64]*Counts{}}
+	s := &Store{path: filepath.Join(dir, fileName), now: now, buckets: map[int64]*Counts{}, partial: map[int64]map[string]*Partial{}}
 	if now == nil {
 		s.now = time.Now
 	}
 	if b, err := os.ReadFile(s.path); err == nil {
 		var f file
-		if json.Unmarshal(b, &f) == nil && f.Version == 1 {
+		if err := json.Unmarshal(b, &f); err != nil || f.Version != 1 {
+			// Preserve bytes in a unique, synced file before allowing a fresh
+			// history. Failed preservation leaves the original untouched and
+			// disables writes for this Store, even if permissions later recover.
+			s.recoveredFile, s.loadErr = preserveUnreadable(s.path, b)
+			s.dirty = s.loadErr == nil // also flush on a quiet shutdown, before any request
+		} else {
+			for _, cost := range f.FieldCosts[max(0, len(f.FieldCosts)-50):] {
+				if cost > 0 {
+					s.fieldCosts = append(s.fieldCosts, cost)
+				}
+			}
+			if f.RecoveredFile != "" {
+				s.recoveredFile = filepath.Base(f.RecoveredFile)
+			}
 			for _, h := range f.Hours {
 				c := h.Counts
 				s.buckets[h.T] = &c
+				for host, p := range h.PartialHosts {
+					if s.partial[h.T] == nil {
+						s.partial[h.T] = map[string]*Partial{}
+					}
+					kept := p
+					s.partial[h.T][host] = &kept
+				}
 			}
 		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		s.loadErr = fmt.Errorf("read existing history: %w", err)
 	}
 	s.prune(s.now())
 	return s
+}
+
+func preserveUnreadable(path string, data []byte) (string, error) {
+	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".unreadable-*")
+	if err != nil {
+		return "", fmt.Errorf("preserve existing history: %w", err)
+	}
+	name := f.Name()
+	if _, err = f.Write(data); err == nil {
+		err = f.Sync()
+	}
+	closeErr := f.Close()
+	if err == nil {
+		err = closeErr
+	}
+	if err == nil {
+		var dir *os.File
+		dir, err = os.Open(filepath.Dir(path))
+		if err == nil {
+			err = dir.Sync()
+			_ = dir.Close()
+		}
+	}
+	if err != nil {
+		_ = os.Remove(name)
+		return "", fmt.Errorf("preserve existing history: %w", err)
+	}
+	return filepath.Base(name), nil
 }
 
 func hour(t time.Time) int64 { return t.Unix() - t.Unix()%3600 }
@@ -138,21 +241,135 @@ func (s *Store) prune(now time.Time) {
 			s.dirty = true
 		}
 	}
+	for t := range s.partial {
+		if t < limit {
+			delete(s.partial, t)
+			s.dirty = true
+		}
+	}
+}
+
+// RecordPartial counts one request of host that passed partly inspected;
+// kind is "fields", "body" or "upload" (events.Partial*).
+func (s *Store) RecordPartial(host, kind string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.now()
+	h := hour(now)
+	m := s.partial[h]
+	if m == nil {
+		m = map[string]*Partial{}
+		s.partial[h] = m
+		s.prune(now)
+	}
+	if kind != "fields" && kind != "body" && kind != "upload" {
+		return
+	}
+	p := m[host]
+	if p == nil {
+		if len(m) >= MaxPartialHosts {
+			host = ""
+		}
+		if p = m[host]; p == nil {
+			p = &Partial{}
+			m[host] = p
+		}
+	}
+	switch kind {
+	case "fields":
+		p.Fields++
+	case "body":
+		p.Body++
+	default: // "upload"
+		p.Upload++
+	}
+	c := s.buckets[h]
+	if c == nil {
+		c = &Counts{}
+		s.buckets[h] = c
+	}
+	c.Partial++
+	s.dirty = true
+}
+
+func (s *Store) sumPartial(from, to time.Time) []HostPartial {
+	a, b := hour(from), hour(to)
+	by := map[string]*Partial{}
+	for t, m := range s.partial {
+		if t < a || t >= b {
+			continue
+		}
+		for host, p := range m {
+			if by[host] == nil {
+				by[host] = &Partial{}
+			}
+			by[host].add(*p)
+		}
+	}
+	out := []HostPartial{}
+	for host, p := range by {
+		if p.Fields+p.Body+p.Upload > 0 {
+			out = append(out, HostPartial{Host: host, Partial: *p})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Host < out[j].Host })
+	return out
+}
+
+// PartialWindow lists, per host, the requests in [from, to) that passed
+// partly inspected, sorted by host.
+func (s *Store) PartialWindow(from, to time.Time) []HostPartial {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.sumPartial(from, to)
 }
 
 // Flush writes the file when something changed. Atomic: temp file + rename.
 func (s *Store) Flush() error {
+	s.flushMu.Lock() // one flush at a time (the loop and Close)
+	defer s.flushMu.Unlock()
 	s.mu.Lock()
+	if s.loadErr != nil {
+		err := s.loadErr
+		s.mu.Unlock()
+		return err
+	}
 	if !s.dirty {
 		s.mu.Unlock()
 		return nil
 	}
-	f := file{Version: 1}
+	f := file{Version: 1, RecoveredFile: s.recoveredFile, FieldCosts: append([]float64(nil), s.fieldCosts...)}
+	hours := map[int64]*bucket{}
 	for t, c := range s.buckets {
-		f.Hours = append(f.Hours, bucket{T: t, Counts: *c})
+		hours[t] = &bucket{T: t, Counts: *c}
+	}
+	for t, m := range s.partial {
+		b := hours[t]
+		if b == nil {
+			b = &bucket{T: t}
+			hours[t] = b
+		}
+		b.PartialHosts = make(map[string]Partial, len(m))
+		for host, p := range m {
+			b.PartialHosts[host] = *p
+		}
+	}
+	for _, b := range hours {
+		f.Hours = append(f.Hours, *b)
 	}
 	s.dirty = false
 	s.mu.Unlock()
+	err := s.write(f)
+	s.mu.Lock()
+	s.writeErr = err
+	if err != nil {
+		s.dirty = true
+	} // written with the next flush
+	s.mu.Unlock()
+	return err
+}
+
+func (s *Store) write(f file) error {
 	sort.Slice(f.Hours, func(i, j int) bool { return f.Hours[i].T < f.Hours[j].T })
 	b, err := json.Marshal(f)
 	if err != nil {
@@ -161,15 +378,31 @@ func (s *Store) Flush() error {
 	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
 		return err
 	}
-	tmp := s.path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+	fh, err := os.CreateTemp(filepath.Dir(s.path), filepath.Base(s.path)+".tmp-*")
+	if err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, s.path); err != nil {
-		os.Remove(tmp)
+	tmp := fh.Name()
+	defer os.Remove(tmp)
+	if _, err = fh.Write(b); err == nil {
+		err = fh.Sync()
+	}
+	closeErr := fh.Close()
+	if err == nil {
+		err = closeErr
+	}
+	if err != nil {
 		return err
 	}
-	return nil
+	if err = os.Rename(tmp, s.path); err != nil {
+		return err
+	}
+	dir, err := os.Open(filepath.Dir(s.path))
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	return dir.Sync()
 }
 
 // Run flushes every interval until ctx is done, then once more.
@@ -198,6 +431,13 @@ func (s *Store) sum(from, to time.Time) Counts {
 	return c
 }
 
+// Window sums the hours in [from, to).
+func (s *Store) Window(from, to time.Time) Counts {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.sum(from, to)
+}
+
 // Summary computes the windows in loc (the operator's local time for "today").
 func (s *Store) Summary(loc *time.Location) Summary {
 	s.mu.Lock()
@@ -214,6 +454,15 @@ func (s *Store) Summary(loc *time.Location) Summary {
 		H24:       s.sum(now.Add(-23*time.Hour), next),
 		D7:        s.sum(midnight.AddDate(0, 0, -6), next),
 		D30:       s.sum(midnight.AddDate(0, 0, -29), next),
+		PrevH24:   s.sum(now.Add(-47*time.Hour), now.Add(-23*time.Hour)),
+
+		PartialH24:    s.sumPartial(now.Add(-23*time.Hour), next),
+		RecoveredFile: s.recoveredFile,
+	}
+	if s.loadErr != nil {
+		out.StorageError = "The existing history could not be read or preserved. Disk writes are stopped; fix access and restart the plugin."
+	} else if s.writeErr != nil {
+		out.StorageError = "History could not be saved. Check disk space and permissions; saving will be retried."
 	}
 	for i := 23; i >= 0; i-- {
 		start := time.Unix(hour(now.Add(-time.Duration(i)*time.Hour)), 0).In(loc)
@@ -232,11 +481,20 @@ func (s *Store) Summary(loc *time.Location) Summary {
 	if first > 0 {
 		ft := time.Unix(first, 0).In(loc)
 		out.Since = ft.Format(time.RFC3339)
-		firstMidnight := time.Date(ft.Year(), ft.Month(), ft.Day(), 0, 0, 0, 0, loc)
-		out.DaysKnown = int(midnight.Sub(firstMidnight).Hours() / 24)
-		if out.DaysKnown > 30 {
-			out.DaysKnown = 30
+		// Complete calendar days before today: the first day counts only
+		// when it was on record from midnight. Counted by date, not by 24 h,
+		// so a daylight-saving day is one day.
+		start := time.Date(ft.Year(), ft.Month(), ft.Day(), 0, 0, 0, 0, loc)
+		if ft.After(start) {
+			start = start.AddDate(0, 0, 1)
 		}
+		for d := start; d.Before(midnight) && out.DaysKnown < 30; d = d.AddDate(0, 0, 1) {
+			out.DaysKnown++
+		}
+	}
+	// The usual day: the average of the complete days before today, at most 7.
+	if out.UsualDays = min(out.DaysKnown, 7); out.UsualDays > 0 {
+		out.UsualDay = float64(s.sum(midnight.AddDate(0, 0, -out.UsualDays), midnight).Attacks()) / float64(out.UsualDays)
 	}
 	return out
 }

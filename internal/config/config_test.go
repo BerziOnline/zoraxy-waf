@@ -15,7 +15,7 @@ func TestDefaultIsOffCorazaPL1AndValid(t *testing.T) {
 	if c.Mode != ModeOff || c.Engine != EngineCoraza || c.Coraza.ParanoiaLevel != 1 {
 		t.Fatalf("unexpected defaults %+v", c)
 	}
-	if c.MaxBodyKB != 64 || c.BodyTimeoutMS != 5000 || c.Coraza.AnomalyThreshold != 5 {
+	if c.MaxBodyKB != 64 || c.BodyTimeoutMS != 2000 || c.Coraza.AnomalyThreshold != 5 {
 		t.Fatalf("unexpected limit defaults %+v", c)
 	}
 	if c.GCTarget != 400 {
@@ -61,12 +61,33 @@ func TestValidateRejects(t *testing.T) {
 		"exception no host":   func(c *Config) { e := validException(now); e.Host = ""; c.Exceptions = []Exception{e} },
 		"exception no reason": func(c *Config) { e := validException(now); e.Reason = ""; c.Exceptions = []Exception{e} },
 		"exception rule":      func(c *Config) { e := validException(now); e.RuleID = 0; c.Exceptions = []Exception{e} },
-		"exception path":      func(c *Config) { e := validException(now); e.Path = "search"; c.Exceptions = []Exception{e} },
-		"exception method":    func(c *Config) { e := validException(now); e.Method = "get"; c.Exceptions = []Exception{e} },
-		"exception expiry":    func(c *Config) { e := validException(now); e.ExpiresAt = time.Time{}; c.Exceptions = []Exception{e} },
-		"exception too long": func(c *Config) {
+		"all rules with id":   func(c *Config) { e := validException(now); e.AllRules = true; c.Exceptions = []Exception{e} },
+		"all rules no field": func(c *Config) {
 			e := validException(now)
-			e.ExpiresAt = now.Add(400 * 24 * time.Hour)
+			e.AllRules, e.RuleID, e.Argument = true, 0, ""
+			c.Exceptions = []Exception{e}
+		},
+		"all rules wildcard": func(c *Config) {
+			e := validException(now)
+			e.AllRules, e.RuleID, e.Argument, e.Path = true, 0, "device_code", "/token/*"
+			c.Exceptions = []Exception{e}
+		},
+		"all rules get": func(c *Config) {
+			e := validException(now)
+			e.AllRules, e.RuleID, e.Argument, e.Method = true, 0, "device_code", "GET"
+			c.Exceptions = []Exception{e}
+		},
+		"all rules any method": func(c *Config) {
+			e := validException(now)
+			e.AllRules, e.RuleID, e.Argument, e.Method = true, 0, "device_code", ""
+			c.Exceptions = []Exception{e}
+		},
+		"exception path":   func(c *Config) { e := validException(now); e.Path = "search"; c.Exceptions = []Exception{e} },
+		"exception method": func(c *Config) { e := validException(now); e.Method = "get"; c.Exceptions = []Exception{e} },
+		"exception expiry": func(c *Config) { e := validException(now); e.ExpiresAt = time.Time{}; c.Exceptions = []Exception{e} },
+		"exception never with a date": func(c *Config) {
+			e := validException(now)
+			e.NoExpiry = true
 			c.Exceptions = []Exception{e}
 		},
 		"exception dup id": func(c *Config) {
@@ -128,8 +149,17 @@ func TestEffectiveHostRouteIDPrecedenceAndInheritance(t *testing.T) {
 		"blog.example":   {Mode: ModeInherit},
 	}
 	e := c.Effective("Shop.Example:443", "")
-	if e.Mode != ModeBlock || e.MaxBodyKB != 256 || e.ParanoiaLevel != 2 || e.BodyTimeoutMS != 5000 || e.Key != "shop.example" {
+	if e.Mode != ModeBlock || e.MaxBodyKB != 256 || e.ParanoiaLevel != 2 || e.BodyTimeoutMS != 2000 || e.Key != "shop.example" {
 		t.Fatalf("host override not applied: %+v", e)
+	}
+	// An alias's own settings win over its route's.
+	c.Hosts["alias.example"] = HostOverride{Mode: ModeReport}
+	c.Hosts["main.example"] = HostOverride{Mode: ModeBlock}
+	if e := c.Effective("alias.example", "main.example"); e.Key != "alias.example" || e.Mode != ModeReport {
+		t.Fatalf("alias override shadowed by its route: %+v", e)
+	}
+	if e := c.Effective("other-alias.example", "main.example"); e.Key != "main.example" || e.Mode != ModeBlock {
+		t.Fatalf("an alias without own settings uses its route's: %+v", e)
 	}
 	// route_id takes precedence over the host header
 	e = c.Effective("x.apps.example", "*.apps.example")
@@ -147,18 +177,6 @@ func TestEffectiveHostRouteIDPrecedenceAndInheritance(t *testing.T) {
 	e = c.Effective("unknown.example.", "")
 	if e.Mode != ModeReport || e.Key != "unknown.example" || e.FailClosed {
 		t.Fatalf("default: %+v", e)
-	}
-}
-
-func TestPolicyMatchesContract(t *testing.T) {
-	c := Default()
-	c.Mode = ModeReport
-	c.InvertFailureHosts = []string{"bank.example"}
-	c.Hosts = map[string]HostOverride{"shop.example": {Mode: ModeBlock, MaxBodyKB: 128, ParanoiaLevel: 3}}
-	b, _ := json.Marshal(c.Policy())
-	want := `{"mode":"report","fail_closed":false,"invert_failure_hosts":["bank.example"],"max_body_kb":64,"body_timeout_ms":5000,"hosts":{"shop.example":{"mode":"block","max_body_kb":128}}}`
-	if string(b) != want {
-		t.Fatalf("got  %s\nwant %s", b, want)
 	}
 }
 
@@ -265,5 +283,40 @@ func TestSaveFailureLeavesOldFile(t *testing.T) {
 	got, err := Load(path)
 	if err != nil || got.Mode != ModeOff {
 		t.Fatalf("old config not retained: %+v %v", got, err)
+	}
+}
+
+func TestValidateAcceptsAFieldWithoutInspection(t *testing.T) {
+	now := time.Now().UTC()
+	c := Default()
+	e := validException(now)
+	e.AllRules, e.RuleID, e.Argument = true, 0, "device_code"
+	c.Exceptions = []Exception{e}
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Body limits above today's cap were valid in older versions: loading such a
+// file lowers them to the cap instead of refusing it (which would leave the
+// plugin without its configuration).
+func TestLoadLowersBodyLimitsAboveTheCap(t *testing.T) {
+	c := Default()
+	c.Hosts = map[string]HostOverride{"files.example": {Mode: ModeInherit, MaxBodyKB: 64}}
+	b, _ := json.Marshal(c)
+	raw := strings.Replace(strings.Replace(string(b), `"max_body_kb":64`, `"max_body_kb":1024`, 1), `"max_body_kb":64`, `"max_body_kb":512`, 1)
+	if strings.Count(raw, "1024") == 0 || !strings.Contains(raw, "512") {
+		t.Fatalf("fixture did not raise both limits: %s", raw)
+	}
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.MaxBodyKB != MaxBodyKBLimit || got.Hosts["files.example"].MaxBodyKB != MaxBodyKBLimit {
+		t.Fatalf("limits not lowered: %d %d", got.MaxBodyKB, got.Hosts["files.example"].MaxBodyKB)
 	}
 }

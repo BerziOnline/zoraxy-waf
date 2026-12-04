@@ -16,6 +16,9 @@ import (
 
 	crs "github.com/corazawaf/coraza-coreruleset/v4"
 	"zoraxy-waf-plugin/internal/crsplugins"
+	"zoraxy-waf-plugin/internal/fieldscope"
+	"zoraxy-waf-plugin/internal/pathscope"
+	"zoraxy-waf-plugin/internal/protocolscope"
 	data "zoraxy-waf-plugin/profiles"
 )
 
@@ -24,6 +27,8 @@ type Detect struct {
 	Ports []int    `json:"upstream_ports,omitempty"`
 }
 type Exception struct {
+	Protocol          string            `json:"protocol,omitempty"`
+	MediaType         string            `json:"media_type,omitempty"`
 	Rules             []int             `json:"rules"`
 	Method            string            `json:"method"`
 	Path              string            `json:"path"`
@@ -32,6 +37,14 @@ type Exception struct {
 	TargetClass       string            `json:"target_class"`
 	AcceptedBlindSpot map[string]string `json:"accepted_blind_spot,omitempty"`
 }
+
+// ClassSecret marks a field that carries a random secret (an OAuth device code,
+// a client secret): no rule inspects it, on one exact path and a body method.
+// Random values trip arbitrary rules by chance, so a rule list cannot cover
+// them; CRS itself advises to take such fields out of all its rules. The
+// field stays attacker-controlled, so accepted_blind_spot.secret must say why
+// the app never interprets it (only compares or hashes it).
+const ClassSecret = "secret"
 
 // ClassFamilies maps each attack class of the profile security gate to its
 // OWASP CRS rule id range.
@@ -57,13 +70,13 @@ type Profile struct {
 	CRSPlugin     string          `json:"crs_plugin,omitempty"`
 }
 
-var idRX = regexp.MustCompile(`^[a-z][a-z0-9-]{0,47}$`)
+var idRX = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,47}$`)
 var argumentRX = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.\[\]-]{0,255}$`)
 var methodRX = regexp.MustCompile(`^[A-Z][A-Z-]{2,15}$`)
 
 func ValidID(id string) bool { return idRX.MatchString(id) }
 func ValidPath(p string) bool {
-	return strings.HasPrefix(p, "/") && p != "/" && p != "/*" && len(p) <= 1024 && !strings.ContainsAny(p, " ?#\r\n\t") && !strings.Contains(strings.TrimSuffix(p, "*"), "*")
+	return pathscope.Valid(p) && p != "/" && p != "/*" && !strings.Contains(p, "\t")
 }
 
 // ExtraMethods returns only methods outside the always-allowed CRS defaults.
@@ -175,17 +188,39 @@ func (p Profile) Validate() error {
 	}
 	seen := map[string]bool{}
 	for _, e := range p.Exceptions {
+		if len(StoredReason(p, e)) > 500 {
+			return bad("reason and accepted blind spots together exceed 500 characters")
+		}
 		if !methodRX.MatchString(e.Method) || e.Method == "TRACE" || e.Method == "CONNECT" || !ValidPath(e.Path) {
 			return bad("exceptions require method, narrow path and named argument")
+		}
+		if (e.Protocol != "" || e.MediaType != "") && e.TargetClass == ClassSecret {
+			return bad("secret fields cannot carry protocol variants")
+		}
+		if e.TargetClass == ClassSecret {
+			if e.Argument == "" || !argumentRX.MatchString(e.Argument) || strings.Contains(e.Path, "*") || (e.Method != "POST" && e.Method != "PUT" && e.Method != "PATCH") || len(e.Rules) > 0 || !plainReason(e.Reason) || len(e.AcceptedBlindSpot) != 1 || !plainReason(e.AcceptedBlindSpot[ClassSecret]) {
+				return bad("a secret field needs a named field, one exact path, POST, PUT or PATCH, no rule list, a plain-sentence reason and accepted_blind_spot.secret saying why the app never interprets the field")
+			}
+			k := fmt.Sprintf("secret|%s|%s|%s", e.Method, e.Path, e.Argument)
+			if seen[k] {
+				return bad("duplicate exception")
+			}
+			seen[k] = true
+			continue
+		}
+		if e.Protocol != "" || e.MediaType != "" {
+			if e.TargetClass != "protocol" || len(e.Rules) != 1 || !protocolscope.Valid(e.Rules[0], e.Argument, e.Protocol, e.MediaType) {
+				return bad("invalid safe protocol variant")
+			}
 		}
 		if e.Argument == "" {
 			if !wholeRequestAllowed(e) {
 				return bad("an exception without a field is only allowed for protocol rules on one exact GET or HEAD path")
 			}
-		} else if !argumentRX.MatchString(e.Argument) {
+		} else if !(argumentRX.MatchString(e.Argument) && !strings.Contains(e.Argument, "*")) && !fieldscope.Canonical(e.Argument) {
 			return bad("exceptions require method, narrow path and named argument")
 		}
-		if len(e.Rules) == 0 || len(e.Reason) < 10 || len(e.Reason) > 350 || strings.ContainsAny(e.Reason, "\r\n") || !strings.HasSuffix(e.Reason, ".") || strings.Contains(strings.TrimSuffix(e.Reason, "."), ". ") || strings.ContainsAny(e.Reason, "!?") {
+		if len(e.Rules) == 0 || !plainReason(e.Reason) {
 			return bad("rules and a plain-sentence reason required")
 		}
 		family, ok := ClassFamilies[e.TargetClass]
@@ -208,7 +243,7 @@ func (p Profile) Validate() error {
 			if !ids[id] || id == 911100 || id/1000 == 949 || id/1000 == 959 || id/1000 == 980 {
 				return bad(fmt.Sprintf("unsafe or unknown rule %d", id))
 			}
-			k := fmt.Sprintf("%d|%s|%s|%s", id, e.Method, e.Path, e.Argument)
+			k := fmt.Sprintf("%d|%s|%s|%s|%s|%s", id, e.Method, e.Path, e.Argument, e.Protocol, e.MediaType)
 			if seen[k] {
 				return bad("duplicate exception")
 			}
@@ -279,5 +314,32 @@ func Get(id string) (Profile, bool) {
 // protocol rules (920xxx, e.g. the content-type policy) on one exact path of a
 // request without a body: such rules look at a header, not at user input.
 func wholeRequestAllowed(e Exception) bool {
+	if strings.HasSuffix(e.Path, "*") || e.MediaType != "" {
+		return false
+	}
+	if e.Protocol != "" {
+		return e.TargetClass == "protocol" && len(e.Rules) == 1 && protocolscope.Valid(e.Rules[0], e.Argument, e.Protocol, e.MediaType)
+	}
 	return e.Argument == "" && e.TargetClass == "protocol" && !strings.Contains(e.Path, "*") && (e.Method == "GET" || e.Method == "HEAD")
+}
+
+// plainReason: one plain sentence of 10-350 characters ending with a period.
+func plainReason(r string) bool {
+	return len(r) >= 10 && len(r) <= 350 && !strings.ContainsAny(r, "\r\n!?") && strings.HasSuffix(r, ".") && !strings.Contains(strings.TrimSuffix(r, "."), ". ")
+}
+
+// StoredReason is the reason an applied exception carries: the profile entry's
+// reason followed by its accepted blind spots, so the admin sees why a blind
+// spot is acceptable when approving the profile and later in the exception list.
+func StoredReason(p Profile, e Exception) string {
+	r := fmt.Sprintf("%s v%d: %s", p.Name, p.Version, e.Reason)
+	keys := make([]string, 0, len(e.AcceptedBlindSpot))
+	for k := range e.AcceptedBlindSpot {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		r += " " + strings.TrimSpace(e.AcceptedBlindSpot[k])
+	}
+	return r
 }

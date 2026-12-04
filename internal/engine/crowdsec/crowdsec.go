@@ -137,10 +137,13 @@ func (e *Engine) Inspect(ctx context.Context, r *engine.Request, o engine.Option
 		return engine.Decision{}, fmt.Errorf("rule exclusions: %w (manage exclusions in CrowdSec)", engine.ErrUnsupported)
 	}
 	d, err := e.do(ctx, r)
-	if err != nil && ctx.Err() == nil {
-		e.record(err)
-	} else if err == nil {
+	switch {
+	case err == nil:
 		e.record(nil)
+	case !errors.Is(ctx.Err(), context.Canceled):
+		// A request that ran out of time waited for AppSec: that is AppSec's
+		// problem. Only a caller that gave up is none.
+		e.record(err)
 	}
 	return d, err
 }
@@ -163,10 +166,7 @@ func (e *Engine) do(ctx context.Context, r *engine.Request) (engine.Decision, er
 			req.Header.Add(ck, v)
 		}
 	}
-	ua := ""
-	if v := r.Header["User-Agent"]; len(v) > 0 {
-		ua = v[0]
-	}
+	ua := req.Header.Get("User-Agent") // after the copy above, whatever case the client sent
 	req.Header.Set("X-Crowdsec-Appsec-Ip", r.ClientIP)
 	req.Header.Set("X-Crowdsec-Appsec-Uri", r.RawURI)
 	req.Header.Set("X-Crowdsec-Appsec-Host", r.Host)

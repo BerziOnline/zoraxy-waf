@@ -1,0 +1,3 @@
+const fs=require('node:fs'),assert=require('node:assert/strict');
+const app=fs.readFileSync('internal/admin/web/app.js','utf8');let failed=0;
+for(const [name,fn] of [['finding fallback',()=>assert.match(app,/resolveFinding\(hostsData/)],['same decision inputs',()=>assert.match(app,/assessFinding\(f,\s*ruleFacts\)/)],['retry facts failure',()=>assert.ok(!app.includes("api('api/rule-facts').catch(()=>({}))"))],['no rule recorded',()=>assert.ok(app.includes('No rule was recorded — nothing to except'))],['logged-only label',()=>assert.ok(app.includes('Logged only — no alert sent'))],['selftest explicit modes',()=>assert.match(app,/selfTestAction\(c,\s*result.mode\)/)]]){try{fn();console.log('PASS '+name)}catch(e){failed++;console.log('FAIL '+name)}}assert.equal(failed,0);

@@ -10,5 +10,5 @@
 *.jsonl
 config.json
 config.json.tmp*
-tests/__pycache__/
+__pycache__/
 /build-dev/

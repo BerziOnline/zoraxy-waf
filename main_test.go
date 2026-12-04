@@ -21,7 +21,7 @@ func TestIntrospectionMatchesCoreHook(t *testing.T) {
 	if err := json.Unmarshal(out.Bytes(), &p); err != nil {
 		t.Fatal(err)
 	}
-	if p.DynamicCaptureSniff != "/sniff" || p.DynamicCaptureIngress != "/capture" || p.RequestInspect != "" || p.UIPath != "/ui" || p.Type != wire.PluginTypeRouter || p.ID == "" || len(p.StaticCapturePaths) > 0 {
+	if p.DynamicCaptureSniff != "/sniff" || p.DynamicCaptureIngress != "/capture" || p.UIPath != "/ui" || p.Type != wire.PluginTypeRouter || p.ID == "" || len(p.StaticCapturePaths) > 0 {
 		t.Fatalf("incorrect contract: %+v", p)
 	}
 }
@@ -33,7 +33,7 @@ func TestIntrospectionAsksForTheLargestSavedBodySize(t *testing.T) {
 		t.Fatalf("no saved settings: want the default 64 KiB, got %d", got)
 	}
 	c := config.Default()
-	c.Hosts = map[string]config.HostOverride{"files.example": {Mode: config.ModeInherit, MaxBodyKB: 512}}
+	c.Hosts = map[string]config.HostOverride{"files.example": {Mode: config.ModeInherit, MaxBodyKB: 96}}
 	if err := config.Save(filepath.Join(dir, "config.json"), c); err != nil {
 		t.Fatal(err)
 	}
@@ -42,8 +42,8 @@ func TestIntrospectionAsksForTheLargestSavedBodySize(t *testing.T) {
 		t.Fatal(err)
 	}
 	var p wire.IntroSpect
-	if err := json.Unmarshal(out.Bytes(), &p); err != nil || p.DynamicCaptureSniffBodyKB != 512 {
-		t.Fatalf("want dynamic_capture_sniff_body_kb 512, got %d (%v)", p.DynamicCaptureSniffBodyKB, err)
+	if err := json.Unmarshal(out.Bytes(), &p); err != nil || p.DynamicCaptureSniffBodyKB != 96 {
+		t.Fatalf("want dynamic_capture_sniff_body_kb 96, got %d (%v)", p.DynamicCaptureSniffBodyKB, err)
 	}
 }
 func TestRequiresConfigure(t *testing.T) {
