@@ -2,6 +2,7 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,14 +11,17 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+	"zoraxy-waf-plugin/internal/admission"
 	"zoraxy-waf-plugin/internal/alerts"
 
+	"zoraxy-waf-plugin/internal/community"
 	"zoraxy-waf-plugin/internal/config"
 	"zoraxy-waf-plugin/internal/crsplugins"
 	"zoraxy-waf-plugin/internal/engine"
@@ -26,14 +30,23 @@ import (
 	"zoraxy-waf-plugin/internal/events"
 	"zoraxy-waf-plugin/internal/history"
 	"zoraxy-waf-plugin/internal/learning"
+	"zoraxy-waf-plugin/internal/limitstats"
 	"zoraxy-waf-plugin/internal/profiles"
+	"zoraxy-waf-plugin/internal/tally"
 	"zoraxy-waf-plugin/internal/wire"
 )
 
 type Options struct {
-	DataDir string
-	Now     func() time.Time
-	Build   func(config.Config) (engine.Engine, error)
+	// InspectionNow is the monotonic elapsed-time clock, independent of the
+	// business/audit clock Now. Tests may freeze/advance it without widening
+	// any production context deadline.
+	InspectionNow func() time.Time
+	// Community is operator configuration, not part of the browser-writable WAF config.
+	Community          *community.OperatorSettings
+	CommunityTransport http.RoundTripper
+	DataDir            string
+	Now                func() time.Time
+	Build              func(config.Config) (engine.Engine, error)
 	// SetGCPercent replaces runtime/debug.SetGCPercent in tests.
 	SetGCPercent func(int) int
 	// MaintenanceEvery is the interval of route refresh, learning check and
@@ -41,8 +54,11 @@ type Options struct {
 	MaintenanceEvery time.Duration
 }
 type Stats struct {
-	Inspected, Allowed, WouldBlock, Blocked, Oversize, Errors, Saturated, Skipped, BadRequests uint64
-	LatencyP95MS                                                                               float64
+	Capacity                                                                                               any      `json:"capacity_harness,omitempty"`
+	QoS                                                                                                    QoSStats `json:"qos"`
+	Inspected, Allowed, WouldBlock, Blocked, Oversize, Errors, Saturated, Skipped, BadRequests, ClientLeft uint64
+	LatencyP95MS                                                                                           float64
+	ClientIPCorrected                                                                                      uint64
 }
 type Health struct {
 	EngineName string
@@ -59,29 +75,44 @@ type Health struct {
 	ZoraxyBodyKB int
 }
 type snapshot struct {
-	cfg     config.Config
-	engine  engine.Engine
-	sem     chan struct{} // inspection slots, sized cfg.MaxConcurrent
-	refs    int
-	retired bool
+	cfg            config.Config
+	engine         engine.Engine
+	ruleSet        string // engine.Health().RuleSet, fixed per engine
+	refs           int
+	retired        bool
+	countedRetired bool
 }
 
 func newSnapshot(c config.Config, e engine.Engine) *snapshot {
-	return &snapshot{cfg: c, engine: e, sem: make(chan struct{}, c.MaxConcurrent)}
+	s := &snapshot{cfg: c, engine: e}
+	if e != nil {
+		s.ruleSet = e.Health().RuleSet
+	}
+	return s
 }
 
 type Service struct {
+	capacity    capacityCounters
+	budgetCache budgetEvidenceCache
+	community   *community.Client
 	applyMu     sync.Mutex
 	inflight    sync.WaitGroup
 	mu          sync.Mutex
 	current     *snapshot
 	closed      bool
+	retiring    int // at most one old snapshot while its requests finish
 	stats       Stats
 	latencies   []float64
 	nextLatency int
 	ev          *events.Store
 	hist        *history.Store
+	tally       *tally.Store
+	geo         countries
+	qos         *admission.Controller // process-wide, survives configuration apply
+	qosMetrics  qosMetrics
 	histDone    chan struct{}
+	stopOnce    sync.Once
+	loops       sync.WaitGroup // background loops; Close waits for them
 	opts        Options
 	loadError   string
 	// historyErrors counts failed audit-trail writes (surfaced in Health).
@@ -90,8 +121,12 @@ type Service struct {
 	bodiesMissing atomic.Uint64
 	zoraxyBodyKB  atomic.Int64
 	notifier      *alerts.Notifier
+	alertCtx      context.Context
+	alertCancel   context.CancelFunc
 	gc            *gcControl
 	learn         *learning.Store
+	limits        *limitstats.Store
+	limitsSince   time.Time
 	routes        routeCache
 }
 
@@ -108,9 +143,12 @@ func build(c config.Config) (engine.Engine, error) {
 			}
 		}
 	}
-	return coraza.NewWithPlugins(c.ParanoiaLevels(), c.Coraza.AnomalyThreshold, pluginHosts)
+	return coraza.NewWithConfigurations(c.FieldConfigurations(), c.Coraza.AnomalyThreshold, pluginHosts)
 }
 func New(o Options) (*Service, error) {
+	if o.InspectionNow == nil {
+		o.InspectionNow = time.Now
+	}
 	if o.Now == nil {
 		o.Now = time.Now
 	}
@@ -134,14 +172,41 @@ func New(o Options) (*Service, error) {
 		gc = newGCControl(o.SetGCPercent)
 	}
 	gc.apply(c.GCTarget)
-	s := &Service{opts: o, gc: gc, current: newSnapshot(c, e), loadError: loadError, ev: events.NewStore(o.DataDir, c.Events.RingSize, c.Events.MaxFileKB*1024, c.Events.MaxFiles), hist: history.New(o.DataDir, o.Now), histDone: make(chan struct{}), learn: learning.Open(o.DataDir)}
-	go s.hist.Run(s.histDone, time.Minute)
-	if o.MaintenanceEvery >= 0 {
-		go s.maintenanceLoop()
+	s := &Service{opts: o, gc: gc, current: newSnapshot(c, e), loadError: loadError, ev: events.NewStore(o.DataDir, c.Events.RingSize, c.Events.MaxFileKB*1024, c.Events.MaxFiles), hist: history.New(o.DataDir, o.Now), tally: tally.New(o.DataDir, time.Local), histDone: make(chan struct{}), learn: learning.Open(o.DataDir), limits: limitstats.New(), limitsSince: o.Now()}
+	total, heavy := c.QoSLimits(runtime.GOMAXPROCS(0))
+	s.qos = admission.NewWithClock(admission.Limits{Total: total, Heavy: heavy}, o.InspectionNow)
+	if s.tally.Fresh() {
+		// First start with rankings: count what the event log already holds.
+		events.ReadStored(o.DataDir, c.Events.MaxFiles, func(ev events.Event) {
+			if ev.Action == events.ActionBlocked || ev.Action == events.ActionWouldBlock {
+				s.tally.Add(attackOf(ev))
+			}
+		})
+		s.tally.Flush()
 	}
+	// The notifier exists before any loop can apply a configuration.
+	s.alertCtx, s.alertCancel = context.WithCancel(context.Background())
 	s.notifier = alerts.New("Zoraxy WAF", s.opts.Now)
+	s.notifier.PrepareFieldBudgetNotice = s.prepareFieldBudgetNotice
+	if o.DataDir != "" {
+		s.notifier.Remember(filepath.Join(o.DataDir, "alerts-state.json"))
+	}
 	s.notifier.Apply(s.current.cfg.Alerts)
-	go s.alertLoop()
+	s.loop(func() { s.hist.Run(s.histDone, time.Minute) })
+	s.loop(func() { s.tally.Run(s.histDone, time.Minute) })
+	if o.MaintenanceEvery >= 0 {
+		s.loop(s.maintenanceLoop)
+	}
+	s.loop(s.alertLoop)
+	operator := o.Community
+	if operator == nil && o.DataDir != "" {
+		var err error
+		operator, err = community.ReadOperator(filepath.Join(o.DataDir, "community-operator.json"))
+		if err != nil {
+			operator = &community.OperatorSettings{}
+		} // fail closed, never reset state
+	}
+	s.community = community.OpenClient(filepath.Join(o.DataDir, "community"), operator, o.CommunityTransport)
 	return s, nil
 }
 func (s *Service) acquire() *snapshot {
@@ -163,9 +228,27 @@ func (s *Service) release(p *snapshot) {
 	s.mu.Unlock()
 	if closeIt {
 		p.engine.Close()
+		if p.countedRetired {
+			s.mu.Lock()
+			s.retiring--
+			s.mu.Unlock()
+		}
 	}
 }
+func (s *Service) loop(f func()) {
+	s.loops.Add(1)
+	go func() { defer s.loops.Done(); f() }()
+}
+
 func (s *Service) Close() {
+	if s.community != nil {
+		s.community.Close()
+	}
+	// Background loops stop first: none of them touches the engine, the
+	// event store or a store file after this. They may wait for applyMu,
+	// so it is taken only once they are gone.
+	s.stopOnce.Do(func() { s.alertCancel(); close(s.histDone) })
+	s.loops.Wait()
 	s.applyMu.Lock()
 	defer s.applyMu.Unlock()
 	s.mu.Lock()
@@ -182,9 +265,11 @@ func (s *Service) Close() {
 		p.engine.Close()
 	}
 	s.inflight.Wait()
+	s.flushQoS(true)
+	_ = s.notifier.FlushLimitReports()
 	s.ev.Close()
-	close(s.histDone)
 	s.hist.Flush()
+	s.tally.Flush()
 	s.learn.Flush()
 }
 func (s *Service) Apply(mutate func(*config.Config) error) (config.Config, error) {
@@ -213,6 +298,10 @@ func (s *Service) apply(note string, reset learnReset, mutate func(*config.Confi
 		s.mu.Unlock()
 		return config.Config{}, errors.New("service closed")
 	}
+	if s.retiring != 0 {
+		s.mu.Unlock()
+		return config.Config{}, ErrSnapshotBusy
+	}
 	c := s.current.cfg.Clone()
 	before := s.current.cfg.Clone()
 	previousExceptions := append([]config.Exception{}, c.Exceptions...)
@@ -220,6 +309,7 @@ func (s *Service) apply(note string, reset learnReset, mutate func(*config.Confi
 	if err := mutate(&c); err != nil {
 		return config.Config{}, err
 	}
+	c = config.WithPathSyntax(c)
 	c.Revision++
 	if err := c.Validate(); err != nil {
 		return config.Config{}, err
@@ -233,8 +323,9 @@ func (s *Service) apply(note string, reset learnReset, mutate func(*config.Confi
 			known := false
 			for _, previous := range previousExceptions {
 				a, b := ex, previous
-				a.CreatedAt, b.CreatedAt = a.CreatedAt.UTC(), b.CreatedAt.UTC()
-				a.ExpiresAt, b.ExpiresAt = a.ExpiresAt.UTC(), b.ExpiresAt.UTC()
+				// Round(0) drops a monotonic clock reading: same instant, same value.
+				a.CreatedAt, b.CreatedAt = a.CreatedAt.UTC().Round(0), b.CreatedAt.UTC().Round(0)
+				a.ExpiresAt, b.ExpiresAt = a.ExpiresAt.UTC().Round(0), b.ExpiresAt.UTC().Round(0)
 				if a == b {
 					known = true
 					break
@@ -269,6 +360,12 @@ func (s *Service) apply(note string, reset learnReset, mutate func(*config.Confi
 	old := s.current
 	old.retired = true
 	closeIt := old.refs == 0
+	if !closeIt {
+		old.countedRetired = true
+		s.retiring++
+	}
+	total, heavy := c.QoSLimits(runtime.GOMAXPROCS(0))
+	s.qos.Resize(admission.Limits{Total: total, Heavy: heavy})
 	s.current = newSnapshot(c.Clone(), e)
 	s.loadError = ""
 	s.mu.Unlock()
@@ -285,7 +382,6 @@ func (s *Service) Current() config.Config {
 	defer s.mu.Unlock()
 	return s.current.cfg.Clone()
 }
-func (s *Service) Policy() wire.Policy   { return s.Current().Policy() }
 func (s *Service) Events() *events.Store { return s.ev }
 
 // Changes lists the newest saved revisions with what changed (audit trail).
@@ -324,8 +420,13 @@ func (s *Service) alertLoop() {
 		select {
 		case <-s.histDone:
 			return
+		case <-s.notifier.OutlierReady():
+			s.notifier.FlushFieldOutliers(s.alertCtx)
 		case <-t.C:
-			s.notifier.Tick(context.Background(), s.alertProbe())
+			s.refreshQoS()
+			s.flushQoS(false)
+			s.notifier.Tick(s.alertCtx, s.alertProbe())
+			s.notifier.FlushFieldOutliers(s.alertCtx)
 		}
 	}
 }
@@ -333,11 +434,83 @@ func (s *Service) alertLoop() {
 func (s *Service) alertProbe() alerts.Probe {
 	h := s.Health()
 	c := s.Current()
-	p := alerts.Probe{EngineOK: h.Engine.OK, EngineDetail: h.Engine.Detail, Exceptions: map[string]alerts.Expiring{}}
+	p := alerts.Probe{EngineOK: h.Engine.OK, EngineDetail: h.Engine.Detail, Exceptions: map[string]alerts.Expiring{}, Burst: s.burstSummary}
+	p.KeepExpired = c.ExpiredExceptions == config.ExpiredKeep
 	for _, e := range c.Exceptions {
-		p.Exceptions[e.ID] = alerts.Expiring{Label: fmt.Sprintf("rule %d on %s %s", e.RuleID, e.Host, e.Path), ExpiresAt: e.ExpiresAt}
+		if !e.NoExpiry { // nothing to warn about without a date
+			p.Exceptions[e.ID] = alerts.Expiring{Label: exceptionLabel(e), ExpiresAt: e.ExpiresAt}
+		}
+	}
+	for _, b := range c.PathBudgets {
+		if expiry := b.Expiry(); !expiry.IsZero() {
+			p.Exceptions["path-budget:"+b.ID] = alerts.Expiring{Label: "Partial inspection on " + b.Host + " " + b.Method + " " + b.Path, ExpiresAt: expiry}
+		}
+	}
+	// The usual rate: complete days before today, at most 7.
+	if h := s.hist.Summary(time.Local); h.UsualDays > 0 {
+		p.UsualKnown, p.UsualPerHour = true, h.UsualDay/24
 	}
 	return p
+}
+
+// burstSummary condenses the attack events since a time for an attack-rate
+// alert: counts, top sources, attack types and targets (path and field name,
+// never values), and the hosts that let attacks through.
+func (s *Service) burstSummary(since time.Time) alerts.Burst {
+	var b alerts.Burst
+	ips, types, targets, passed, country := map[string]int{}, map[string]int{}, map[string]int{}, map[string]bool{}, map[string]string{}
+	for _, ev := range s.ev.List(events.Filter{Since: since}) {
+		host := ev.RouteID
+		if host == "" {
+			host = ev.Host
+		}
+		switch ev.Action {
+		case events.ActionBlocked:
+		case events.ActionWouldBlock:
+			passed[host] = true
+		default:
+			continue
+		}
+		b.Sampled++
+		ips[ev.ClientIP]++
+		if ev.Country != "" {
+			country[ev.ClientIP] = ev.Country
+		}
+		types[ev.Category()]++
+		t := host + " " + ev.Method + " " + ev.Path
+		if w := ev.Where(); w != "" {
+			t += ", " + w
+		}
+		targets[t]++
+	}
+	b.DistinctIPs = len(ips)
+	b.IPs, b.Types, b.Targets = top3(ips), top3(types), top3(targets)
+	for i, t := range b.IPs {
+		// The first attacks of an IP have no country yet; a later one or the
+		// lookup knows it.
+		if cc := cmp.Or(country[t.Key], s.geo.cached(t.Key)); cc != "" {
+			b.IPs[i].Key += " (" + cc + ")"
+		}
+	}
+	for h := range passed {
+		b.Passed = append(b.Passed, h)
+	}
+	sort.Strings(b.Passed)
+	return b
+}
+
+func top3(m map[string]int) []alerts.Top {
+	out := make([]alerts.Top, 0, len(m))
+	for k, v := range m {
+		out = append(out, alerts.Top{Key: k, Count: v})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Count != out[j].Count {
+			return out[i].Count > out[j].Count
+		}
+		return out[i].Key < out[j].Key
+	})
+	return out[:min(len(out), 3)]
 }
 
 // Alerts exposes the notifier (test alert, delivery counters).
@@ -355,6 +528,9 @@ func (s *Service) DataDir() string { return s.opts.DataDir }
 // History holds the 30-day hourly decision counters behind the overview.
 func (s *Service) History() *history.Store { return s.hist }
 
+// Tally exposes the daily attack aggregates (rankings, reports).
+func (s *Service) Tally() *tally.Store { return s.tally }
+
 // GCPercent is the Go GC target currently active in the plugin process.
 func (s *Service) GCPercent() int { return s.gc.active() }
 
@@ -363,10 +539,12 @@ func (s *Service) GCStartPercent() int { return s.gc.start() }
 func (s *Service) LoadError() string   { s.mu.Lock(); defer s.mu.Unlock(); return s.loadError }
 func (s *Service) Stats() Stats {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	st := s.stats
-	if len(s.latencies) > 0 {
-		v := append([]float64{}, s.latencies...)
+	v := append([]float64(nil), s.latencies...)
+	s.mu.Unlock()
+	st.QoS = s.QoS()
+	st.Capacity = s.capacitySnapshot()
+	if len(v) > 0 {
 		sort.Float64s(v)
 		st.LatencyP95MS = v[(len(v)-1)*95/100]
 	}
@@ -402,13 +580,6 @@ func JSON(w http.ResponseWriter, v any) {
 }
 func (s *Service) IPCHandler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("/policy", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != "GET" {
-			http.Error(w, "GET required", 405)
-			return
-		}
-		JSON(w, s.Policy())
-	})
 	mux.HandleFunc("/inspect", s.inspect)
 	mux.HandleFunc("/sniff/", s.sniff)
 	mux.HandleFunc("/capture/", func(w http.ResponseWriter, r *http.Request) {
@@ -425,6 +596,7 @@ func (s *Service) IPCHandler() http.Handler {
 	})
 }
 func (s *Service) inspect(w http.ResponseWriter, r *http.Request) {
+	entry := s.opts.InspectionNow()
 	if r.Method != "POST" {
 		http.Error(w, "POST required", 405)
 		return
@@ -439,7 +611,8 @@ func (s *Service) inspect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.release(snap)
-	effective := snap.cfg.Effective(p.Host, p.RouteID)
+	path, _, _ := strings.Cut(p.RequestURI, "?")
+	effective := snap.cfg.EffectiveRequest(p.Host, p.RouteID, p.Method, path, s.opts.Now())
 	if effective.Mode == config.ModeOff {
 		s.mu.Lock()
 		s.stats.Skipped++
@@ -447,7 +620,7 @@ func (s *Service) inspect(w http.ResponseWriter, r *http.Request) {
 		JSON(w, wire.InspectResult{Action: "allow"})
 		return
 	}
-	result, err := s.evaluate(r.Context(), snap, effective, p)
+	result, err := s.evaluate(r.Context(), snap, effective, p, entry)
 	if err == errSaturated {
 		http.Error(w, "Inspection capacity exhausted", 503)
 		return
@@ -464,6 +637,7 @@ func (s *Service) inspect(w http.ResponseWriter, r *http.Request) {
 // X-Zoraxy-Deny-Status. The body prefix arrives with the same call. The WAF
 // never answers 200 (accept), so it never has to proxy traffic itself.
 func (s *Service) sniff(w http.ResponseWriter, r *http.Request) {
+	entry := s.opts.InspectionNow()
 	if r.Method != "POST" {
 		http.Error(w, "POST required", 405)
 		return
@@ -478,7 +652,8 @@ func (s *Service) sniff(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.release(snap)
-	effective := snap.cfg.Effective(p.Host, p.RouteID)
+	path, _, _ := strings.Cut(p.RequestURI, "?")
+	effective := snap.cfg.EffectiveRequest(p.Host, p.RouteID, p.Method, path, s.opts.Now())
 	if effective.Mode == config.ModeOff {
 		s.mu.Lock()
 		s.stats.Skipped++
@@ -486,15 +661,29 @@ func (s *Service) sniff(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(wire.SniffSkip)
 		return
 	}
-	if s.noteBody(p, effective.MaxBodyKB) && effective.FailClosed && effective.Mode == config.ModeBlock {
+	missing := s.noteBody(p, effective.MaxBodyKB)
+	if missing {
+		p.BodyTruncated = true
+		// A missing body is not evidence that it exceeded the byte limit.
+		// Keep partial coverage, but let the explicit failure policy below
+		// decide missing-body rejection. On fail-open hosts, header/URI
+		// detections still apply; fail-closed rejects missing input early.
+		effective.RejectOversize = false
+	}
+	if missing && effective.FailClosed && effective.Mode == config.ModeBlock {
 		// The request announced a body that Zoraxy did not send: inspection
 		// would be incomplete, and fail-closed hosts reject what they cannot inspect.
+		s.mu.Lock()
+		s.stats.Oversize++
+		s.mu.Unlock()
+		s.hist.Record(events.ActionOversize)
+		s.recordEarlyLimit(snap, effective, p, "body", events.ActionOversize, 503)
 		w.Header().Set("X-Zoraxy-Deny-Status", "503")
 		w.Header().Set("X-Zoraxy-Deny-Reason", "waf-body-missing")
 		w.WriteHeader(wire.SniffDeny)
 		return
 	}
-	result, err := s.evaluate(r.Context(), snap, effective, p)
+	result, err := s.evaluate(r.Context(), snap, effective, p, entry)
 	if err != nil {
 		// Fail closed only applies to enforcing hosts: report and learning
 		// never block a request, not even when inspection fails.
@@ -529,6 +718,13 @@ func (s *Service) sniffFailure(w http.ResponseWriter, failClosed bool) {
 // (the first one on a tie), so a log line leads straight to the event in the
 // WAF. The anomaly-score rules that only add up the detections are skipped.
 func denyReason(d engine.Decision) string {
+	for _, m := range d.Matches {
+		if config.IsFieldLimitRule(m.RuleID) {
+			// This rule rejected the request on its own; the score of the
+			// other matches was never evaluated.
+			return "waf-" + strconv.Itoa(m.RuleID)
+		}
+	}
 	best, rank := 0, 99
 	for _, m := range d.Matches {
 		if m.RuleID >= 949000 && m.RuleID <= 949999 || m.RuleID >= 980000 && m.RuleID <= 980999 {
@@ -588,6 +784,22 @@ func (s *Service) noteBody(p wire.InspectPayload, wantKB int) (missing bool) {
 	return false
 }
 
+// bodyKind names a cut body: a JSON, form or XML body is read field by
+// field by the engine, so its uninspected rest is a gap; any other body
+// (file uploads) is expected to be longer than the inspected prefix.
+func bodyKind(h map[string][]string) string {
+	for k, v := range h {
+		if !strings.EqualFold(k, "Content-Type") || len(v) == 0 {
+			continue
+		}
+		ct := strings.ToLower(v[0])
+		if strings.Contains(ct, "json") || strings.Contains(ct, "x-www-form-urlencoded") || strings.Contains(ct, "xml") {
+			return events.PartialBody
+		}
+	}
+	return events.PartialUpload
+}
+
 // declaresBody reports whether the request headers announce a body.
 func declaresBody(h map[string][]string) bool {
 	for k, v := range h {
@@ -625,6 +837,13 @@ func (s *Service) decodePayload(w http.ResponseWriter, r *http.Request) (wire.In
 		http.Error(w, "Invalid inspection payload", code)
 		return wire.InspectPayload{}, false
 	}
+	p.ClientIPChecked = true
+	if ip := effectiveClientIP(p); ip != p.ClientIP {
+		p.ClientIPClaimed, p.ClientIP = p.ClientIP, ip
+		s.mu.Lock()
+		s.stats.ClientIPCorrected++
+		s.mu.Unlock()
+	}
 	return p, true
 }
 
@@ -633,51 +852,142 @@ var errSaturated = errors.New("inspection capacity exhausted")
 // evaluate runs the engine for one request and records stats, history and
 // events. It returns the decision, or an error when the engine failed or the
 // service is saturated; the caller maps that to its transport.
-func (s *Service) evaluate(ctx context.Context, snap *snapshot, effective config.Effective, p wire.InspectPayload) (wire.InspectResult, error) {
-	// Capacity: wait briefly for a free inspection slot instead of giving up at
-	// once. A burst (parallel uploads from one app) then costs a few milliseconds
-	// of latency rather than requests that pass uninspected or are rejected.
-	waitCtx, cancelWait := context.WithTimeout(ctx, time.Duration(effective.BodyTimeoutMS)*time.Millisecond)
-	defer cancelWait()
-	sem := snap.sem
-	select {
-	case sem <- struct{}{}:
-		defer func() { <-sem }()
-	case <-waitCtx.Done():
-		s.mu.Lock()
-		s.stats.Saturated++
-		s.mu.Unlock()
-		return wire.InspectResult{}, errSaturated
+func (s *Service) evaluate(ctx context.Context, snap *snapshot, effective config.Effective, p wire.InspectPayload, entered ...time.Time) (wire.InspectResult, error) {
+	checked := false
+	defer func() { s.capacityRecord(p.RequestURI, checked) }()
+	measure := capacityBegin(ctx)
+	defer measure("done")
+	parent := ctx
+	queued := s.opts.InspectionNow()
+	if len(entered) > 0 {
+		queued = entered[0]
 	}
-	start := time.Now()
+	clientLeft := func() (wire.InspectResult, error) {
+		s.mu.Lock()
+		s.stats.ClientLeft++
+		s.mu.Unlock()
+		return wire.InspectResult{}, parent.Err()
+	}
+	fields, text := snap.cfg.QoSClassification()
+	lane := classifyQoS(p, fields, text)
+	// Scoped parser overrides may reinterpret any body; conservatively reserve
+	// heavy capacity without parsing the body twice before admission.
+	pathForLane, _, _ := strings.Cut(p.RequestURI, "?")
+	if len(p.Body) > 0 {
+		for _, ex := range snap.cfg.Exceptions {
+			if ex.Protocol != "" && snap.cfg.InForce(ex, s.Now()) && ex.MatchesScope(p.Host, p.RouteID, p.Method, pathForLane) {
+				lane = admission.Heavy
+				break
+			}
+		}
+	}
+	elapsed := s.opts.InspectionNow().Sub(queued)
+	ctx, cancel := context.WithTimeout(ctx, time.Duration(effective.BodyTimeoutMS)*time.Millisecond-elapsed)
+	defer cancel()
+	meta := admission.NewMetadata(queued, p.Host, p.Method, p.RequestURI)
+	lease, outcome := s.qos.Acquire(ctx, lane, admission.Identity{Effective: p.ClientIP, Claimed: p.ClientIPClaimed}, len(p.Body), meta)
+	defer lease.Release()
+	if outcome != admission.Started {
+		corePassed := outcome == admission.CorePassed || s.opts.InspectionNow().Sub(queued) >= admission.CoreDeadline
+		if parent.Err() != nil && !corePassed {
+			return clientLeft()
+		}
+		if outcome == admission.Canceled && parent.Err() == nil {
+			outcome = admission.Deadline
+		}
+		if corePassed {
+			outcome = admission.CorePassed
+		}
+		s.qosMetrics.rejected(lane, outcome, float64(s.opts.InspectionNow().Sub(queued))/1e6)
+		if !corePassed {
+			if result, handled := s.knownOversizeAtCapacity(snap, effective, p, lane.String()); handled {
+				return result, nil
+			}
+		}
+		return s.qosRejected(snap, effective, p, lane, outcome, queued)
+	}
+	if parent.Err() != nil {
+		return clientLeft()
+	}
+	start := s.opts.InspectionNow()
+	measure("inspect")
+	waitMS := float64(start.Sub(queued)) / float64(time.Millisecond)
 	req := &engine.Request{ID: events.NewID(), Method: p.Method, RawURI: p.RequestURI, Proto: p.Proto, Host: p.Host, RouteID: p.RouteID, ClientIP: p.ClientIP, Header: p.Header, Body: p.Body, BodyTruncated: p.BodyTruncated}
 	if len(req.Body) > effective.MaxBodyKB*1024 {
 		req.Body = req.Body[:effective.MaxBodyKB*1024]
 		req.BodyTruncated = true
 	}
 	path, _, _ := strings.Cut(req.RawURI, "?")
-	opts := engine.Options{ParanoiaLevel: effective.ParanoiaLevel}
-	ids := []string{}
-	if snap.engine.Capabilities().RuleExclusions {
-		// Per-host methods: the CRS method rule is removed for this request
-		// only when the host allows its method; all other rules still run.
-		if len(effective.Methods) > 0 && !config.IsCRSMethod(req.Method) && effective.AllowsMethod(req.Method) {
-			opts.Exclusions = append(opts.Exclusions, engine.Exclusion{RuleID: config.MethodRuleID})
-		}
-		for _, ex := range snap.cfg.Exceptions {
-			if ex.Matches(req.Host, req.RouteID, req.Method, path, s.opts.Now()) {
-				opts.Exclusions = append(opts.Exclusions, engine.Exclusion{RuleID: ex.RuleID, Argument: ex.Argument})
-				ids = append(ids, ex.ID)
-			}
-		}
+	input := countLimitInput(p)
+	oversizePolicy := effective.StructuredOversize
+	if input.ContentClass == "upload" {
+		oversizePolicy = effective.UploadOversize
 	}
-	ctx, cancel := context.WithTimeout(ctx, time.Duration(effective.BodyTimeoutMS)*time.Millisecond)
-	defer cancel()
+	missingBody := !p.BodyIncluded && declaresBody(p.Header)
+	opts, ids := s.inspectionOptions(snap, effective, req, path)
 	d, err := snap.engine.Inspect(ctx, req, opts)
-	if err == nil {
+	measure("inspected")
+	corePassed := s.opts.InspectionNow().Sub(queued) >= admission.CoreDeadline
+	if err == nil && ctx.Err() == nil && parent.Err() == nil && !corePassed {
+		s.qos.ObserveMetadata(meta, lane, s.opts.InspectionNow().Sub(start))
+	}
+	checked = err == nil && ctx.Err() == nil && parent.Err() == nil && !corePassed && !req.BodyTruncated && !missingBody && !input.Incomplete && !d.FieldLimit && d.InspectionLimit == ""
+	s.qosMetrics.finished(lane, waitMS, float64(s.opts.InspectionNow().Sub(start))/1e6, s.opts.InspectionNow().Sub(queued) >= time.Duration(effective.BodyTimeoutMS)*time.Millisecond, corePassed, checked)
+	if parent.Err() != nil && !corePassed {
+		return clientLeft()
+	}
+	if corePassed {
+		err = context.DeadlineExceeded
+	}
+	input.WaitMS = waitMS
+	input.InspectMS = float64(s.opts.InspectionNow().Sub(start)) / float64(time.Millisecond)
+	// Only completed field inspections provide a denominator. Parser failures,
+	// early blocks and truncated bodies cannot prove how many values ran.
+	if err == nil && ctx.Err() == nil && !d.Interrupted && !req.BodyTruncated && !input.Incomplete && input.BodyFieldCapped && (d.InspectionLimit == "" || d.InspectionLimit == "fields") {
+		s.hist.RecordFieldCost(min(input.URLFields, effective.URLMaxFields)+min(input.BodyFields, effective.MaxFields), input.InspectMS)
+	}
+	if err == nil && !d.Interrupted {
+		// A clean answer after the deadline counts as too slow (failure
+		// policy). A detected attack is never discarded for being late:
+		// on a fail-open host that would let it through.
 		err = ctx.Err()
 	}
-	duration := float64(time.Since(start)) / float64(time.Millisecond)
+	inspectionFailed := err != nil
+	policyOversize := req.BodyTruncated && !missingBody && oversizePolicy == "reject"
+	if policyOversize && !d.Interrupted && !corePassed {
+		// A known byte-limit violation is an explicit policy decision, not
+		// an engine failure that fail-open may silently turn into a pass.
+		d.Interrupted, d.Status, err = true, 413, nil
+	}
+	limitReason := d.InspectionLimit
+	if policyOversize && d.Status == 413 {
+		limitReason = "body"
+	}
+	if limitReason == "" {
+		switch {
+		case ctx.Err() != nil, errors.Is(err, context.DeadlineExceeded), errors.Is(err, context.Canceled):
+			limitReason = "time"
+		case d.FieldLimit:
+			limitReason = "fields"
+		case req.BodyTruncated:
+			limitReason = "body"
+		}
+	}
+	duration := float64(s.opts.InspectionNow().Sub(start)) / float64(time.Millisecond)
+	// What the engine did not see of a request it did inspect.
+	partial := ""
+	switch {
+	case d.FieldLimit || d.InspectionLimit != "":
+		partial = events.PartialFields
+	case req.BodyTruncated:
+		partial = bodyKind(req.Header) // also on an engine error: the event keeps saying the body was cut
+	}
+	if policyOversize && d.Status == 413 {
+		partial = events.PartialBody
+		if input.ContentClass == "upload" {
+			partial = events.PartialUpload
+		}
+	}
 	eventStatus := 0
 	result := wire.InspectResult{Action: "allow"}
 	action := events.ActionAllowed
@@ -686,25 +996,34 @@ func (s *Service) evaluate(ctx context.Context, snap *snapshot, effective config
 		eventStatus = 503
 	} else if d.Interrupted {
 		action = events.ActionWouldBlock
+		eventStatus = d.Status
+		if eventStatus < 400 || eventStatus > 599 {
+			eventStatus = 403
+		}
 		if effective.Mode == config.ModeBlock {
 			action = events.ActionBlocked
 			result.Action = "deny"
-			result.Status = d.Status
-			if result.Status < 400 || result.Status > 599 {
-				result.Status = 403
-			}
+			result.Status = eventStatus
 			result.Reason = denyReason(d)
+			if policyOversize && d.Status == 413 {
+				result.Reason = "waf-body-too-large"
+			}
 		}
-		eventStatus = d.Status
-	} else if req.BodyTruncated {
-		// The inspected prefix is clean, the rest was not seen. Default is to
-		// let the request through with partial coverage (uploads are normal
-		// traffic); reject_oversize turns this into a 413 in block mode.
+	} else if partial != "" {
+		// What was inspected is clean, the rest was not seen: the body behind
+		// the inspected prefix, or the fields behind the field limit (only
+		// with an exception for the limit; without one the engine rejects).
+		// Default is to let the request through with partial coverage (uploads
+		// are normal traffic); reject_oversize turns a cut body into a 413 in
+		// block mode.
 		action = events.ActionOversize
-		if effective.Mode == config.ModeBlock && effective.RejectOversize {
+		if req.BodyTruncated && effective.Mode == config.ModeBlock && effective.RejectOversize && (oversizePolicy == "legacy" || oversizePolicy == "") {
 			result.Action = "deny"
 			result.Status = 413
 			result.Reason = "waf-body-too-large"
+			// A prefix field policy did not cause this rejection: the byte
+			// limit did. Name that cause in the event and coalesced notice.
+			limitReason, partial = "body", bodyKind(req.Header)
 		}
 		eventStatus = result.Status
 	}
@@ -737,40 +1056,138 @@ func (s *Service) evaluate(ctx context.Context, snap *snapshot, effective config
 		s.learn.ObservePath(effective.Key, path, learning.WithLoginHeader(req.Header), s.opts.Now())
 	}
 	s.hist.Record(action)
+	if err == nil && partial != "" && result.Action != "deny" {
+		// Reached the service partly inspected: counted per host, also when
+		// the inspected part held an attack the mode did not block. A request
+		// the engine failed on was not inspected at all and counts as an error.
+		s.hist.RecordPartial(effective.Key, partial)
+	}
 	if action == events.ActionBlocked || action == events.ActionWouldBlock {
-		s.notifier.RecordAttack()
+		s.notifier.RecordAttack(action == events.ActionBlocked)
+	}
+	unusual, learnedMax := s.observeLimitInput(effective, p, input, limitAction(effective, action, result.Action == "deny", err != nil))
+	if limitReason != "" {
+		s.reportLimit(effective, p, input, limitAction(effective, action, result.Action == "deny", err != nil), limitReason, unusual, learnedMax)
 	}
 	if action != events.ActionAllowed {
 		// Allowed requests are counted, but never persisted. Avoid constructing
 		// and scrubbing an event (and querying audit health) only to discard it.
 		ev := events.FromRequest(req, d.Matches)
+		ev.Lane = lane.String()
+		ev.CorePassed = corePassed
+		ev.ClientIPClaimed = p.ClientIPClaimed
+		ev.ClientIPChecked = p.ClientIPChecked
 		ev.Time = s.opts.Now().UTC()
 		ev.Engine = snap.cfg.Engine
-		ev.RuleSet = snap.engine.Health().RuleSet
+		ev.RuleSet = snap.ruleSet
 		ev.Revision = snap.cfg.Revision
 		ev.Mode = effective.Mode
 		ev.Paranoia = effective.ParanoiaLevel
 		ev.DurationMS = duration
 		ev.BodyBytes = len(req.Body)
+		stampLimits(&ev, effective, input, oversizePolicy)
+		ev.BodyCut = req.BodyTruncated
+		if p.BodyTruncated && s.zoraxyBodyKB.Load() > 0 {
+			ev.BodyLimitBytes = min(ev.BodyLimitBytes, int(s.zoraxyBodyKB.Load())*1024)
+		}
+		ev.LimitAction = limitAction(effective, action, result.Action == "deny", err != nil)
 		ev.Coverage = "full"
-		if req.BodyTruncated {
-			ev.Coverage = "partial"
+		if inspectionFailed || limitReason == "time" {
+			ev.Coverage = "unknown"
+		}
+		if limitReason != "" {
+			ev.FieldLimit, ev.FieldOverflow, ev.InspectionLimit = effective.MaxFields, effective.FieldOverflow, limitReason
+			ev.LimitAction = limitAction(effective, action, result.Action == "deny", err != nil)
+		}
+		if partial != "" {
+			ev.Partial = partial
+			if ev.Coverage != "unknown" {
+				ev.Coverage = "partial"
+			}
 		}
 		ev.AnomalyScore = d.AnomalyScore
 		ev.RuleDetails = d.RuleDetails
 		ev.Exceptions = ids
 		ev.Status = eventStatus
 		ev.Action = action
-		if err != nil {
-			ev.Error = "Engine inspection failed"
+		if inspectionFailed {
+			ev.Error = ev.LimitExplanation()
+		}
+		if corePassed {
+			ev.Error = "Core passed it on before inspection finished"
+			if ev.InspectionLimit == "" || ev.InspectionLimit == "time" {
+				ev.InspectionLimit = "core_passed"
+			}
+			ev.Coverage = "unknown"
+		}
+		attack := action == events.ActionBlocked || action == events.ActionWouldBlock
+		if attack {
+			ev.Country = s.geo.cached(ev.ClientIP)
 		}
 		s.ev.Add(ev)
+		if attack {
+			s.tally.Add(attackOf(ev))
+			// Counted first, then looked up: the answer adds the attacks
+			// that waited for it to the country ranking.
+			if ev.Country == "" {
+				if cc := s.geo.of(ev.ClientIP, ev.Time); cc != "" {
+					s.tally.AddCountry(ev.ClientIP, cc, ev.Time, 1) // known meanwhile
+				}
+			}
+		}
 		result.EventID = ev.ID
 		if action == events.ActionWouldBlock && (effective.Mode == config.ModeLearn || effective.Mode == config.ModeReport) {
 			// Login is judged on all original header names; the event keeps a
 			// capped list only.
-			s.learn.Record(effective.Key, ev, learning.WithLoginHeader(req.Header))
+			modernFieldFinding := effective.StructuredOversize != "legacy" && effective.StructuredOversize != "" && d.FieldLimit
+			if policyOversize || modernFieldFinding {
+				if modernFieldFinding {
+					fieldEvent := ev
+					fieldEvent.InspectionLimit = "fields"
+					s.learn.RecordLimit(config.CanonicalHost(p.Host), fieldEvent)
+				}
+				if policyOversize {
+					bodyEvent := ev
+					bodyEvent.InspectionLimit = "body"
+					s.learn.RecordLimit(config.CanonicalHost(p.Host), bodyEvent)
+				}
+				// Preserve independent attacks in the same request as ordinary
+				// findings; accepting rejection must not dismiss those attacks.
+				nonLimit := ev
+				nonLimit.Matches = nil
+				for _, m := range ev.Matches {
+					if !modernFieldFinding || !config.IsFieldLimitRule(m.RuleID) {
+						nonLimit.Matches = append(nonLimit.Matches, m)
+					}
+				}
+				if len(nonLimit.Matches) > 0 {
+					s.learn.Record(effective.Key, nonLimit, learning.WithLoginHeader(req.Header))
+				}
+			} else {
+				s.learn.Record(effective.Key, ev, learning.WithLoginHeader(req.Header))
+			}
 		}
 	}
 	return result, err
+}
+
+// exceptionLabel names an exception for alerts.
+func exceptionLabel(e config.Exception) string {
+	if e.AllRules {
+		return fmt.Sprintf("field %s not inspected on %s %s", e.Argument, e.Host, e.Path)
+	}
+	return fmt.Sprintf("rule %d on %s %s", e.RuleID, e.Host, e.Path)
+}
+
+// attackOf is the aggregate view of an attack event: the target is the
+// Zoraxy rule when known (as in the rankings), the rule the first detection rule.
+func attackOf(ev events.Event) tally.Attack {
+	a := tally.Attack{Time: ev.Time, IP: ev.ClientIP, Country: ev.Country, Host: ev.RouteID, Category: ev.Category()}
+	if a.Host == "" {
+		a.Host = ev.Host
+	}
+	if m, ok := ev.FirstRule(); ok {
+		a.RuleID, a.RuleText = strconv.Itoa(m.RuleID), m.Message
+	}
+	return a
 }

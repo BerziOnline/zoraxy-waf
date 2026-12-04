@@ -1,0 +1,31 @@
+:root{color-scheme:light;--ink:#1b1f24;--muted:#5b6470;--line:#d9dde3;--warn:#b45309;--info:#2563eb;--bg:#fff;--warn-bg:#fff7ed;--info-bg:#eff6ff;--btn:#f5f7fa}
+@media screen{html.dark{color-scheme:dark;--ink:#e6e8eb;--muted:#a3abb6;--line:#3a4048;--warn:#f59e0b;--info:#60a5fa;--bg:#1b1d21;--warn-bg:#2d2414;--info-bg:#15233a;--btn:#2a2e34}}
+*{box-sizing:border-box}
+body{margin:0;font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:var(--ink);background:var(--bg)}
+main{max-width:960px;margin:0 auto;padding:24px 20px 40px}
+header{display:flex;gap:14px;align-items:center;border-bottom:2px solid var(--ink);padding-bottom:10px}
+.status{overflow-wrap:anywhere}
+h1{font-size:22px;margin:0}
+h2{font-size:16px;margin:22px 0 8px}
+nav{margin:14px 0;color:var(--muted)}
+nav a{color:var(--info)}
+#print{margin-left:12px;padding:4px 12px;border:1px solid var(--line);border-radius:6px;background:var(--btn);color:var(--ink);font:inherit;cursor:pointer}
+.status{font-size:16px;margin:16px 0 0}
+.muted{color:var(--muted);font-size:13px}
+.todo{list-style:none;padding:0;margin:0}
+.todo li{padding:6px 10px;border-left:4px solid var(--warn);background:var(--warn-bg);margin:4px 0}
+.todo li.info{border-color:var(--info);background:var(--info-bg)}
+table{width:100%;border-collapse:collapse}
+th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+.numbers td,.numbers thead th:not(:first-child){text-align:right;font-variant-numeric:tabular-nums}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:20px}
+td{overflow-wrap:break-word}
+.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.nowrap{white-space:nowrap}
+.scroll{overflow-x:auto}
+.sources td:nth-child(3),.sources td:nth-child(4){min-width:9rem}
+footer{margin-top:28px;border-top:1px solid var(--line);padding-top:10px}
+@media (max-width:640px){.grid{grid-template-columns:1fr}main{padding:16px 12px}th,td{padding:5px 4px}
+.sources thead{display:none}.sources tr{display:block;border-bottom:1px solid var(--line);padding:6px 0}.sources td{display:flex;gap:8px;border:0;padding:1px 0;text-align:left;white-space:normal;min-width:0!important}
+.sources td::before{content:attr(data-label);flex:0 0 6.5rem;color:var(--muted);font-size:13px}}
+@media print{.noprint{display:none}main{padding:0;max-width:none}body{font-size:12px}section{break-inside:avoid}}

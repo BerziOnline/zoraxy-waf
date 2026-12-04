@@ -1,0 +1,7 @@
+{
+  "name": "zoraxy-waf-community-broker",
+  "private": true,
+  "type": "module",
+  "scripts": {"test": "node --test test/*.test.mjs", "dev": "WRANGLER_SEND_METRICS=false wrangler dev --local", "check": "node tools/build.mjs"},
+  "devDependencies": {"miniflare": "4.20260730.0", "wrangler": "4.162.0"}
+}

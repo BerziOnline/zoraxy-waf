@@ -2,9 +2,9 @@ package config
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -47,7 +47,35 @@ type PublicHistoryEntry struct {
 	Note     string    `json:"note,omitempty"`
 }
 
-var secretFields = map[string]bool{"crowdsec.api_key": true}
+var secretFields = map[string]bool{"crowdsec.api_key": true, "alerts.smtp.password": true}
+
+// publicChange removes secret values from a change, also from entries
+// written before a field counted as secret.
+func publicChange(c Change) Change {
+	switch {
+	case secretFields[c.Field]:
+		c.From, c.To = "", "changed"
+	case c.Field == "alerts.sinks":
+		names := func(v string) string {
+			if !strings.Contains(v, "{") {
+				return v // names already (or an empty list)
+			}
+			var sinks []struct {
+				Name string `json:"name"`
+			}
+			if json.Unmarshal([]byte("["+v+"]"), &sinks) != nil {
+				return "changed"
+			}
+			out := make([]string, len(sinks))
+			for i, k := range sinks {
+				out[i] = k.Name
+			}
+			return strings.Join(out, ", ")
+		}
+		c.From, c.To = names(c.From), names(c.To)
+	}
+	return c
+}
 
 // Diff lists the fields that differ between two configurations as flat
 // dotted paths ("hosts.shop.example.mode"), with values rendered as short
@@ -66,13 +94,7 @@ func Diff(old, new Config) []Change {
 		if k == "revision" || a[k] == b[k] {
 			continue
 		}
-		c := Change{Field: k}
-		if secretFields[k] {
-			c.From, c.To = "", "changed"
-		} else {
-			c.From, c.To = a[k], b[k]
-		}
-		out = append(out, c)
+		out = append(out, publicChange(Change{Field: k, From: a[k], To: b[k]}))
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Field < out[j].Field })
 	return out
@@ -127,6 +149,7 @@ func join(prefix, k string) string {
 // AppendHistory records a saved revision. Failures are returned but callers
 // treat them as non-fatal: the configuration itself is already saved.
 func AppendHistory(dir string, entry HistoryEntry) error {
+	entry.Snapshot = WithPathSyntax(entry.Snapshot)
 	path := filepath.Join(dir, historyFile)
 	line, err := json.Marshal(entry)
 	if err != nil {
@@ -136,7 +159,28 @@ func AppendHistory(dir string, entry HistoryEntry) error {
 	if err != nil {
 		return err
 	}
+	// Keep a torn last record separate; never join a successfully saved
+	// revision onto a crash fragment and lose both during JSONL decoding.
+	info, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return err
+	}
+	if info.Size() > 0 {
+		var last [1]byte
+		if _, err = f.ReadAt(last[:], info.Size()-1); err != nil {
+			f.Close()
+			return err
+		}
+		if last[0] != '\n' {
+			line = append([]byte{'\n'}, line...)
+		}
+	}
 	if _, err = f.Write(append(line, '\n')); err != nil {
+		f.Close()
+		return err
+	}
+	if err = f.Sync(); err != nil {
 		f.Close()
 		return err
 	}
@@ -147,30 +191,42 @@ func AppendHistory(dir string, entry HistoryEntry) error {
 }
 
 func openAppend(path string) (*os.File, error) {
-	return os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	return os.OpenFile(path, os.O_CREATE|os.O_RDWR|os.O_APPEND, 0o600)
 }
 
 func compactHistory(path string) error {
+	// Counting lines is cheap; parsing every snapshot only when there is
+	// something to cut.
+	data, err := os.ReadFile(path)
+	if err != nil || bytes.Count(data, []byte{'\n'}) <= historyKeep {
+		return err
+	}
 	entries, err := readHistory(path)
 	if err != nil || len(entries) <= historyKeep {
 		return err
 	}
 	entries = entries[len(entries)-historyKeep:]
-	tmp := path + ".tmp"
-	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	f, err := os.CreateTemp(filepath.Dir(path), ".history-*.tmp")
 	if err != nil {
 		return err
 	}
+	tmp := f.Name()
+	defer os.Remove(tmp) // after a successful rename there is nothing left to remove
 	w := bufio.NewWriter(f)
 	for _, e := range entries {
 		line, _ := json.Marshal(e)
 		w.Write(append(line, '\n'))
 	}
-	if err = w.Flush(); err != nil {
-		f.Close()
-		return err
+	if err = w.Flush(); err == nil {
+		err = f.Sync()
 	}
-	if err = f.Close(); err != nil {
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Chmod(tmp, 0o600)
+	}
+	if err != nil {
 		return err
 	}
 	return os.Rename(tmp, path)
@@ -207,21 +263,47 @@ func History(dir string, limit int) ([]PublicHistoryEntry, error) {
 	out := make([]PublicHistoryEntry, 0, len(entries))
 	for i := len(entries) - 1; i >= 0 && (limit <= 0 || len(out) < limit); i-- {
 		e := entries[i]
-		out = append(out, PublicHistoryEntry{Time: e.Time, Revision: e.Revision, Changes: e.Changes, Note: e.Note})
+		changes := make([]Change, len(e.Changes))
+		for j, c := range e.Changes {
+			changes[j] = publicChange(c)
+		}
+		out = append(out, PublicHistoryEntry{Time: e.Time, Revision: e.Revision, Changes: changes, Note: e.Note})
 	}
 	return out, nil
 }
 
-// Snapshot returns the configuration as it was saved at the given revision.
+// ErrNotInHistory: the revision to go back to is no longer kept.
+var ErrNotInHistory = errors.New("this revision is not in the history any more")
+
+// Snapshot returns the configuration as it was saved at the given revision,
+// read like config.json: fields added since take their defaults, values
+// above today's limits are lowered, so going back passes validation.
 func Snapshot(dir string, revision uint64) (Config, error) {
-	entries, err := readHistory(filepath.Join(dir, historyFile))
+	f, err := os.Open(filepath.Join(dir, historyFile))
 	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return Config{}, ErrNotInHistory
+		}
 		return Config{}, err
 	}
-	for i := len(entries) - 1; i >= 0; i-- {
-		if entries[i].Revision == revision {
-			return entries[i].Snapshot, nil
+	defer f.Close()
+	var raw json.RawMessage
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 0, 1<<20), 8<<20)
+	for sc.Scan() {
+		var e struct {
+			Revision uint64          `json:"revision"`
+			Snapshot json.RawMessage `json:"snapshot"`
+		}
+		if json.Unmarshal(sc.Bytes(), &e) == nil && e.Revision == revision {
+			raw = append(raw[:0], e.Snapshot...) // the newest entry of that revision wins
 		}
 	}
-	return Config{}, fmt.Errorf("revision %d is not in the history", revision)
+	if err := sc.Err(); err != nil {
+		return Config{}, err
+	}
+	if raw == nil {
+		return Config{}, ErrNotInHistory
+	}
+	return parse(raw, false)
 }

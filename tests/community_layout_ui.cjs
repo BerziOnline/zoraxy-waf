@@ -1,0 +1,32 @@
+'use strict';
+const assert=require('node:assert/strict');
+module.exports=async function layout(frame,page,geometry){
+ if(await frame.locator('#community-info').getAttribute('aria-expanded')==='true')await frame.locator('#community-info').click();
+ for(const dark of [false,true])for(const width of [1280,390]){
+  await page.setViewportSize({width,height:width===390?844:900});
+  await frame.evaluate(d=>{document.documentElement.classList.toggle('dark',d);document.querySelectorAll('#community-queue > li > details').forEach(e=>e.open=false);},dark);
+  const m=await frame.evaluate(()=>{
+   const q=s=>document.querySelector(s),r=e=>{const b=e.getBoundingClientRect();return {x:b.x,y:b.y,right:b.right,bottom:b.bottom,width:b.width,height:b.height};},css=e=>getComputedStyle(e),num=(e,k)=>parseFloat(css(e)[k]);
+   const rgb=s=>(s.match(/[\d.]+/g)||[]).slice(0,3).map(Number),lum=c=>c.map(v=>v/255).map(v=>v<=.04045?v/12.92:((v+.055)/1.055)**2.4).reduce((n,v,i)=>n+v*[.2126,.7152,.0722][i],0),contrast=(a,b)=>(Math.max(lum(rgb(a)),lum(rgb(b)))+.05)/(Math.min(lum(rgb(a)),lum(rgb(b)))+.05);
+   const input=q('#community-switch'),was=input.checked;input.checked=true;const on=css(input).backgroundColor;input.checked=false;const off=css(input).backgroundColor;input.checked=was;
+   const title=q('#brand-title'),caption=q('#community-default'),share=q('#community-share-card'),band=q('.shield-band'),patterns=q('#community-shared-card');
+   return {title:r(title),chip:r(q('#community-header-pill')),gap:num(title,'columnGap'),plus:r(q('#community-brand-plus')).width,gutters:['header.brand','.tab-strip','#community-share-card'].map(s=>r(q(s))),fade:num(q('.tab-strip'),'paddingLeft'),fadeWidth:parseFloat(getComputedStyle(q('.tab-strip'),'::before').width),itemInset:num(q('nav.ui.menu .item'),'paddingLeft'),activeHidden:q('#community-active-state').hidden&&css(q('#community-active-state')).display==='none',on,off,accent:css(document.documentElement).getPropertyValue('--accent').trim(),knob:getComputedStyle(input,'::before').backgroundColor,caption:{font:num(caption,'fontSize'),opacity:num(caption,'opacity'),line:num(caption,'lineHeight')},switchPadding:['paddingTop','paddingRight','paddingBottom','paddingLeft'].map(k=>num(q('.shield-switch-wrap'),k)),glow:css(q('.shield-emblem-tile')).boxShadow,taglineMax:css(q('.shield-tagline')).maxWidth,benefitsAbove:r(q('.shield-benefits')).y-r(band).bottom,benefitsBelow:r(share).bottom-num(share,'borderBottomWidth')-r(q('#community-info')).bottom,stats:[...document.querySelectorAll('.shield-stat')].map(e=>({height:r(e).height,gap:r(e.querySelector('.shield-stat-label')).y-r(e.querySelector('strong')).bottom,captionFont:num(e.querySelector('small'),'fontSize'),contrast:contrast(css(e.querySelector('small')).color,css(e).backgroundColor),icon:r(e.querySelector('.shield-stat-icon')),number:r(e.querySelector('strong'))})),contentRight:r(patterns).right-num(patterns,'borderRightWidth')-num(patterns,'paddingRight'),refreshRight:r(q('#community-refresh')).right,rows:[...document.querySelectorAll('#community-queue > li')].map(e=>({id:e.dataset.exception,main:r(e.querySelector('.community-badge')),summary:r(e.querySelector('details > summary')),actions:r(e.querySelector('.shield-pattern-actions')),chips:[...e.querySelectorAll('.community-badge,.shield-app-chip,.shield-method,.shield-rule-chip')].map(c=>num(c,'fontSize')),field:css(e.querySelector('.shield-field')).color,text:css(e).color}))};
+  });
+  assert.equal(m.gap,6);assert.equal(m.plus,22);
+  if(width===390){assert.ok(Math.abs(m.chip.x-m.title.x)<1);assert.ok(Math.abs(m.chip.y-m.title.bottom-8)<1,JSON.stringify(m));for(const g of m.gutters){assert.equal(g.x,16);assert.equal(width-g.right,16);}}
+  assert.ok(m.fadeWidth<=12);if(width===390)assert.equal(m.itemInset,0);else assert.ok(m.itemInset>=12);assert.ok(m.activeHidden);assert.equal(m.on,'rgb(125, 211, 252)');assert.equal(m.off,'rgb(104, 117, 133)');assert.equal(m.knob,'rgb(36, 86, 190)');assert.equal(m.caption.font,13);assert.ok(m.caption.opacity>=.85);assert.ok(Math.abs(m.caption.line/13-1.3)<.01);assert.deepEqual(m.switchPadding,[16,16,16,16]);assert.match(m.glow,/24px 4px/);assert.match(m.glow,/inset/);
+  if(width===1280){assert.notEqual(m.taglineMax,'none');assert.equal(m.benefitsAbove,16);assert.equal(m.benefitsBelow,16);}
+  for(const s of m.stats){assert.ok(s.height<=110,JSON.stringify(s));assert.ok(s.gap>=0&&s.gap<=3);assert.equal(s.captionFont,13);assert.ok(s.contrast>=4.5);assert.ok(Math.abs(s.icon.y-s.number.y)<1);}
+  assert.ok(Math.abs(m.refreshRight-m.contentRight)<1);
+  for(const row of m.rows){assert.ok(Math.abs(row.actions.right-m.contentRight)<1);assert.ok(Math.abs((row.actions.y+row.actions.height/2)-(row.main.y+row.main.height/2))<1);assert.ok(row.chips.every(n=>n===13));assert.equal(row.field,row.text);}
+  geometry.push({check:'layout',width,dark,...m});
+ }
+ // A display-contents details wrapper must still open/close natively, with its
+ // expanded body below the row rather than underneath the centred actions.
+ const row=frame.locator('[data-exception="tonight"]'),summary=row.locator(':scope > details > summary');
+ await summary.focus();await page.keyboard.press('Enter');assert.equal(await row.locator(':scope > details').getAttribute('open'),'');assert.ok(await row.locator('.community-summary').isVisible());
+ const detail=await row.evaluate(e=>{const b=s=>e.querySelector(s).getBoundingClientRect();return {bodyWidth:b('.community-summary').width,rowWidth:e.getBoundingClientRect().width,body:b('.community-summary').y,actions:b('.shield-pattern-actions').bottom,summary:b('details > summary').bottom,grid:getComputedStyle(e).gridTemplateRows,layout:[...e.querySelectorAll(':scope > *, .shield-pattern-main > *, :scope > details > *')].map(x=>({tag:x.tagName,cls:x.className,text:x.textContent.slice(0,40),display:getComputedStyle(x).display,row:getComputedStyle(x).gridRow,column:getComputedStyle(x).gridColumn,y:x.getBoundingClientRect().y,h:x.getBoundingClientRect().height}))};});
+ assert.ok(detail.body>=detail.actions&&detail.body>=detail.summary,JSON.stringify(detail));assert.ok(Math.abs(detail.bodyWidth-detail.rowWidth)<=1,JSON.stringify(detail));geometry.push({check:'native-details',...detail});
+ await summary.focus();await page.keyboard.press('Enter');assert.equal(await row.locator(':scope > details').getAttribute('open'),null);assert.equal(await row.locator('.community-summary').isVisible(),false);
+ await frame.evaluate(()=>document.documentElement.classList.remove('dark'));
+};

@@ -2,7 +2,7 @@
   "schema_version": 1,
   "id": "authentik",
   "name": "authentik",
-  "version": 1,
+  "version": 2,
   "homepage": "https://goauthentik.io",
   "detect": {
     "paths": [
@@ -17,5 +17,36 @@
     ]
   },
   "methods": "app",
-  "exceptions": []
+  "exceptions": [
+    {
+      "method": "POST",
+      "path": "/application/o/token/",
+      "argument": "device_code",
+      "target_class": "secret",
+      "reason": "Device codes are 128 random characters including punctuation, so they match attack patterns by chance.",
+      "accepted_blind_spot": {
+        "secret": "authentik only looks the code up among the codes it issued and never interprets it."
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/application/o/token/",
+      "argument": "client_secret",
+      "target_class": "secret",
+      "reason": "Client secrets are 128 random characters including punctuation, so they match attack patterns by chance.",
+      "accepted_blind_spot": {
+        "secret": "authentik only compares the secret with the stored one and never interprets it."
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/application/o/token/",
+      "argument": "code_verifier",
+      "target_class": "secret",
+      "reason": "PKCE code verifiers are random strings and match attack patterns by chance.",
+      "accepted_blind_spot": {
+        "secret": "authentik only hashes the verifier and compares it with the stored challenge and never interprets it."
+      }
+    }
+  ]
 }

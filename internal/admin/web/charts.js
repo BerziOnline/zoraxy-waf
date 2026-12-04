@@ -1,6 +1,6 @@
 'use strict';
 // Dependency-free SVG charts in Zoraxy's dashboard style (flat fills, thin
-// gradient ranking bars, donut with legend, status ring). No inline style
+// gradient ranking bars, donut with legend). No inline style
 // attributes: the plugin's CSP forbids them, CSSOM via el.style is fine.
 const SVG = 'http://www.w3.org/2000/svg';
 // Category palette deliberately avoids the decision colours (blue = blocked, amber = recorded, red = error).
@@ -13,7 +13,7 @@ function el(tag, attrs = {}, children = []) {
 }
 function title(text) { const t = el('title'); t.textContent = text; return t; }
 function nice(max) { if (max <= 0) return 1; const p = 10 ** Math.floor(Math.log10(max)); const f = max / p; const m = f <= 1 ? 1 : f <= 2 ? 2 : f <= 5 ? 5 : 10; return m * p; }
-function fmt(n) { return Number(n).toLocaleString(); }
+function fmt(n) { return Number(n).toLocaleString('en-GB'); }
 
 // Stacked bars. points: [{label, values:[...]}], series: [{name, color}].
 export function bars(container, points, series, opts = {}) {
@@ -21,8 +21,10 @@ export function bars(container, points, series, opts = {}) {
  const W = Math.max(container.clientWidth || 600, 300), H = 190, padL = 34, padB = 22, padT = 8, padR = 30;
  const innerW = W - padL - padR, innerH = H - padT - padB;
  const totals = points.map(p => p.values.reduce((a, b) => a + b, 0));
- const max = nice(Math.max(...totals, 0));
- const svg = el('svg', {viewBox: `0 0 ${W} ${H}`, class: 'chart bars', role: 'img', 'aria-label': opts.label || ''});
+ const max = nice(Math.max(...totals, 0)), sum = totals.reduce((a, b) => a + b, 0), peak = totals.indexOf(Math.max(...totals));
+ // Screen readers get the numbers, not only the chart's name.
+ const said = sum ? `${opts.label || 'Chart'}: ${fmt(sum)} in total, most at ${points[peak].label} (${fmt(totals[peak])}).` : `${opts.label || 'Chart'}: none.`;
+ const svg = el('svg', {viewBox: `0 0 ${W} ${H}`, class: 'chart bars', role: 'img', 'aria-label': said});
  for (const frac of [0, .5, 1]) {
   const y = padT + innerH - innerH * frac;
   svg.append(el('line', {x1: padL, x2: W - padR, y1: y, y2: y, class: 'grid'}));
@@ -45,7 +47,7 @@ export function bars(container, points, series, opts = {}) {
  const legend = document.createElement('div'); legend.className = 'legend';
  series.forEach(s => { const i = document.createElement('span'); const sw = document.createElement('i'); sw.style.background = s.color; i.append(sw, s.name); legend.append(i); });
  container.replaceChildren(svg, legend);
- return totals.reduce((a, b) => a + b, 0);
+ return sum;
 }
 
 // Donut with legend. items: [{label, value}]; returns total.
@@ -85,17 +87,9 @@ export function donut(container, items, opts = {}) {
  return total;
 }
 
-// Status ring (0-100 %) like Wordfence's protection circle.
-export function ring(container, pct, color) {
- const R = 39, C = 50, len = 2 * Math.PI * R;
- const svg = el('svg', {viewBox: '0 0 100 100', class: 'chart ring', role: 'img', 'aria-label': `Protection ${pct} %`});
- svg.append(el('circle', {cx: C, cy: C, r: R, class: 'track', fill: 'none', 'stroke-width': 14}));
- svg.append(el('circle', {cx: C, cy: C, r: R, fill: 'none', stroke: color, 'stroke-width': 14, 'stroke-linecap': 'round', 'stroke-dasharray': `${len * pct / 100} ${len}`, transform: `rotate(-90 ${C} ${C})`}));
- const t = el('text', {x: C, y: C + 7, class: 'ring-text', 'text-anchor': 'middle'}); t.textContent = `${pct} %`; svg.append(t);
- container.replaceChildren(svg);
-}
-
-// Ranking rows with thin gradient bars. rows: [{key, label, count}].
+// Ranking rows with thin gradient bars. rows: [{key, label, count}];
+// opts.note(row) adds a muted second line, opts.action(row) a node at the end,
+// opts.rest names what a shortened list leaves out ("+ 6 attacks from other rules").
 export function ranking(container, rows, opts = {}) {
  const max = rows.length ? rows[0].count : 0, total = opts.total || rows.reduce((a, b) => a + b.count, 0);
  const list = document.createElement('div'); list.className = 'ranking';
@@ -103,15 +97,20 @@ export function ranking(container, rows, opts = {}) {
   const row = document.createElement('div'); row.className = 'rank-row';
   const head = document.createElement('div'); head.className = 'rank-head';
   const name = document.createElement('span'); name.className = 'rank-label'; name.textContent = r.label ? `${r.key} · ${r.label}` : r.key; name.title = name.textContent;
-  const val = document.createElement('span'); val.className = 'rank-value'; val.textContent = `${fmt(r.count)} (${total ? Math.round(100 * r.count / total) : 0} %)`;
+  const val = document.createElement('span'); val.className = 'rank-value'; val.textContent = `${r.over ? '≤ ' : ''}${fmt(r.count)} (${total ? Math.round(100 * r.count / total) : 0} %)`;
+  if (r.over) val.title = `Between ${fmt(r.count - r.over)} and ${fmt(r.count)}: only the 200 largest entries per list and day are counted exactly, an entry that came later took over the count of the one it replaced.`;
   head.append(name, val);
   if (opts.action) head.append(opts.action(r));
   const track = document.createElement('div'); track.className = 'rank-track';
   const fill = document.createElement('div'); fill.className = 'rank-fill'; fill.style.width = `${max ? Math.max(100 * r.count / max, 2) : 0}%`;
   track.append(fill); row.append(head, track);
+  const note = opts.note && opts.note(r);
+  if (note) { const n = document.createElement('div'); n.className = 'rank-note'; n.textContent = note; row.append(n); }
   list.append(row);
  });
  if (!rows.length) { const p = document.createElement('p'); p.className = 'muted'; p.textContent = opts.empty || 'Nothing recorded in this window'; list.append(p); }
+ const rest = (opts.total || 0) - rows.reduce((a, r) => a + r.count, 0);
+ if (rows.length && opts.rest && rest > 0) { const p = document.createElement('p'); p.className = 'muted rank-rest'; p.textContent = `+ ${fmt(rest)} ${opts.rest}`; list.append(p); }
  container.replaceChildren(list);
 }
 
@@ -123,4 +122,4 @@ export function spark(container, values, color) {
  values.forEach((v, i) => { const h = Math.max(H * v / max, 1); svg.append(el('rect', {x: i * bw + .5, y: H - h, width: Math.max(bw - 1, 1), height: h, fill: color, 'fill-opacity': v ? 1 : .45, rx: .5})); });
  container.replaceChildren(svg);
 }
-export { PALETTE, fmt };
+export { fmt };

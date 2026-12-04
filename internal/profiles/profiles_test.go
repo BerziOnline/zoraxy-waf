@@ -17,7 +17,7 @@ func TestShippedProfiles(t *testing.T) {
 }
 func TestRejectBroadExceptions(t *testing.T) {
 	p, _ := Get("mattermost")
-	for name, change := range map[string]func(*Exception){"method": func(e *Exception) { e.Method = "" }, "path": func(e *Exception) { e.Path = "/*" }, "wildcard": func(e *Exception) { e.Path = "/a/*/b" }, "field": func(e *Exception) { e.Argument = "" }, "collection": func(e *Exception) { e.Argument = "ARGS:.*" }, "unknown": func(e *Exception) { e.Rules = []int{932999} }, "score": func(e *Exception) { e.Rules = []int{949110} }, "method-rule": func(e *Exception) { e.Rules = []int{911100} }, "reason": func(e *Exception) { e.Reason = "" },
+	for name, change := range map[string]func(*Exception){"method": func(e *Exception) { e.Method = "" }, "path": func(e *Exception) { e.Path = "/*" }, "wildcard": func(e *Exception) { e.Path = "/a/x*/b" }, "field": func(e *Exception) { e.Argument = "" }, "collection": func(e *Exception) { e.Argument = "ARGS:.*" }, "unknown": func(e *Exception) { e.Rules = []int{932999} }, "score": func(e *Exception) { e.Rules = []int{949110} }, "method-rule": func(e *Exception) { e.Rules = []int{911100} }, "reason": func(e *Exception) { e.Reason = "" },
 		// Whole-request exceptions: only protocol rules, exact path, GET or HEAD.
 		"whole-sqli": func(e *Exception) {
 			e.Argument, e.Method, e.Path, e.Rules, e.TargetClass = "", "GET", "/api/v4/posts", []int{942100}, "sqli"
@@ -40,5 +40,52 @@ func TestRejectBroadExceptions(t *testing.T) {
 	b = append(b, []byte(` {}`)...)
 	if _, err := Load(fstest.MapFS{"p.json": {Data: b}}); err == nil {
 		t.Fatal("trailing data accepted")
+	}
+}
+
+func TestSecretFieldRules(t *testing.T) {
+	p, ok := Get("authentik")
+	if !ok || p.Validate() != nil {
+		t.Fatal("authentik profile must load")
+	}
+	secret, first := 0, -1
+	for i, e := range p.Exceptions {
+		if e.TargetClass == ClassSecret {
+			secret++
+			if first < 0 {
+				first = i
+			}
+		}
+	}
+	if secret != 3 {
+		t.Fatalf("want 3 secret fields, got %d", secret)
+	}
+	for name, change := range map[string]func(*Exception){
+		"rules":     func(e *Exception) { e.Rules = []int{942100} },
+		"field":     func(e *Exception) { e.Argument = "" },
+		"wildcard":  func(e *Exception) { e.Path = "/application/o/*" },
+		"get":       func(e *Exception) { e.Method = "GET" },
+		"no safety": func(e *Exception) { e.AcceptedBlindSpot = nil },
+		"other key": func(e *Exception) {
+			e.AcceptedBlindSpot = map[string]string{"sqli": "The app only compares the value."}
+		},
+		"two keys": func(e *Exception) {
+			e.AcceptedBlindSpot = map[string]string{"secret": "The app only compares the value.", "sqli": "The app only compares the value."}
+		},
+		"reason": func(e *Exception) { e.Reason = "secret" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			q := p
+			q.Exceptions = append([]Exception{}, p.Exceptions...)
+			change(&q.Exceptions[first])
+			if q.Validate() == nil {
+				t.Fatal("unsafe secret field accepted")
+			}
+		})
+	}
+	q := p
+	q.Exceptions = append(append([]Exception{}, p.Exceptions...), p.Exceptions[first])
+	if q.Validate() == nil {
+		t.Fatal("duplicate secret field accepted")
 	}
 }

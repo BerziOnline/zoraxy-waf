@@ -52,10 +52,6 @@ func TestLearnModeSetupAndWirePolicy(t *testing.T) {
 	if err := c.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	p := c.Policy()
-	if p.Mode != ModeReport || p.Hosts["a.example"].Mode != ModeReport {
-		t.Fatalf("core policy must see learning as report: %+v", p)
-	}
 	c.Learning.Days = 0
 	if c.Validate() == nil {
 		t.Fatal("0 learning days accepted")

@@ -1,0 +1,129 @@
+// Foreground-owned synthetic end-to-end journey. Real admin handlers, saved
+// exceptions, nightly sender, workerd contract and signed catalogue; no account.
+import assert from 'node:assert/strict';
+import {Miniflare} from '../community-broker/node_modules/miniflare/dist/src/index.js';
+import {createServer} from 'node:http';
+import {generateKeyPairSync,createHash} from 'node:crypto';
+import {readFile,writeFile,mkdir,mkdtemp,rm} from 'node:fs/promises';
+import {spawn,spawnSync} from 'node:child_process';
+import {resolve,join} from 'node:path';
+import {tmpdir} from 'node:os';
+import {createRequire} from 'node:module';
+import {canonical,fingerprint} from '../community-broker/src/contract.mjs';
+// The catalogue must move past the bundled profile; a hard-coded base version turns every profile bump into a rollback.
+const bundledMM=JSON.parse(await readFile(resolve('profiles/mattermost.json'),'utf8')).version;
+const require=createRequire(import.meta.url),{chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
+const [fixtureBin,catalogueBin,output]=process.argv.slice(2).map(resolvePath=>resolve(resolvePath));
+await mkdir(output,{recursive:true});const temp=await mkdtemp(join(tmpdir(),'shield-journey-'));
+const approval=generateKeyPairSync('ed25519'),catalogue=generateKeyPairSync('ed25519');
+const rawKey=k=>k.export({type:'spki',format:'der'}).subarray(-32).toString('base64');
+const hash=b=>createHash('sha256').update(b).digest('hex');
+const run=(cmd,args)=>{const r=spawnSync(cmd,args,{encoding:'utf8'});assert.equal(r.status,0,r.stderr+r.stdout);return r.stdout;};
+const issues=new Map(),errors=[],steps=[],fixtureLog=[];let githubWrites=0,mode='ok',submitted='',servedPayload=null,servedHeaders=null,browser,fixture,overflow=0;
+const instance=new Miniflare({modules:true,modulesRules:[{type:'ESModule',include:['**/*.js'],fallthrough:true}],scriptPath:resolve('community-broker/.dry-run/worker.js'),compatibilityDate:'2026-07-30',bindings:{ENABLED:'true',GITHUB_REPO:'example/private-intake',GITHUB_TOKEN:'synthetic-test-token',RATE_KEY:'synthetic-rate-key-of-at-least-32-characters',AUDIENCE:'test-broker-instance',APPROVAL_PUBLIC_KEY:rawKey(approval.publicKey)},durableObjects:{INTAKE:{className:'Intake',useSQLite:true}},durableObjectsPersist:join(temp,'do'),outboundService:async req=>{
+ const u=new URL(req.url);assert.equal(u.origin,'https://api.github.com');
+ if(u.pathname==='/repos/example/private-intake')return Response.json({private:true,full_name:'example/private-intake'});
+ if(req.method==='POST'){githubWrites++;const v={number:githubWrites,...await req.json()};issues.set(v.number,v);return Response.json(v,{status:201});}
+ const issue=issues.get(Number(u.pathname.split('/').pop()));return issue?Response.json(issue):new Response(null,{status:404});
+}});
+const bridge=createServer(async(req,res)=>{try{
+ if(req.url==='/catalogue'){if(!servedPayload){res.writeHead(503);res.end();return;}res.writeHead(200,{'Content-Type':'application/json',...servedHeaders});res.end(servedPayload);return;}
+ assert.equal(req.url,'/v1/proposals');const chunks=[];for await(const c of req)chunks.push(c);const body=Buffer.concat(chunks).toString();
+ if(mode==='reject'){res.writeHead(400);res.end();return;}if(mode==='temporary'){res.writeHead(503,{'Retry-After':'120'});res.end();return;}
+ submitted=body;const r=await instance.dispatchFetch('https://broker.invalid/v1/proposals',{method:'POST',headers:{'Content-Type':'application/json','CF-Connecting-IP':'192.0.2.10'},body});res.writeHead(r.status,Object.fromEntries(r.headers));res.end(await r.text());
+}catch(e){errors.push(e.stack);res.writeHead(500);res.end();}});
+await new Promise(r=>bridge.listen(0,'127.0.0.1',r));
+try{
+ const address=join(temp,'address.json');
+ fixture=spawn(fixtureBin,['-test.run=^TestCommunityBrowserFixture$','-test.v'],{env:{...process.env,WAF_COMMUNITY_FIXTURE_ADDRESS:address,WAF_COMMUNITY_FIXTURE_BROKER:`http://127.0.0.1:${bridge.address().port}`,WAF_COMMUNITY_FIXTURE_PUBLIC_KEY:rawKey(catalogue.publicKey)},stdio:['ignore','pipe','pipe']});
+ fixture.stdout.on('data',b=>fixtureLog.push(String(b)));fixture.stderr.on('data',b=>fixtureLog.push(String(b)));
+ let url;for(let i=0;i<600;i++){try{url=JSON.parse(await readFile(address,'utf8')).url;break;}catch{}if(fixture.exitCode!==null)throw Error(fixtureLog.join(''));await new Promise(r=>setTimeout(r,100));}assert.ok(url);
+ browser=await chromium.launch({headless:true,chromiumSandbox:false});const page=await browser.newPage({viewport:{width:1280,height:1000}});page.on('pageerror',e=>errors.push(e.message));
+ await page.goto(url+'/wrapper');let frame=await (await page.waitForSelector('#plugin')).contentFrame();
+ const get=async path=>{const r=await page.request.get(url+path);assert.equal(r.status(),200);return r.json();};
+ const state=async()=>(await get('/ui/api/state')).config,community=()=>get('/ui/api/community');
+ const tick=async at=>{const r=await get('/fixture/clock?at='+at);assert.equal(r.at,at);};
+ const waitItem=async(id,predicate)=>{for(let i=0;i<100;i++){const e=(await community()).entries.find(e=>e.exception_id===id);if(e&&predicate(e))return e;await new Promise(r=>setTimeout(r,100));}throw Error('state timeout '+id+': '+JSON.stringify(await community()));};
+ const item=id=>frame.locator('#community-queue > li').filter({has:frame.locator(`details`)}).locator('xpath=.') .filter({has:frame.locator('summary')});
+ const row=id=>frame.locator('#community-queue > li').filter({hasText:''}).locator(`xpath=self::*[@data-exception='${id}']`);
+ const refresh=async()=>{await frame.locator('#community-refresh').click();await frame.locator('#community-refresh:enabled').waitFor();};
+ const pair=async(name,anchor)=>{for(const width of [1280,390]){await page.setViewportSize({width,height:1000});await frame.locator(anchor).evaluate(el=>el.scrollIntoView({block:'start'}));const heights=await frame.locator('#community summary, #community-switch-field, .community-status-pill').evaluateAll(nodes=>nodes.filter(n=>n.getBoundingClientRect().height>0).map(n=>n.getBoundingClientRect().height));assert.ok(heights.every(h=>h>=44),'small tap target '+JSON.stringify(heights));const pills=await frame.locator('.community-status-pill').evaluateAll(nodes=>nodes.filter(n=>n.getBoundingClientRect().height>0).map(n=>{const s=getComputedStyle(n),mark=getComputedStyle(n,'::before');return {fill:s.backgroundColor,border:s.borderTopWidth,mark:mark.clipPath};}));for(const pill of pills){assert.equal(pill.fill,'rgba(0, 0, 0, 0)');assert.equal(pill.border,'1px');assert.match(pill.mark,/^polygon\(/);}await page.screenshot({path:join(output,`${name}-${width}.png`),fullPage:true});overflow=Math.max(overflow,await frame.evaluate(()=>Math.max(0,document.documentElement.scrollWidth-innerWidth)));steps.push(`${name}-${width}`);}await page.setViewportSize({width:1280,height:1000});};
+ await frame.locator('#notice').waitFor({state:'hidden'});
+ await frame.locator('[data-tab="community"]').click();await frame.locator('#community-switch:enabled').waitFor();assert.equal(await frame.locator('#community-switch').isChecked(),true);assert.equal((await community()).enabled,true);assert.equal(githubWrites,0);
+ assert.equal(await frame.locator('#community-privacy').isVisible(),false);await pair('00-community-collapsed','#community-share-card');
+ await frame.locator('#community-info').click();assert.match(await frame.locator('#community-privacy').innerText(),/Rejected: removed from intake; issue closed and emptied/);assert.match(await frame.locator('#community-privacy').innerText(),/Before tonight: check the list, hide path parts or choose Don't share/);assert.match(await frame.locator('#community-privacy').innerText(),/Request bodies, field values/);assert.doesNotMatch(await frame.locator('#community-privacy').innerText(),/request contents/);await frame.locator('#community-privacy details > summary').click();
+ const example=(await community()).example;assert.equal(await frame.locator('#community-example').textContent(),JSON.stringify(JSON.parse(example),null,2));assert.equal(JSON.parse(example).protocol,'empty-body');assert.equal(JSON.parse(example).service,'immich');await pair('01-disclosure','#community-share-card');
+ // Finding draft stays local until Save, then queues without a consent action.
+ await frame.locator('[data-tab="learning"]').click();await frame.getByRole('button',{name:'Exception for 942151…',exact:true}).click();assert.equal((await community()).entries.length,0);
+ await frame.locator('#exception-reason').fill('Local private reason not for publication');await frame.locator('#exception-never').check();await frame.getByRole('button',{name:'Save exception',exact:true}).click();await frame.locator('#exception-editor').waitFor({state:'hidden'});
+ const saved=(await state()).exceptions.find(e=>e.reason==='Local private reason not for publication');assert.ok(saved);
+ let queued=await waitItem(saved.id,e=>!!e.body);const preview=queued.body;assert.equal(preview.includes('chat.example'),false);assert.equal(preview.includes('private'),false);assert.equal(githubWrites,0);
+ assert.ok(['Shared tonight','Later night'].includes(queued.display_state));
+ await frame.locator('#learning').getByText(/Queued for/).waitFor();await pair('01b-finding-save-message','#learn-intro');
+ await frame.locator('[data-tab="overview"]').click();await frame.locator('#community-overview-notice').waitFor();assert.equal(await frame.locator('#community-overview-notice').getByRole('button',{name:'Turn sharing off',exact:true}).count(),1);assert.match(await frame.locator('#community-overview-notice').innerText(),/1 pattern queued for (tonight|.*night)/);await pair('02-overview','#community-overview-notice');
+ await frame.locator('[data-tab="exceptions"]').click();await frame.locator(`[data-shield-exception="${saved.id}"]`).waitFor();await pair('03-exception-badges','#exception-list');
+ await frame.locator(`[data-shield-exception="${saved.id}"]`).click();await row(saved.id).locator('details[open]').waitFor();
+ await row(saved.id).getByRole('button',{name:"Don't share",exact:true}).click();await row(saved.id).getByText('Local — you chose not to share',{exact:true}).waitFor();
+ await page.reload();frame=await (await page.waitForSelector('#plugin')).contentFrame();await frame.locator('#notice').waitFor({state:'hidden'});await frame.locator('[data-tab="community"]').click();await row(saved.id).getByRole('button',{name:'Share',exact:true}).waitFor();assert.equal((await community()).entries.find(e=>e.exception_id===saved.id).excluded,true);
+ assert.equal(await row(saved.id).locator('> details').getAttribute('open'),null);await pair('03b-local-share-closed','#community-shared-card');
+ await row(saved.id).getByRole('button',{name:'Share',exact:true}).click();await row(saved.id).getByRole('button',{name:"Don't share",exact:true}).waitFor();
+ await row(saved.id).locator('> details').evaluate(e=>{e.open=true;});await row(saved.id).getByText('Show exact text',{exact:true}).click();assert.equal(await row(saved.id).locator('.community-exact').textContent(),JSON.stringify(JSON.parse(preview),null,2));assert.deepEqual(await row(saved.id).locator('.community-exact').evaluate(e=>({whiteSpace:getComputedStyle(e).whiteSpace,overflowWrap:getComputedStyle(e).overflowWrap})),{whiteSpace:'pre',overflowWrap:'normal'});await pair('03c-exact-item','#community-shared-card');
+ await row(saved.id).getByLabel('Hide part 2 of the path',{exact:true}).click();await row(saved.id).getByLabel('Hide part 2 of the path',{exact:true}).filter({hasText:'* hidden'}).waitFor();assert.equal(JSON.parse((await community()).entries[0].body).path,'/api/*/posts');
+ await row(saved.id).getByLabel('Hide part 2 of the path',{exact:true}).click();await row(saved.id).getByLabel('Hide part 2 of the path',{exact:true}).filter({hasText:'v4'}).waitFor();assert.equal((await community()).entries[0].body,preview);
+ await frame.locator('#community-switch').uncheck();await row(saved.id).getByText('Paused',{exact:true}).waitFor();await pair('04-paused','#community-shared-card');assert.equal((await community()).entries.length,1);
+ await frame.locator('#community-switch').check();await frame.locator('#community-switch:enabled').waitFor();
+ queued=(await community()).entries[0];await tick(queued.next);await waitItem(saved.id,e=>e.state==='sent');await refresh();assert.equal(submitted,preview);assert.equal(githubWrites,1);await row(saved.id).locator('> details').evaluate(e=>{e.open=true;});await row(saved.id).getByText('Sent patterns cannot be retracted here. Before approval, the maintainer can reject a pattern and close and empty its issue.',{exact:true}).waitFor();await pair('05-sent','#community-shared-card');
+ // A real sent receipt plus a newly saved unknown app exercises mixed counts.
+ await frame.locator('[data-tab="exceptions"]').click();await frame.locator('#exception-add').click();
+ for(const [id,value] of Object.entries({'exception-rule':'942151','exception-host':'mixed-local.example','exception-path':'/api/local','exception-method':'POST','exception-argument':'json.message','exception-reason':'Mixed overview local example'}))await frame.locator('#'+id).fill(value);
+ await frame.locator('#exception-never').check();await frame.getByRole('button',{name:'Save exception',exact:true}).click();await frame.locator('#exception-editor').waitFor({state:'hidden'});
+ await frame.locator('[data-tab="overview"]').click();assert.equal(await frame.locator('#community-overview-notice').isVisible(),false);await pair('05b-overview-nothing-waiting','#overview');
+ await frame.locator('[data-tab="community"]').click();await frame.locator('#community-switch:enabled').waitFor();
+ const proposal=JSON.parse(submitted),fp=await fingerprint(proposal);assert.equal((await community()).entries.find(e=>e.exception_id===saved.id).fingerprint,fp);
+ // Unchanged Worker approval, real offline prepare/sign, verified host Apply.
+ const parts=issues.get(1).body.split('```json\n'),artifact=JSON.parse(parts[1].split('\n```')[0]),challenge=JSON.parse(parts[2].split('\n```')[0]);
+ await writeFile(join(temp,'artifact.json'),canonical(artifact));await writeFile(join(temp,'challenge.json'),canonical(challenge));await writeFile(join(temp,'approval.pem'),approval.privateKey.export({type:'pkcs8',format:'pem'}));
+ const envelope=run(process.execPath,['community-broker/tools/sign-approval.mjs',join(temp,'artifact.json'),join(temp,'challenge.json'),'1',join(temp,'approval.pem'),'--approve-diff',challenge.diff_hash]);
+ const accepted=await instance.dispatchFetch('https://broker.invalid/v1/approve',{method:'POST',headers:{'Content-Type':'application/json'},body:envelope});assert.equal(accepted.status,200,await accepted.text());
+ const base={schema:'waf-profile-catalogue/v1',version:0,issued_at:0,expires_at:0,profiles:[{schema_version:1,id:'mattermost',name:'Mattermost',version:bundledMM,homepage:'https://mattermost.com',detect:{paths:[]},methods:'website',exceptions:[]}]};
+ const baseBytes=canonical(base);await writeFile(join(temp,'baseline.json'),baseBytes);await writeFile(join(temp,'envelope.json'),envelope);await writeFile(join(temp,'approval-public.txt'),rawKey(approval.publicKey));
+ run(catalogueBin,['prepare','-input',join(temp,'baseline.json'),'-approve-sha256',hash(baseBytes),'-artifact',join(temp,'artifact.json'),'-approval',join(temp,'envelope.json'),'-audience','test-broker-instance','-key',join(temp,'approval-public.txt'),'-version','1','-expires',String(Math.floor(Date.now()/1000)+3600),'-out',join(temp,'catalogue.json')]);
+ servedPayload=await readFile(join(temp,'catalogue.json'));await writeFile(join(temp,'catalogue.pem'),catalogue.privateKey.export({type:'pkcs8',format:'pem'}));
+ run(catalogueBin,['sign','-input',join(temp,'catalogue.json'),'-approve-sha256',hash(servedPayload),'-key',join(temp,'catalogue.pem'),'-key-id','fixture-key','-out',join(temp,'headers.json')]);servedHeaders=JSON.parse(await readFile(join(temp,'headers.json'),'utf8'));
+ const before=await state();await frame.locator('#community-check').click();await frame.locator('#community-catalogue-status').filter({hasText:'Verified catalogue v1'}).waitFor();assert.deepEqual(await state(),before);await row(saved.id).getByText('In catalogue',{exact:true}).waitFor();await pair('06-in-catalogue','#community-shared-card');
+ await frame.getByLabel('Mattermost update host').selectOption('chat.example');await frame.getByRole('button',{name:'Preview update for this host',exact:true}).click();await frame.locator('#community-profile-review').filter({hasText:'942151'}).waitFor();assert.deepEqual(await state(),before);
+ await frame.locator('#community-profile-review').getByRole('button',{name:'Apply profile',exact:true}).click();await frame.locator('#community-profile-review').filter({hasText:`v${bundledMM+1} applied`}).waitFor();const after=await state();assert.equal(after.hosts['chat.example'].profiles[0].version,bundledMM+1);assert.deepEqual(after.hosts['other.example'],before.hosts['other.example']);assert.equal(after.exceptions.some(e=>e.id==='old-profile'),false);
+ // Applying the catalogue version changes the submitted base version; explicitly keep that new
+ // local record out of this transport drill so each clock step targets one item.
+ await frame.locator('[data-tab="community"]').click();await refresh();
+ if((await community()).entries.find(e=>e.exception_id===saved.id).state!=='sent'){
+  await row(saved.id).getByRole('button',{name:"Don't share",exact:true}).click();await row(saved.id).getByText('Local — you chose not to share',{exact:true}).waitFor();
+ }
+ // Add manual unknown / refused / waiting / future examples through the real UI.
+ const add=async(name,path,host='chat.example',field='json.message')=>{await frame.locator('[data-tab="exceptions"]').click();await frame.locator('#exception-add').click();for(const [id,value] of Object.entries({'exception-rule':'942151','exception-host':host,'exception-path':path,'exception-method':'POST','exception-argument':field,'exception-reason':name}))await frame.locator('#'+id).fill(value);await frame.locator('#exception-never').check();await frame.getByRole('button',{name:'Save exception',exact:true}).click();await frame.locator('#exception-editor').waitFor({state:'hidden'});const ex=(await state()).exceptions.find(e=>e.reason===name);assert.ok(ex);return ex;};
+ const future=await add('Never share before app recognition','/api/future','future.example');await frame.locator('[data-tab="community"]').click();await row(future.id).getByRole('button',{name:'Never share',exact:true}).click();await waitItem(future.id,e=>e.excluded);await refresh();assert.equal(await row(future.id).getByRole('button',{name:'Share',exact:true}).count(),0);await row(future.id).locator('> details > summary').click();
+ // Exclusion masks the original reason, but the missing body and lack of an
+ // applied/selected app now retain the picker. Choosing an app must not consent.
+ await row(future.id).getByLabel('App (optional — without it this pattern stays local)').selectOption('immich');
+ const futureEntry=await waitItem(future.id,e=>e.excluded&&!!e.body);assert.ok(futureEntry.excluded&&futureEntry.body);assert.equal(futureEntry.proposal.service,'immich');await refresh();await row(future.id).getByText('Local — you chose not to share',{exact:true}).waitFor();
+ const unknown=await add('Unknown app example','/api/unknown','unknown.example');await frame.locator('[data-tab="community"]').click();await row(unknown.id).getByText('Local — App not recognised',{exact:true}).waitFor();await row(unknown.id).locator('> details > summary').click();await row(unknown.id).getByLabel('App (optional — without it this pattern stays local)').selectOption('immich');await waitItem(unknown.id,e=>!!e.body);await refresh();
+ await row(unknown.id).getByRole('button',{name:"Don't share",exact:true}).click();await row(unknown.id).getByText('Local — you chose not to share',{exact:true}).waitFor();
+ const refused=await add('Refused example','/api/refused');mode='reject';await frame.locator('[data-tab="community"]').click();let next=await waitItem(refused.id,e=>!!e.body);await tick(Math.max(next.next,queued.next+20));await waitItem(refused.id,e=>e.state==='failed');await refresh();await row(refused.id).getByText('Refused by the receiving service: HTTP 400',{exact:true}).waitFor();await pair('07-refused','#community-shared-card');
+ mode='temporary';await row(refused.id).getByRole('button',{name:'Try again',exact:true}).click();next=await waitItem(refused.id,e=>e.state==='pending'&&e.attempts===0);await tick(next.next);const waiting=await waitItem(refused.id,e=>e.state==='pending'&&e.attempts>0);const retryTiming={assertion:'waiting.next >= next.next + 120',next:next.next,waiting:waiting.next,delta_seconds:waiting.next-next.next,attempts:waiting.attempts};console.log(JSON.stringify({retry_timing:retryTiming}));assert.ok(waiting.next>=next.next+120,JSON.stringify(retryTiming));await refresh();await pair('08-waiting','#community-shared-card');
+ await add('Tonight example','/api/tonight');await add('Privacy refusal','/api/private','chat.example','json.123');await frame.locator('[data-tab="community"]').click();await refresh();await pair('09-mixed-states','#community-shared-card');
+ await frame.locator('#community-switch').uncheck();await frame.locator('#community-switch:enabled').waitFor();await pair('10-paused-mixed','#community-shared-card');
+ const laterDate=new Date((waiting.next+86400)*1000);laterDate.setHours(0,0,0,0);await tick(Math.floor(laterDate.getTime()/1000));assert.equal((await get('/fixture/backlog')).added,35);
+ await frame.locator('#community-switch').check();await frame.locator('#community-switch:enabled').waitFor();await refresh();
+ assert.equal((await community()).entries.find(e=>e.exception_id==='backlog-34').display_state,'Later night');
+ await pair('11-tonight','#community-queue > li[data-exception="backlog-0"]');await pair('12-later-night','#community-queue > li[data-exception="backlog-34"]');
+ await frame.locator('[data-tab="overview"]').click();await frame.locator('#community-overview-notice').waitFor();assert.match(await frame.locator('#community-overview-notice').innerText(),/patterns? queued for (tonight|.*night)/);await pair('13-overview-plural','#community-overview-notice');await frame.locator('[data-tab="community"]').click();await frame.locator('#community-switch:enabled').waitFor();
+ await frame.locator('#community-switch').uncheck();await frame.locator('#community-switch:enabled').waitFor();
+ await add('Off save example','/api/off-save','off-save.example');
+ await frame.locator('#exceptions').getByText(/Sharing is off; nothing is sent while it stays off\./).waitFor();
+ await pair('14-save-message-off','#exceptions');
+ assert.equal(githubWrites,1);assert.equal(errors.length,0,errors.join('\n'));assert.equal(overflow,0);
+ console.log(JSON.stringify({steps:steps.length,page_errors:errors.length,mobile_overflow_px:overflow,github_mock_writes:githubWrites,result:'PASS'}));
+}catch(e){errors.push(e.stack);console.error(e);process.exitCode=1;}finally{
+ if(browser)await browser.close();if(fixture){fixture.kill('SIGTERM');await new Promise(r=>fixture.exitCode!==null?r():fixture.once('exit',r));}
+ await writeFile(join(output,'fixture.log'),fixtureLog.join(''));await writeFile(join(output,'journey.json'),JSON.stringify({steps,page_errors:errors,mobile_overflow_px:overflow,github_mock_writes:githubWrites},null,2));await new Promise(r=>bridge.close(r));await instance.dispose();await rm(temp,{recursive:true,force:true});
+}

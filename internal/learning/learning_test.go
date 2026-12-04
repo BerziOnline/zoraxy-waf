@@ -41,7 +41,7 @@ func TestWithLoginUsesHeaderNamesOnly(t *testing.T) {
 }
 
 func ev(path, ip string, login bool, rule int) events.Event {
-	e := events.Event{ID: events.NewID(), Time: time.Date(2026, 10, 31, 12, 0, 0, 0, time.UTC), Host: "mm.example", Method: "PATCH", Path: path, ClientIP: ip, HeaderNames: []string{"User-Agent"},
+	e := events.Event{ClientIPChecked: true, ID: events.NewID(), Time: time.Date(2026, 10, 31, 12, 0, 0, 0, time.UTC), Host: "mm.example", Method: "PATCH", Path: path, ClientIP: ip, HeaderNames: []string{"User-Agent"},
 		Matches: []engine.Match{{RuleID: rule, Message: "Method is not allowed by policy"}, {RuleID: 949110, Message: "Inbound Anomaly Score Exceeded"}}}
 	if login {
 		e.HeaderNames = append(e.HeaderNames, "Cookie")
@@ -134,6 +134,43 @@ func TestDismissAndReset(t *testing.T) {
 	}
 }
 
+// Marked as attack without any login: a later request with a login is new
+// evidence and reopens the finding; more requests without one do not.
+func TestLoginReopensAFindingMarkedAsAttack(t *testing.T) {
+	s := Open(t.TempDir())
+	scan := ev("/x", "203.0.113.7", false, 941100)
+	s.Record("a.example", scan, false)
+	k := SortedKeys(s.Snapshot()["a.example"])[0]
+	s.Dismiss("a.example", k, true)
+	s.Record("a.example", ev("/x", "203.0.113.8", false, 941100), false)
+	if !s.Snapshot()["a.example"].Findings[k].Dismissed {
+		t.Fatal("another request without a login must not reopen")
+	}
+	user := ev("/x", "10.0.0.5", true, 941100)
+	s.Record("a.example", user, true)
+	f := s.Snapshot()["a.example"].Findings[k]
+	if f.Dismissed || f.EventID != user.ID {
+		t.Fatalf("a request with a login must reopen and become the example: %+v", f)
+	}
+	// Decided again, now with the login on record: the same rule with a
+	// login stays decided, a new rule with a login reopens.
+	s.Dismiss("a.example", k, true)
+	s.Record("a.example", ev("/x", "10.0.0.5", true, 941100), true)
+	if !s.Snapshot()["a.example"].Findings[k].Dismissed {
+		t.Fatal("the same evidence must not reopen a decided finding")
+	}
+	last := ev("/x", "10.0.0.5", true, 942100)
+	s.Record("a.example", last, true)
+	if s.Snapshot()["a.example"].Findings[k].Dismissed {
+		t.Fatal("a new rule with a login must reopen")
+	}
+	// A request without a login does not replace the login example.
+	s.Record("a.example", ev("/x", "203.0.113.9", false, 941100), false)
+	if s.Snapshot()["a.example"].Findings[k].EventID != last.ID {
+		t.Fatal("the example must stay the request with a login")
+	}
+}
+
 func containsStr(s, sub string) bool {
 	for i := 0; i+len(sub) <= len(s); i++ {
 		if s[i:i+len(sub)] == sub {
@@ -166,5 +203,61 @@ func TestOpenRemovesInterruptedWrites(t *testing.T) {
 	}
 	if _, err := os.Stat(keep); err != nil {
 		t.Fatal("unrelated file removed")
+	}
+}
+
+// Requests from the own network are the operator's automation, not a
+// scanner: they hold the host like a login. An engine that blocks without
+// naming rules leaves a finding too.
+func TestLocalClientsAndRulelessDetections(t *testing.T) {
+	s := Open(t.TempDir())
+	s.Record("mm.example", ev("/hooks/abc", "172.16.30.11", false, 932250), false)
+	s.Record("mm.example", ev("/scan", "203.0.113.9", false, 932250), false)
+	crowdsec := ev("/login", "203.0.113.10", true, 0)
+	crowdsec.Matches = nil
+	s.Record("mm.example", crowdsec, true)
+	h := s.Snapshot()["mm.example"]
+	var local, scan, ruleless *Finding
+	for _, f := range h.Findings {
+		switch f.Path {
+		case "/hooks/abc":
+			local = f
+		case "/scan":
+			scan = f
+		case "/login":
+			ruleless = f
+		}
+	}
+	if local == nil || local.Local != 1 || scan == nil || scan.Local != 0 {
+		t.Fatalf("own network counted: %+v %+v", local, scan)
+	}
+	if ruleless == nil || len(ruleless.Rules) != 1 || ruleless.Rules[0].ID != NoRuleID || ruleless.Rules[0].Message == "" {
+		t.Fatalf("a detection without rules leaves a finding: %+v", ruleless)
+	}
+	if evictScanner(&h) && (h.Findings[FindingKey("PATCH", "/hooks/abc")] == nil) {
+		t.Fatal("a finding from the own network is never evicted as a scanner")
+	}
+}
+
+// Behind another proxy every client is private: many such findings hold
+// nothing, and a full host can still make room for a login finding.
+func TestManyLocalFindingsMeanAProxyInFront(t *testing.T) {
+	s := Open(t.TempDir())
+	for i := 0; i < maxLocalFindings; i++ {
+		s.Record("p.example", ev(path(i), "172.18.0.2", false, 941100), false)
+	}
+	if !LocalHolds(s.Snapshot()["p.example"]) {
+		t.Fatal("a few findings from the own network hold the host")
+	}
+	s.Record("p.example", ev(path(maxLocalFindings), "172.18.0.2", false, 941100), false)
+	if LocalHolds(s.Snapshot()["p.example"]) {
+		t.Fatal("many findings from private addresses: a proxy in front, they must not hold the host")
+	}
+	for i := maxLocalFindings + 1; i < maxFindingsPerHost; i++ {
+		s.Record("p.example", ev(path(i), "172.18.0.2", false, 941100), false)
+	}
+	s.Record("p.example", ev("/login-finding", "172.18.0.2", true, 941100), true)
+	if h := s.Snapshot()["p.example"]; h.DroppedLogin != 0 || h.Findings[FindingKey("PATCH", "/login-finding")] == nil {
+		t.Fatalf("a login finding must evict a local one when nothing else is left: dropped_login=%d", h.DroppedLogin)
 	}
 }

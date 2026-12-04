@@ -1,0 +1,5 @@
+[
+ {"name":"different-protocol","variants":[{}, {"protocol":"body-form"}],"valid":true},
+ {"name":"true-duplicate","variants":[{"protocol":"body-form"},{"protocol":"body-form"}],"valid":false},
+ {"name":"legacy-duplicate","variants":[{},{}],"valid":false}
+]

@@ -53,12 +53,8 @@ type IntroSpect struct {
 	DynamicCaptureSniff   string              `json:"dynamic_capture_sniff"`
 	DynamicCaptureIngress string              `json:"dynamic_capture_ingress"`
 	// DynamicCaptureSniffBodyKB asks Zoraxy for this many KiB of the request
-	// body with the sniff call (0 = headers only, Zoraxy caps it at 1024).
+	// body with the sniff call (0 = headers only, Zoraxy caps it at 128).
 	DynamicCaptureSniffBodyKB int                    `json:"dynamic_capture_sniff_body_kb,omitempty"`
-	RequestInspect            string                 `json:"request_inspect,omitempty"`
-	RequestInspectMaxBody     int                    `json:"request_inspect_max_body,omitempty"`
-	RequestInspectFailClosed  bool                   `json:"request_inspect_fail_closed,omitempty"`
-	RequestInspectPolicy      string                 `json:"request_inspect_policy,omitempty"`
 	UIPath                    string                 `json:"ui_path"`
 	DashboardWidget           string                 `json:"dashboard_widget,omitempty"`
 	SubscriptionPath          string                 `json:"subscription_path"`
@@ -92,7 +88,10 @@ type SniffRequest struct {
 // Zoraxy sends the body prefix with the one sniff call when the plugin
 // declared dynamic_capture_sniff_body_kb and the request has a body.
 type InspectPayload struct {
+	ClientIPChecked bool `json:"-"` // ingress-owned; cannot be supplied over the wire
 	SniffRequest
+	// ClientIPClaimed is set only by service ingress, never accepted over IPC.
+	ClientIPClaimed string `json:"-"`
 	BodyIncluded    bool   `json:"body_included,omitempty"`
 	Body            []byte `json:"body"`
 	BodyTruncated   bool   `json:"body_truncated"`
@@ -105,34 +104,6 @@ type InspectResult struct {
 	Status  int    `json:"status,omitempty"`
 	Reason  string `json:"reason,omitempty"`
 	EventID string `json:"event_id,omitempty"`
-}
-
-type HostPolicy struct {
-	Mode          string `json:"mode"`
-	MaxBodyKB     int    `json:"max_body_kb,omitempty"`
-	BodyTimeoutMS int    `json:"body_timeout_ms,omitempty"`
-}
-
-// Policy is the control-plane snapshot served on RequestInspectPolicy.
-type Policy struct {
-	Mode               string                `json:"mode"`
-	FailClosed         bool                  `json:"fail_closed"`
-	InvertFailureHosts []string              `json:"invert_failure_hosts"`
-	MaxBodyKB          int                   `json:"max_body_kb"`
-	BodyTimeoutMS      int                   `json:"body_timeout_ms"`
-	Hosts              map[string]HostPolicy `json:"hosts"`
-}
-
-// Normalized returns a copy whose list/map fields encode as [] and {} rather
-// than null, matching the documented control-plane JSON.
-func (p Policy) Normalized() Policy {
-	if p.InvertFailureHosts == nil {
-		p.InvertFailureHosts = []string{}
-	}
-	if p.Hosts == nil {
-		p.Hosts = map[string]HostPolicy{}
-	}
-	return p
 }
 
 // DecodeInspectPayload decodes one inspection request. Unknown fields are

@@ -30,6 +30,9 @@ func TestProfileSecurityGate(t *testing.T) {
 	family := profiles.ClassFamilies
 	for _, p := range profiles.All() {
 		for _, ex := range p.Exceptions {
+			if ex.TargetClass == profiles.ClassSecret {
+				continue // no rule inspects a secret field: TestSecretFieldIsNotInspected
+			}
 			t.Run(p.ID+"/"+ex.Argument+ex.Path, func(t *testing.T) {
 				opts := engine.Options{ParanoiaLevel: 1}
 				// The profile's methods are allowed on the host the way the service

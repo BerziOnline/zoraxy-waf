@@ -4,13 +4,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
 	"time"
 
 	"zoraxy-waf-plugin/internal/config"
+	"zoraxy-waf-plugin/internal/events"
+	"zoraxy-waf-plugin/internal/fieldscope"
+	"zoraxy-waf-plugin/internal/history"
 	"zoraxy-waf-plugin/internal/learning"
+	"zoraxy-waf-plugin/internal/pathscope"
 	"zoraxy-waf-plugin/internal/zoraxy"
 )
 
@@ -64,6 +69,9 @@ func (s *Service) RefreshRoutes(ctx context.Context) {
 	if err != nil {
 		s.routes.err = err.Error()
 		return // keep the last good list
+	}
+	if list == nil {
+		list = []zoraxy.Route{} // loaded, Zoraxy has no route
 	}
 	s.routes.list, s.routes.tags, s.routes.err = list, tags, ""
 }
@@ -219,16 +227,23 @@ func (s *Service) DismissFinding(host, key string, dismissed bool) error {
 
 // FindingView is a finding with its current status.
 type FindingView struct {
-	Key string `json:"key"`
+	Evidence           FindingEvidence   `json:"evidence"`
+	LocalIgnored       bool              `json:"local_ignored"`
+	RecurringLoginPath bool              `json:"recurring_login_path"`
+	AppContext         string            `json:"app_context,omitempty"`
+	Community          *FindingCommunity `json:"community,omitempty"`
+	Key                string            `json:"key"`
 	learning.Finding
 	ClientCount int `json:"client_count"`
-	// ResolvedRules are the rules of this finding already covered by an
-	// allowed method or an exception.
-	ResolvedRules []int `json:"resolved_rules"`
+	// RuleResolved tells per entry of Rules (rule and field together)
+	// whether an allowed method or an exception covers it.
+	RuleResolved []bool `json:"rule_resolved"`
 	// ExceptionPath is the path an exception needs to cover the finding.
-	ExceptionPath string `json:"exception_path"`
-	// Status: open (likely real users; keeps the host learning), scanner
-	// (no login seen; does not hold the host back), dismissed (marked as an
+	ExceptionPath      string   `json:"exception_path"`
+	ExceptionArguments []string `json:"exception_arguments"`
+	// Status: open (a login or the own network: real users or the
+	// operator's automation; keeps the host learning), scanner (no login,
+	// from the internet; does not hold the host back), dismissed (marked as an
 	// attack), resolved (method allowed or exception covers it).
 	Status string `json:"status"`
 }
@@ -269,13 +284,18 @@ type HostStatus struct {
 	Methods   []string             `json:"methods"`
 	Learning  *LearnState          `json:"learning,omitempty"`
 	Requests  uint64               `json:"requests"`
-	Findings  []FindingView        `json:"findings"`
-	Open      int                  `json:"open"`
-	Suggest   []MethodSuggestion   `json:"suggest_methods"`
-	Dropped   int                  `json:"dropped_findings,omitempty"`
+	// PartialH24: requests of the last 24 hours that reached the host partly inspected.
+	PartialH24 *history.Partial   `json:"partial_h24,omitempty"`
+	Findings   []FindingView      `json:"findings"`
+	Open       int                `json:"open"`
+	Suggest    []MethodSuggestion `json:"suggest_methods"`
+	Dropped    int                `json:"dropped_findings,omitempty"`
 	// DroppedLogin: findings with a login that could not be kept; they hold
 	// the host like open findings until learning is restarted.
-	DroppedLogin      int                 `json:"dropped_login,omitempty"`
+	DroppedLogin int `json:"dropped_login,omitempty"`
+	// LocalIgnored: many findings come from private addresses, so Zoraxy
+	// probably sees no real client addresses; they do not hold the host.
+	LocalIgnored      bool                `json:"local_ignored,omitempty"`
 	UpstreamPorts     []int               `json:"upstream_ports,omitempty"`
 	SuggestedProfiles []ProfileSuggestion `json:"suggested_profiles"`
 	AppliedProfiles   []ProfileState      `json:"applied_profiles"`
@@ -299,11 +319,17 @@ type LearningSummary struct {
 // ruleResolved: the method rule is resolved by allowing the method on the
 // host, any other rule by an active exception that covers this request.
 func ruleResolved(c config.Config, eff config.Effective, host string, f *learning.Finding, r learning.Rule, now time.Time) bool {
+	if f.LimitKind != "" {
+		return limitFindingResolved(c, host, f, now)
+	}
+	if r.ID == learning.NoRuleID {
+		return false
+	}
 	if r.ID == config.MethodRuleID && eff.AllowsMethod(f.Method) {
 		return true
 	}
 	for _, ex := range c.Exceptions {
-		if exceptionCovers(ex, host, f, r, now) {
+		if c.InForce(ex, now) && exceptionCovers(ex, host, f, r) {
 			return true
 		}
 	}
@@ -311,33 +337,38 @@ func ruleResolved(c config.Config, eff config.Effective, host string, f *learnin
 }
 
 // exceptionCovers reports whether an exception covers every request of a
-// finding. A finding that groups several paths (pattern with *) is covered
-// only by a prefix exception that includes the whole pattern; an exact
-// exception for one example path would leave the other paths blocked.
-func exceptionCovers(ex config.Exception, host string, f *learning.Finding, r learning.Rule, now time.Time) bool {
-	if ex.RuleID != r.ID || (ex.Argument != "" && ex.Argument != r.Argument) {
+// finding. Placeholders require pattern containment, not an exact example
+// match; a terminal exception star deliberately keeps legacy prefix semantics.
+func exceptionCovers(ex config.Exception, host string, f *learning.Finding, r learning.Rule) bool {
+	// Old findings store neither body framing nor observed Content-Type. A
+	// conditional exception cannot prove that every request in the group is covered.
+	if ex.Protocol != "" {
 		return false
 	}
-	path := f.Path
-	if i := strings.Index(path, "*"); i >= 0 {
-		if !strings.HasSuffix(ex.Path, "*") {
+	switch {
+	case ex.AllRules:
+		// A field without inspection covers every rule, only in that field.
+		if ex.Argument == "" || ex.Argument != r.Argument {
 			return false
 		}
-		path = path[:i]
+	case ex.RuleID == config.FieldLimitRuleURL && r.ID == config.FieldLimitRuleBody && ex.Argument == "":
+		// The exception for the URL rule lifts the field limit of the body too.
+	case ex.RuleID != r.ID || (ex.Argument != "" && !fieldscope.Matches(ex.Argument, r.Argument)):
+		return false
 	}
-	return ex.Matches(host, "", f.Method, path, now)
+	if !pathscope.Covers(ex.Path, f.Path) {
+		return false
+	}
+	// Check host/method independently after proving pattern containment.
+	ex.Path = ""
+	return ex.MatchesScope(host, "", f.Method, "")
 }
 
-// ExceptionPath is the narrowest exception path that covers a finding: the
-// exact path, or the prefix up to the first ID segment plus *.
-func ExceptionPath(pattern string) string {
-	if i := strings.Index(pattern, "*"); i >= 0 {
-		return pattern[:i] + "*"
-	}
-	return pattern
-}
+// ExceptionPath preserves the learned pattern; interior ID placeholders must
+// not widen a local exception into a prefix covering unrelated endpoints.
+func ExceptionPath(pattern string) string { return pattern }
 
-func findingStatus(c config.Config, eff config.Effective, host string, f *learning.Finding, now time.Time) string {
+func findingStatus(c config.Config, eff config.Effective, host string, f *learning.Finding, localHolds bool, now time.Time) string {
 	resolved := len(f.Rules) > 0
 	for _, r := range f.Rules {
 		if !ruleResolved(c, eff, host, f, r, now) {
@@ -349,7 +380,7 @@ func findingStatus(c config.Config, eff config.Effective, host string, f *learni
 		return "resolved"
 	case f.Dismissed:
 		return "dismissed"
-	case f.WithLogin > 0:
+	case f.LimitKind != "" || f.WithLogin > 0 || (f.Local > 0 && localHolds):
 		return "open"
 	}
 	return "scanner"
@@ -361,7 +392,45 @@ func findingStatus(c config.Config, eff config.Effective, host string, f *learni
 func (s *Service) HostStatuses(maxAge time.Duration) ([]HostStatus, RouteInfo) {
 	c := s.Current()
 	routes, info := s.routeSnapshot(maxAge)
-	return hostStatuses(c, routes, info, s.learn.Snapshot(), s.opts.Now()), info
+	now := s.opts.Now()
+	rows := hostStatuses(c, routes, info, s.learn.Snapshot(), now)
+	// Counted under the key the policy resolved for the request (host or
+	// Zoraxy rule), which is also the row's name.
+	partial := map[string]history.Partial{}
+	for _, p := range s.hist.PartialWindow(now.Add(-23*time.Hour), now.Add(time.Hour)) {
+		partial[p.Host] = p.Partial
+	}
+	byFinding := map[string][]events.Event{}
+	retained := s.ev.List(events.Filter{Limit: 10000})
+	var cutoff time.Time
+	if len(retained) == 10000 {
+		cutoff = retained[len(retained)-1].Time
+	}
+	for _, ev := range retained {
+		key := ev.Host + " " + ev.Method
+		byFinding[key] = append(byFinding[key], ev)
+		if ev.RouteID != "" && ev.RouteID != ev.Host {
+			routeKey := ev.RouteID + " " + ev.Method
+			byFinding[routeKey] = append(byFinding[routeKey], ev)
+		}
+	}
+	for i := range rows {
+		for j := range rows[i].Findings {
+			f := &rows[i].Findings[j]
+			scope := f.Finding
+			if cutoff.After(scope.FirstSeen) {
+				scope.FirstSeen = cutoff
+			}
+			f.Evidence = findingEvidence(scope, byFinding[rows[i].Host+" "+f.Method], rows[i].LocalIgnored)
+			if s.community != nil {
+				f.Community = findingCommunity(rows[i], *f, s.community.Status())
+			}
+		}
+		if p, ok := partial[rows[i].Host]; ok {
+			rows[i].PartialH24 = &p
+		}
+	}
+	return rows, info
 }
 
 func hostStatuses(c config.Config, routes []zoraxy.Route, info RouteInfo, rec map[string]learning.Host, now time.Time) []HostStatus {
@@ -374,14 +443,21 @@ func hostStatuses(c config.Config, routes []zoraxy.Route, info RouteInfo, rec ma
 		rows[host] = r
 		return r
 	}
+	// Primary hosts first: an alias never turns another route's primary
+	// host (or its own) into an alias.
 	for _, rt := range routes {
-		for i, h := range append([]string{rt.Host}, rt.Aliases...) {
-			r := add(h)
-			r.InZoraxy, r.Protected, r.Disabled, r.Tags = true, rt.Protected, rt.Disabled, rt.Tags
-			r.UpstreamPorts = append([]int(nil), rt.UpstreamPorts...)
-			if i > 0 {
-				r.Route = rt.Host
+		r := add(rt.Host)
+		r.InZoraxy, r.Protected, r.Disabled, r.Tags, r.Route = true, rt.Protected, rt.Disabled, slices.Clone(rt.Tags), ""
+		r.UpstreamPorts = slices.Clone(rt.UpstreamPorts)
+	}
+	for _, rt := range routes {
+		for _, h := range rt.Aliases {
+			if r := rows[h]; r != nil && r.InZoraxy && r.Route == "" {
+				continue
 			}
+			r := add(h)
+			r.InZoraxy, r.Protected, r.Disabled, r.Tags, r.Route = true, rt.Protected, rt.Disabled, slices.Clone(rt.Tags), rt.Host
+			r.UpstreamPorts = slices.Clone(rt.UpstreamPorts)
 		}
 	}
 	for h := range c.Hosts {
@@ -404,7 +480,7 @@ func hostStatuses(c config.Config, routes []zoraxy.Route, info RouteInfo, rec ma
 			r.SeenOnly = seen
 			r.Protected = seen || (configured && !info.Loaded)
 		}
-		eff := c.Effective(r.Host, "")
+		eff := c.Effective(r.Host, r.Route) // same route fallback as the inspection path
 		r.Mode = eff.Mode
 		r.Methods = append([]string{}, eff.Methods...)
 		if o, ok := c.Hosts[r.Host]; ok {
@@ -419,9 +495,11 @@ func hostStatuses(c config.Config, routes []zoraxy.Route, info RouteInfo, rec ma
 		if has {
 			r.Requests, r.Dropped, r.DroppedLogin = hr.Requests, hr.Dropped, hr.DroppedLogin
 			r.Open = hr.DroppedLogin // lost login evidence holds like an open finding
+			localHolds := learning.LocalHolds(hr)
+			r.LocalIgnored = !localHolds
 			for _, k := range learning.SortedKeys(hr) {
 				f := hr.Findings[k]
-				st := findingStatus(c, eff, r.Host, f, now)
+				st := findingStatus(c, eff, r.Host, f, localHolds, now)
 				if st == "open" {
 					r.Open++
 				}
@@ -434,11 +512,17 @@ func hostStatuses(c config.Config, routes []zoraxy.Route, info RouteInfo, rec ma
 					m.Count += f.Count
 					m.WithLogin += f.WithLogin
 				}
-				fv := FindingView{Key: k, Finding: *f, ClientCount: len(f.Clients), Status: st, ResolvedRules: []int{}, ExceptionPath: ExceptionPath(f.Path)}
-				for _, rl := range f.Rules {
-					if ruleResolved(c, eff, r.Host, f, rl, now) {
-						fv.ResolvedRules = append(fv.ResolvedRules, rl.ID)
+				fv := FindingView{Key: k, Finding: *f, ClientCount: len(f.Clients), Status: st, RuleResolved: make([]bool, len(f.Rules)), ExceptionPath: ExceptionPath(f.Path)}
+				fv.ExceptionArguments = make([]string, len(f.Rules))
+				fv.LocalIgnored = r.LocalIgnored
+				fv.RecurringLoginPath = hr.Paths[f.Path]-f.WithLogin >= 2
+				fv.AppContext = findingAppContext(c, r.Host, f.Path)
+				for i, rl := range f.Rules {
+					fv.ExceptionArguments[i] = rl.Argument
+					if normalized, err := fieldscope.Normalize(rl.Argument); err == nil {
+						fv.ExceptionArguments[i] = normalized
 					}
+					fv.RuleResolved[i] = ruleResolved(c, eff, r.Host, f, rl, now)
 				}
 				r.Findings = append(r.Findings, fv)
 			}
@@ -454,7 +538,7 @@ func hostStatuses(c config.Config, routes []zoraxy.Route, info RouteInfo, rec ma
 			}
 		}
 		sort.Slice(r.Suggest, func(i, j int) bool { return r.Suggest[i].Method < r.Suggest[j].Method })
-		if eff.Mode == config.ModeLearn && r.Protected && !r.Disabled {
+		if eff.Mode == config.ModeLearn && r.Protected && !r.Disabled && !r.Wildcard { // a wildcard route learns through its hosts, as in SummarizeLearning
 			ls := &LearnState{State: "waiting", Days: c.Learning.Days, Open: r.Open, Requests: r.Requests}
 			if has && !hr.Since.IsZero() {
 				ls.Since = hr.Since
@@ -516,7 +600,7 @@ func (s *Service) LearningTick() []string {
 	rows, _ := s.HostStatuses(0)
 	var done []string
 	for _, r := range rows {
-		if r.Learning == nil || r.Learning.State != "ready" || !config.ValidKey(r.Host) || r.Host == "/" {
+		if r.Learning == nil || r.Learning.State != "ready" || !config.ValidKey(r.Host) || r.Host == "/" || r.Wildcard {
 			continue
 		}
 		if s.graduate(r.Host, r.Learning) == nil {

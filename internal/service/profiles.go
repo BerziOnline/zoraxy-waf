@@ -32,16 +32,21 @@ type ProfileState struct {
 	Inactive        bool   `json:"inactive,omitempty"`
 }
 type ProfilePreview struct {
-	Revision      uint64             `json:"revision"`
-	Host          string             `json:"host"`
-	Profile       profiles.Profile   `json:"profile"`
-	MethodsBefore []string           `json:"methods_before"`
-	MethodsAfter  []string           `json:"methods_after"`
-	Added         []config.Exception `json:"added"`
-	Removed       []config.Exception `json:"removed"`
-	Unchanged     bool               `json:"unchanged"`
-	PluginBefore  string             `json:"plugin_before,omitempty"`
-	PluginAfter   string             `json:"plugin_after,omitempty"`
+	Source         string             `json:"source,omitempty"`
+	CatalogueToken string             `json:"catalogue_token,omitempty"`
+	Revision       uint64             `json:"revision"`
+	Host           string             `json:"host"`
+	Profile        profiles.Profile   `json:"profile"`
+	MethodsBefore  []string           `json:"methods_before"`
+	MethodsAfter   []string           `json:"methods_after"`
+	Added          []config.Exception `json:"added"`
+	Removed        []config.Exception `json:"removed"`
+	Unchanged      bool               `json:"unchanged"`
+	PluginBefore   string             `json:"plugin_before,omitempty"`
+	PluginAfter    string             `json:"plugin_after,omitempty"`
+	// Open findings of the host, and how many of them applying resolves.
+	Open   int `json:"open"`
+	Covers int `json:"covers"`
 }
 
 func profileSource(id string, version int) string { return fmt.Sprintf("profile:%s@%d", id, version) }
@@ -49,21 +54,34 @@ func profileSource(id string, version int) string { return fmt.Sprintf("profile:
 // ownsException: a profile owns exactly the exceptions with its source on its
 // own host. An exception an admin moved to another host belongs to that host
 // from then on and is never removed with the profile of the first one.
-func ownsException(_ config.HostOverride, host, id string, ex config.Exception) bool {
+func ownsException(host, id string, ex config.Exception) bool {
 	return sourceIs(ex.Source, id) && ex.Host == host
 }
 func sourceIs(source, id string) bool { return strings.HasPrefix(source, "profile:"+id+"@") }
 func profileExceptions(host string, p profiles.Profile, now time.Time) []config.Exception {
 	out := []config.Exception{}
 	for _, ex := range p.Exceptions {
-		for _, id := range ex.Rules {
-			out = append(out, config.Exception{RuleID: id, Host: host, Method: ex.Method, Path: ex.Path, Argument: ex.Argument, Reason: fmt.Sprintf("%s v%d: %s", p.Name, p.Version, ex.Reason), Source: profileSource(p.ID, p.Version), CreatedAt: now.UTC(), ExpiresAt: now.UTC().Add(config.MaxExceptionLife)})
+		syntax := 0
+		if strings.Contains(strings.TrimSuffix(ex.Path, "*"), "*") {
+			syntax = 2
+		}
+		ids, all := ex.Rules, ex.TargetClass == profiles.ClassSecret
+		if all {
+			ids = []int{0} // a secret field is removed from every rule
+		}
+		for _, id := range ids {
+			out = append(out, config.Exception{PathSyntax: syntax, Protocol: ex.Protocol, MediaType: ex.MediaType, RuleID: id, AllRules: all, Host: host, Method: ex.Method, Path: ex.Path, Argument: ex.Argument, Reason: profiles.StoredReason(p, ex), Source: profileSource(p.ID, p.Version), CreatedAt: now.UTC(), ExpiresAt: now.UTC().Add(config.DefaultExceptionLife)})
 		}
 	}
 	return out
 }
 func sameException(a, b config.Exception) bool {
-	return a.RuleID == b.RuleID && a.Host == b.Host && a.Method == b.Method && a.Path == b.Path && a.Argument == b.Argument && a.Source == b.Source && a.Reason == b.Reason
+	return sameScope(a, b) && a.Source == b.Source && a.Reason == b.Reason
+}
+
+// sameScope: the same rule switched off for the same requests and field.
+func sameScope(a, b config.Exception) bool {
+	return a.RuleID == b.RuleID && a.AllRules == b.AllRules && a.Host == b.Host && a.Method == b.Method && a.Path == b.Path && a.Argument == b.Argument
 }
 func profilePreview(c config.Config, host string, p profiles.Profile, now time.Time) ProfilePreview {
 	before := append([]string{}, c.Hosts[host].Methods...)
@@ -89,67 +107,145 @@ func profilePreview(c config.Config, host string, p profiles.Profile, now time.T
 	}
 	expected := profileExceptions(host, p, now)
 	for _, ex := range c.Exceptions {
-		if ownsException(c.Hosts[host], host, p.ID, ex) {
+		if ownsException(host, p.ID, ex) {
 			out.Removed = append(out.Removed, ex)
 		}
 	}
 	// An update is a replacement of exactly this profile's owned scopes. Show
 	// full old and new entries so even changes to a reason/field are reviewable.
 	out.Added = expected
+	// A line the host already has and that still applies keeps its expiry
+	// and its creation date through a re-apply or an update: the date the
+	// admin set, "never", or a past date that is still marked for review.
+	// Only new lines and lines that stopped applying get one year.
+	for i := range out.Added {
+		a := &out.Added[i]
+		for _, old := range out.Removed {
+			if sameScope(*a, old) && c.InForce(old, now) {
+				a.CreatedAt, a.NoExpiry, a.ExpiresAt = old.CreatedAt, old.NoExpiry, old.ExpiresAt
+				break
+			}
+		}
+	}
 	return out
 }
 func (s *Service) PreviewProfile(host, id string) (ProfilePreview, error) {
-	if !config.ValidKey(host) || host == "/" || strings.ContainsAny(host, "*") {
-		return ProfilePreview{}, errors.New("choose an exact host")
-	}
 	p, ok := profiles.Get(id)
 	if !ok {
 		return ProfilePreview{}, errors.New("unknown profile")
+	}
+	return s.previewProfileData(host, p)
+}
+func (s *Service) previewProfileData(host string, p profiles.Profile) (ProfilePreview, error) {
+	if !config.ValidKey(host) || host == "/" || strings.ContainsAny(host, "*") {
+		return ProfilePreview{}, errors.New("choose an exact host")
 	}
 	c := s.Current()
 	if p.CRSPlugin != "" && c.Engine != config.EngineCoraza || !s.Capabilities().RuleExclusions {
 		return ProfilePreview{}, engine.ErrUnsupported
 	}
-	return profilePreview(c, host, p, s.opts.Now()), nil
+	now := s.opts.Now()
+	pr := profilePreview(c, host, p, now)
+	// What applying does to the host's open findings, counted the same way
+	// as afterwards: the configuration as it would be saved.
+	routes, info := s.routeSnapshot(0)
+	rec := s.learn.Snapshot()
+	open := map[string]bool{}
+	for _, h := range hostStatuses(c, routes, info, rec, now) {
+		if h.Host == host {
+			for _, f := range h.Findings {
+				if f.Status == "open" {
+					open[f.Key] = true
+				}
+			}
+		}
+	}
+	pr.Open = len(open)
+	if len(open) > 0 && !pr.Unchanged {
+		sim := c.Clone()
+		applyProfileTo(&sim, host, p, pr)
+		for _, h := range hostStatuses(sim, routes, info, rec, now) {
+			if h.Host == host {
+				for _, f := range h.Findings {
+					if open[f.Key] && f.Status == "resolved" {
+						pr.Covers++
+					}
+				}
+			}
+		}
+	}
+	return pr, nil
+}
+
+// applyProfileTo changes c the way applying the previewed profile does.
+func applyProfileTo(c *config.Config, host string, p profiles.Profile, pr ProfilePreview) {
+	h := c.Hosts[host]
+	if h.Mode == "" {
+		h.Mode = config.ModeInherit
+	}
+	h.Methods = pr.MethodsAfter
+	h.Profiles = slices.DeleteFunc(slices.Clone(h.Profiles), func(ap config.AppliedProfile) bool { return ap.ID == p.ID })
+	added := slices.Clone(pr.Added)
+	owned := []string{}
+	for i := range added {
+		added[i].ID = events.NewID()
+		owned = append(owned, added[i].ID)
+	}
+	h.Profiles = append(h.Profiles, config.AppliedProfile{ID: p.ID, Version: p.Version, ExceptionIDs: owned, PluginCommit: pr.PluginAfter})
+	h.DismissedProfiles = slices.DeleteFunc(slices.Clone(h.DismissedProfiles), func(x string) bool { return x == p.ID })
+	if c.Hosts == nil {
+		c.Hosts = map[string]config.HostOverride{}
+	}
+	c.Hosts[host] = h
+	c.Exceptions = slices.DeleteFunc(slices.Clone(c.Exceptions), func(ex config.Exception) bool {
+		return slices.ContainsFunc(pr.Removed, func(old config.Exception) bool { return old.ID == ex.ID })
+	})
+	c.Exceptions = append(c.Exceptions, added...)
 }
 func (s *Service) ApplyProfile(host, id string, confirmMethods bool, revision uint64) (config.Config, error) {
-	preview, err := s.PreviewProfile(host, id)
-	if err != nil {
-		return config.Config{}, err
+	return s.applyProfileResolved(host, confirmMethods, revision, func(fn func(profiles.Profile) error) error {
+		p, ok := profiles.Get(id)
+		if !ok {
+			return errors.New("unknown profile")
+		}
+		return fn(p)
+	})
+}
+
+// Both bundled and verified inbound data use this one revision-checked apply
+// engine. The resolver remains pinned until validation and mutation complete.
+func (s *Service) applyProfileResolved(host string, confirmMethods bool, revision uint64, resolve func(func(profiles.Profile) error) error) (config.Config, error) {
+	if !config.ValidKey(host) || host == "/" || strings.ContainsAny(host, "*") {
+		return config.Config{}, errors.New("choose an exact host")
 	}
-	p := preview.Profile
 	var unchanged config.Config
-	saved, err := s.ApplyNote(fmt.Sprintf("Applied service profile %s v%d to %s", p.Name, p.Version, host), func(c *config.Config) error {
+	saved, err := s.ApplyNote("Applied reviewed service profile to "+host, func(c *config.Config) error {
 		if c.Revision != revision {
 			return ErrProfileConflict
 		}
-		pr := profilePreview(*c, host, p, s.opts.Now())
-		if pr.Unchanged {
-			unchanged = c.Clone()
-			return errProfileUnchanged
-		}
-		if len(pr.MethodsAfter) > len(pr.MethodsBefore) && !confirmMethods {
-			return errors.New("confirm the additional methods")
-		}
-		h := c.Hosts[host]
-		if h.Mode == "" {
-			h.Mode = config.ModeInherit
-		}
-		h.Methods = pr.MethodsAfter
-		h.Profiles = slices.DeleteFunc(h.Profiles, func(ap config.AppliedProfile) bool { return ap.ID == id })
-		owned := []string{}
-		for i := range pr.Added {
-			pr.Added[i].ID = events.NewID()
-			owned = append(owned, pr.Added[i].ID)
-		}
-		h.Profiles = append(h.Profiles, config.AppliedProfile{ID: id, Version: p.Version, ExceptionIDs: owned, PluginCommit: pr.PluginAfter})
-		h.DismissedProfiles = slices.DeleteFunc(h.DismissedProfiles, func(x string) bool { return x == id })
-		c.Hosts[host] = h
-		c.Exceptions = slices.DeleteFunc(c.Exceptions, func(ex config.Exception) bool {
-			return slices.ContainsFunc(pr.Removed, func(old config.Exception) bool { return old.ID == ex.ID })
+		return resolve(func(p profiles.Profile) error {
+			if p.Validate() != nil {
+				return errors.New("invalid profile")
+			}
+			if p.CRSPlugin != "" && c.Engine != config.EngineCoraza || !s.Capabilities().RuleExclusions {
+				return engine.ErrUnsupported
+			}
+			for _, ap := range c.Hosts[host].Profiles {
+				if ap.ID == p.ID && ap.Version > p.Version {
+					return errors.New("profile downgrade refused")
+				}
+			}
+			pr := profilePreview(*c, host, p, s.opts.Now())
+			if pr.Unchanged {
+				unchanged = c.Clone()
+				return errProfileUnchanged
+			}
+			if len(pr.MethodsAfter) > len(pr.MethodsBefore) && !confirmMethods {
+				return errors.New("confirm the additional methods")
+			}
+			applyProfileTo(c, host, p, pr)
+			return nil
 		})
-		c.Exceptions = append(c.Exceptions, pr.Added...)
-		return nil
 	})
 	if errors.Is(err, errProfileUnchanged) {
 		return unchanged, nil
@@ -157,11 +253,16 @@ func (s *Service) ApplyProfile(host, id string, confirmMethods bool, revision ui
 	return saved, err
 }
 func (s *Service) RemoveProfile(host, id string, revision uint64) (config.Config, error) {
-	p, ok := profiles.Get(id)
-	if !ok || !config.ValidKey(host) {
+	if !config.ValidKey(host) || id == "" {
 		return config.Config{}, errors.New("unknown host/profile")
 	}
-	return s.ApplyNote(fmt.Sprintf("Removed service profile %s from %s (methods kept)", p.Name, host), func(c *config.Config) error {
+	// A profile retired from the catalogue can still be removed with its
+	// exceptions; the applied list decides, not the catalogue.
+	name := id
+	if p, ok := profiles.Get(id); ok {
+		name = p.Name
+	}
+	return s.ApplyNote(fmt.Sprintf("Removed service profile %s from %s (methods kept)", name, host), func(c *config.Config) error {
 		if c.Revision != revision {
 			return ErrProfileConflict
 		}
@@ -169,7 +270,7 @@ func (s *Service) RemoveProfile(host, id string, revision uint64) (config.Config
 		if !slices.ContainsFunc(h.Profiles, func(ap config.AppliedProfile) bool { return ap.ID == id }) {
 			return errors.New("profile is not applied")
 		}
-		c.Exceptions = slices.DeleteFunc(c.Exceptions, func(ex config.Exception) bool { return ownsException(h, host, id, ex) })
+		c.Exceptions = slices.DeleteFunc(c.Exceptions, func(ex config.Exception) bool { return ownsException(host, id, ex) })
 		h.Profiles = slices.DeleteFunc(h.Profiles, func(ap config.AppliedProfile) bool { return ap.ID == id })
 		c.Hosts[host] = h
 		return nil
@@ -267,7 +368,9 @@ func profileModified(c config.Config, host string, ap config.AppliedProfile, p p
 	}
 	for _, want := range expected {
 		if !slices.ContainsFunc(actual, func(ex config.Exception) bool {
-			return sameException(want, ex) && ex.Active(now) && ex.ExpiresAt.Sub(ex.CreatedAt) == config.MaxExceptionLife
+			// The expiry is the admin's to change; what counts is that the
+			// line still switches its rule off.
+			return sameException(want, ex) && c.InForce(ex, now)
 		}) {
 			return true
 		}

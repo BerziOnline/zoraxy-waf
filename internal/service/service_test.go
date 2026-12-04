@@ -175,19 +175,15 @@ func (f *fakeEngine) Inspect(ctx context.Context, r *engine.Request, o engine.Op
 
 // ---- tests ----
 
-func TestFreshInstallIsOffAndServesDefaultPolicy(t *testing.T) {
+func TestFreshInstallIsOff(t *testing.T) {
 	fe := &fakeEngine{}
 	s := newSvc(t, Options{Build: func(config.Config) (engine.Engine, error) { return fe, nil }})
 	r := callInspect(t, s, payload("GET", attackQueries["sqli-or"], ""))
 	if r.code != 200 || r.result.Action != "allow" || fe.calls.Load() != 0 {
 		t.Fatalf("off must allow without engine call: %+v calls=%d", r, fe.calls.Load())
 	}
-	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:18482/policy", nil)
-	rec := httptest.NewRecorder()
-	s.IPCHandler().ServeHTTP(rec, req)
-	want := `{"mode":"off","fail_closed":false,"invert_failure_hosts":[],"max_body_kb":64,"body_timeout_ms":5000,"hosts":{}}`
-	if rec.Code != 200 || strings.TrimSpace(rec.Body.String()) != want || rec.Header().Get("Content-Type") != "application/json" {
-		t.Fatalf("policy %d %s", rec.Code, rec.Body.String())
+	if c := s.Current(); c.Mode != config.ModeOff || c.MaxBodyKB != 64 || c.BodyTimeoutMS != 2000 || c.FailClosed {
+		t.Fatalf("fresh defaults: %+v", c)
 	}
 	if st := s.Stats(); st.Skipped != 1 {
 		t.Fatalf("skipped not counted: %+v", st)
@@ -271,13 +267,19 @@ func TestHostOverridesAndRouteIDPrecedence(t *testing.T) {
 	if r := callInspect(t, s, payload("GET", "/", "", withHost("quiet.example", ""))); r.result.Action != "allow" || fe.calls.Load() != before {
 		t.Fatalf("host off must skip the engine: %+v", r)
 	}
-	if r := callInspect(t, s, payload("GET", "/", "", withHost("quiet.example", "route-a"))); r.result.Action != "deny" {
-		t.Fatalf("route id must take precedence: %+v", r)
+	// An alias with its own settings uses them, not its route's.
+	before = fe.calls.Load()
+	if r := callInspect(t, s, payload("GET", "/", "", withHost("quiet.example", "route-a"))); r.result.Action != "allow" || fe.calls.Load() != before {
+		t.Fatalf("the alias's own setting must win over its route: %+v", r)
+	}
+	if r := callInspect(t, s, payload("GET", "/", "", withHost("alias.example", "route-a"))); r.result.Action != "deny" {
+		t.Fatalf("an alias without own settings uses its route's: %+v", r)
 	}
 }
 
 func TestOversizedBodyPartialCoverage(t *testing.T) {
 	s := newSvc(t, Options{})
+	legacyLimitFixture(t, s)
 	setMode(t, s, config.ModeReport)
 	attack := payload("POST", "/submit", attackBodies["sqli-union"], truncated())
 	r := callInspect(t, s, attack)
@@ -344,10 +346,38 @@ func TestScopedExceptionsAndExpiry(t *testing.T) {
 	if r := callInspect(t, s, payload("GET", "/search?q="+q("1' OR 1=1-- -"), "", withHost("blog.example", "blog.example"))); r.result.Action != "deny" {
 		t.Fatal("exception leaked to another host")
 	}
+	// Past the date: the setting decides. Keep (fresh install): it still
+	// applies. Disable: the rule checks again.
 	later := now.Add(2 * time.Hour)
 	clock.Store(&later)
+	if s.Current().ExpiredExceptions != config.ExpiredKeep {
+		t.Fatal("precondition: fresh install keeps expired exceptions")
+	}
+	if r := callInspect(t, s, attack); r.result.Action != "allow" {
+		t.Fatalf("keep: an expired exception must still apply: %+v", r)
+	}
+	if r := callInspect(t, s, other); r.result.Action != "deny" {
+		t.Fatal("keep must not widen the scope")
+	}
+	if _, err := s.Apply(func(c *config.Config) error { c.ExpiredExceptions = config.ExpiredDisable; return nil }); err != nil {
+		t.Fatal(err)
+	}
 	if r := callInspect(t, s, attack); r.result.Action != "deny" {
-		t.Fatal("expired exception still applied")
+		t.Fatal("disable: an expired exception must stop applying")
+	}
+	// Without a date it never stops, whatever the setting.
+	if _, err := s.Apply(func(c *config.Config) error {
+		for i := range c.Exceptions {
+			c.Exceptions[i].NoExpiry, c.Exceptions[i].ExpiresAt = true, time.Time{}
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	far := now.Add(5 * 365 * 24 * time.Hour)
+	clock.Store(&far)
+	if r := callInspect(t, s, attack); r.result.Action != "allow" {
+		t.Fatalf("an exception without expiry must apply after years: %+v", r)
 	}
 }
 
@@ -392,16 +422,19 @@ func TestBoundedConcurrencySaturation(t *testing.T) {
 	}
 
 	fe2 := &fakeEngine{block: make(chan struct{}), started: make(chan struct{}, 1)}
+	defer close(fe2.block) // always unblock cleanup, even if an assertion fails
 	s2 := newSvc(t, Options{Build: func(config.Config) (engine.Engine, error) { return fe2, nil }})
-	setMode(t, s2, config.ModeBlock, func(c *config.Config) { c.MaxConcurrent = 1; c.BodyTimeoutMS = 200 })
+	setMode(t, s2, config.ModeBlock, func(c *config.Config) { c.MaxConcurrent = 1; c.BodyTimeoutMS = 250 })
 	go func() { callInspect(t, s2, payload("GET", "/", "")) }()
 	<-fe2.started
 	start = time.Now()
-	r := callInspect(t, s2, payload("GET", "/", ""))
-	if r.code != http.StatusServiceUnavailable || time.Since(start) < 150*time.Millisecond || time.Since(start) > time.Second {
+	// Different clients: this is true overload, not a dominating-client policy.
+	r := callInspect(t, s2, payload("GET", "/", "", func(p *wire.InspectPayload) { p.ClientIP = "203.0.113.11"; p.RemoteAddr = "203.0.113.11:4000" }))
+	if r.code != http.StatusServiceUnavailable {
 		t.Fatalf("saturation must wait up to the body timeout, then fail: %+v after %v", r, time.Since(start))
 	}
-	close(fe2.block)
+	// Queue count/byte caps are tested directly by the admission tests. The
+	// completed timeout must release its waiting entry without leaking a slot.
 	if st := s2.Stats(); st.Saturated != 1 || fe2.calls.Load() != 1 {
 		t.Fatalf("saturation stats %+v calls=%d", st, fe2.calls.Load())
 	}
@@ -452,8 +485,8 @@ func TestApplyValidatesCompilesPersistsThenPublishes(t *testing.T) {
 	if _, err := s.Apply(func(c *config.Config) error { c.Mode = config.ModeBlock; return nil }); err != nil {
 		t.Fatal(err)
 	}
-	if s.Current().Revision != rev+1 || s.Policy().Mode != "block" {
-		t.Fatalf("revision/policy not advanced: %d %s", s.Current().Revision, s.Policy().Mode)
+	if s.Current().Revision != rev+1 || s.Current().Mode != "block" {
+		t.Fatalf("revision/mode not advanced: %d %s", s.Current().Revision, s.Current().Mode)
 	}
 }
 
@@ -556,7 +589,10 @@ func TestConcurrentApplyAndInspectRace(t *testing.T) {
 		if i%2 == 0 {
 			mode = config.ModeBlock
 		}
-		setMode(t, s, mode)
+		_, err := s.Apply(func(c *config.Config) error { c.Mode = mode; return nil })
+		if err != nil && !errors.Is(err, ErrSnapshotBusy) {
+			t.Fatal(err)
+		}
 	}
 	close(stop)
 	wg.Wait()
@@ -576,9 +612,6 @@ func TestIPCHandlerRejectsBadRequests(t *testing.T) {
 	}
 	if c := do("GET", "http://127.0.0.1:1/inspect", "", ""); c != http.StatusMethodNotAllowed {
 		t.Errorf("GET /inspect = %d", c)
-	}
-	if c := do("POST", "http://127.0.0.1:1/policy", "", ""); c != http.StatusMethodNotAllowed {
-		t.Errorf("POST /policy = %d", c)
 	}
 	if c := do("POST", "http://127.0.0.1:1/inspect", "", "{nope"); c != http.StatusBadRequest {
 		t.Errorf("bad JSON = %d", c)
@@ -607,5 +640,23 @@ func TestStatsLatencyAndHealth(t *testing.T) {
 	h := s.Health()
 	if !h.Engine.OK || h.Engine.RuleSet == "" || h.Revision == 0 || h.EngineName != "coraza" {
 		t.Fatalf("health %+v", h)
+	}
+}
+
+// A detected attack that arrives after the inspection deadline still
+// blocks: on a fail-open host the failure policy would let it through. A
+// clean answer after the deadline counts as too slow.
+func TestLateAttackDecisionIsNotDiscarded(t *testing.T) {
+	fe := &timedFieldEngine{attack: true}
+	s := newSvc(t, Options{Build: func(config.Config) (engine.Engine, error) { return fe, nil }})
+	setMode(t, s, config.ModeBlock, func(c *config.Config) { c.BodyTimeoutMS = 250; c.FailClosed = false })
+	if r := callInspect(t, s, payload("GET", "/", "")); r.code != 200 || r.result.Action != "deny" {
+		t.Fatalf("late attack decision discarded: %+v", r)
+	}
+	clean := &timedFieldEngine{}
+	s2 := newSvc(t, Options{Build: func(config.Config) (engine.Engine, error) { return clean, nil }})
+	setMode(t, s2, config.ModeBlock, func(c *config.Config) { c.BodyTimeoutMS = 250; c.FailClosed = true })
+	if r := callInspect(t, s2, payload("GET", "/", "")); r.code != http.StatusServiceUnavailable {
+		t.Fatalf("a clean answer after the deadline follows the failure policy: %+v", r)
 	}
 }

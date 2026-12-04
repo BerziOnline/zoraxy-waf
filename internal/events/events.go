@@ -7,14 +7,18 @@
 package events
 
 import (
+	"bufio"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -22,6 +26,8 @@ import (
 	"time"
 
 	"zoraxy-waf-plugin/internal/engine"
+	"zoraxy-waf-plugin/internal/limitstats"
+	"zoraxy-waf-plugin/internal/pathscope"
 )
 
 const (
@@ -35,34 +41,73 @@ const (
 	redacted = "[redacted]"
 )
 
+// What a partly inspected request left uninspected.
+const (
+	PartialFields = "fields" // the fields behind the field limit
+	PartialBody   = "body"   // the rest of a JSON, form or XML body behind the inspected prefix
+	PartialUpload = "upload" // the rest of any other body (file uploads)
+)
+
 type Event struct {
-	Version      int            `json:"v"`
-	ID           string         `json:"id"`
-	Time         time.Time      `json:"time"`
-	RouteID      string         `json:"route_id,omitempty"`
-	Host         string         `json:"host"`
-	ClientIP     string         `json:"client_ip"`
-	Method       string         `json:"method"`
-	Path         string         `json:"path"`
-	Query        string         `json:"query,omitempty"`
-	UserAgent    string         `json:"user_agent,omitempty"`
-	ContentType  string         `json:"content_type,omitempty"`
-	HeaderNames  []string       `json:"header_names,omitempty"`
-	Engine       string         `json:"engine"`
-	RuleSet      string         `json:"rule_set,omitempty"`
-	Revision     uint64         `json:"revision"`
-	Mode         string         `json:"mode"`
-	Paranoia     int            `json:"paranoia_level,omitempty"`
-	Action       string         `json:"action"`
-	Status       int            `json:"status,omitempty"`
-	Coverage     string         `json:"coverage"`
-	BodyBytes    int            `json:"body_bytes"`
-	DurationMS   float64        `json:"duration_ms"`
-	AnomalyScore int            `json:"anomaly_score,omitempty"`
-	RuleDetails  bool           `json:"rule_details"`
-	Matches      []engine.Match `json:"matches,omitempty"`
-	Exceptions   []string       `json:"exceptions,omitempty"`
-	Error        string         `json:"error,omitempty"`
+	Lane            string    `json:"lane,omitempty"`
+	CorePassed      bool      `json:"core_passed,omitempty"`
+	CoalescedCount  uint64    `json:"coalesced_count,omitempty"`
+	BodyCut         bool      `json:"body_cut,omitempty"`
+	UploadConfirmed bool      `json:"upload_confirmed,omitempty"`
+	timingMissing   bool      // old JSON lacks timing; zero measurements are not proof
+	Severity        string    `json:"severity,omitempty"`
+	WaitMS          float64   `json:"wait_ms"`
+	InspectMS       float64   `json:"inspect_ms"`
+	TimeoutMS       int       `json:"timeout_ms,omitempty"`
+	Version         int       `json:"v"`
+	ID              string    `json:"id"`
+	Time            time.Time `json:"time"`
+	RouteID         string    `json:"route_id,omitempty"`
+	Host            string    `json:"host"`
+	ClientIP        string    `json:"client_ip"`
+	ClientIPClaimed string    `json:"client_ip_claimed,omitempty"` // disagreement prevents treating the source as local
+	ClientIPChecked bool      `json:"client_ip_checked,omitempty"` // set only after the current ingress IP correction
+	Country         string    `json:"country,omitempty"`           // ISO code, attacks only (Zoraxy's GeoIP lookup)
+	Method          string    `json:"method"`
+	Path            string    `json:"path"`
+	Query           string    `json:"query,omitempty"`
+	UserAgent       string    `json:"user_agent,omitempty"`
+	ContentType     string    `json:"content_type,omitempty"`
+	HeaderNames     []string  `json:"header_names,omitempty"`
+	Engine          string    `json:"engine"`
+	RuleSet         string    `json:"rule_set,omitempty"`
+	Revision        uint64    `json:"revision"`
+	Mode            string    `json:"mode"`
+	Paranoia        int       `json:"paranoia_level,omitempty"`
+	Action          string    `json:"action"`
+	Status          int       `json:"status,omitempty"`
+	Coverage        string    `json:"coverage"`
+	// Partial says what was not inspected when Coverage is "partial".
+	Partial            string         `json:"partial,omitempty"`
+	BodyBytes          int            `json:"body_bytes"`
+	DurationMS         float64        `json:"duration_ms"`
+	AnomalyScore       int            `json:"anomaly_score,omitempty"`
+	RuleDetails        bool           `json:"rule_details"`
+	Matches            []engine.Match `json:"matches,omitempty"`
+	Exceptions         []string       `json:"exceptions,omitempty"`
+	Error              string         `json:"error,omitempty"`
+	FieldLimit         int            `json:"field_limit,omitempty"`
+	FieldOverflow      string         `json:"field_overflow,omitempty"`
+	InspectionLimit    string         `json:"inspection_limit,omitempty"` // fields, body, time, capacity, json_memory, json_depth
+	LimitAction        string         `json:"limit_action,omitempty"`
+	URLFieldLimit      int            `json:"url_field_limit,omitempty"`
+	URLFieldOverflow   string         `json:"url_field_overflow,omitempty"`
+	BodyLimitBytes     int            `json:"body_limit_bytes,omitempty"`
+	OversizeAction     string         `json:"oversize_action,omitempty"`
+	StructuredOversize string         `json:"structured_oversize,omitempty"`
+	UploadOversize     string         `json:"upload_oversize,omitempty"`
+	RejectOversize     bool           `json:"reject_oversize"`
+	URLFields          int            `json:"url_fields"`
+	BodyFields         int            `json:"body_fields"`
+	ObservedBodyBytes  int            `json:"observed_body_bytes"`
+	ContentClass       string         `json:"content_class,omitempty"`
+	CountsIncomplete   bool           `json:"counts_incomplete,omitempty"`
+	PathBudgetID       string         `json:"path_budget_id,omitempty"`
 }
 
 // NewID returns a random 128-bit hex identifier.
@@ -96,15 +141,12 @@ func FromRequest(r *engine.Request, matches []engine.Match) Event {
 	names := make([]string, 0, len(r.Header))
 	for k, v := range r.Header {
 		names = append(names, clip(k, 64))
-		switch strings.ToLower(k) {
-		case "user-agent":
-			if len(v) > 0 {
-				ev.UserAgent = clip(v[0], 256)
-			}
-		case "content-type":
-			if len(v) > 0 {
-				ev.ContentType = clip(v[0], 128)
-			}
+		switch {
+		case len(v) == 0:
+		case strings.EqualFold(k, "User-Agent"):
+			ev.UserAgent = clip(v[0], 256)
+		case strings.EqualFold(k, "Content-Type"):
+			ev.ContentType = clip(v[0], 128)
 		}
 	}
 	sort.Strings(names)
@@ -112,6 +154,9 @@ func FromRequest(r *engine.Request, matches []engine.Match) Event {
 		names = names[:64]
 	}
 	ev.HeaderNames = names
+	if len(matches) == 0 {
+		return ev // nothing to scrub
+	}
 	sc := newScrubber(r)
 	for _, m := range matches {
 		m.Message = clip(sc.scrub(m.Message), 512)
@@ -138,18 +183,35 @@ func redactQuery(q string) string {
 		parts = parts[:64]
 	}
 	for i, p := range parts {
-		k, _, hasValue := strings.Cut(p, "=")
-		if dk, err := url.QueryUnescape(k); err == nil {
-			k = dk
+		// Decoded first: an encoded "=" (token%3Dsecret) is a value too.
+		if dp, err := url.QueryUnescape(p); err == nil {
+			p = dp
 		}
-		k = clip(k, 64)
-		if hasValue {
-			parts[i] = k + "=" + redacted
-		} else {
-			parts[i] = k
+		k, _, hasValue := strings.Cut(p, "=")
+		switch {
+		case hasValue:
+			parts[i] = clip(engine.Printable(k), 64) + "=" + redacted
+		case plainFlag(k):
+			parts[i] = k // a bare flag such as ?debug
+		default:
+			parts[i] = redacted // a bare value such as ?<token>
 		}
 	}
 	return clip(strings.Join(parts, "&"), 2048)
+}
+
+// plainFlag: a short bare query word (?debug, ?nocache), not a value
+// someone sent; tokens are longer or carry dots.
+func plainFlag(s string) bool {
+	if s == "" || len(s) > 16 {
+		return false
+	}
+	for _, c := range s {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
 }
 
 // scrubber removes request-supplied values from free text such as rule
@@ -159,9 +221,15 @@ type scrubber struct{ values []string }
 func newScrubber(r *engine.Request) scrubber {
 	var vals []string
 	addQuery := func(raw string) {
-		for _, p := range strings.Split(raw, "&") {
-			_, v, _ := strings.Cut(p, "=")
-			if dv, err := url.QueryUnescape(v); err == nil {
+		for p := range strings.SplitSeq(raw, "&") {
+			if len(vals) >= 4096 { // bounded work per event, whatever the body
+				return
+			}
+			_, v, ok := strings.Cut(p, "=")
+			if !ok {
+				v = p // a bare value
+			}
+			if dv, err := url.QueryUnescape(v); err == nil && dv != v {
 				vals = append(vals, dv)
 			}
 			vals = append(vals, v)
@@ -171,7 +239,7 @@ func newScrubber(r *engine.Request) scrubber {
 		addQuery(q)
 	}
 	if len(r.Body) > 0 {
-		addQuery(string(clipBytes(r.Body, 64*1024)))
+		addQuery(string(clipBytes(r.Body, 8*1024))) // CRS messages expand no body values (messages_test); other engines are covered for the start
 	}
 	for k, vs := range r.Header {
 		for _, v := range vs {
@@ -188,8 +256,10 @@ func newScrubber(r *engine.Request) scrubber {
 		}
 	}
 	out := vals[:0]
+	seen := map[string]bool{}
 	for _, v := range vals {
-		if len(v) >= 4 {
+		if len(v) >= 4 && !seen[v] {
+			seen[v] = true
 			out = append(out, v)
 		}
 	}
@@ -209,35 +279,102 @@ func clipBytes(b []byte, n int) []byte {
 }
 
 func (s scrubber) scrub(msg string) string {
+	// A placeholder no value can contain, so a later, shorter value never
+	// matches inside an earlier replacement ("[redacted]" contains "dact").
+	const mark = "\x00"
 	for _, v := range s.values {
 		if strings.Contains(msg, v) {
-			msg = strings.ReplaceAll(msg, v, redacted)
+			msg = strings.ReplaceAll(msg, v, mark)
 		}
 	}
-	return msg
+	return strings.ReplaceAll(msg, mark, redacted)
 }
 
 type Filter struct {
-	Host     string
-	Action   string
-	RuleID   int
-	ClientIP string
-	Text     string
-	Since    time.Time
-	Limit    int
+	LimitKind   string
+	Method      string
+	PathPattern string
+	RuleIDs     []int
+	Host        string
+	Action      string
+	RuleID      int
+	ClientIP    string
+	Text        string
+	Since       time.Time
+	Until       time.Time
+	Limit       int
 }
 
+// passed says whether the request went on to its service. A would-block
+// event carries the status the WAF would have answered, so the action decides.
+func passed(ev *Event) bool {
+	// Error status is diagnostic (503 even for fail-open), not an HTTP outcome.
+	if ev.Action == ActionError || ev.Coverage == "unknown" && (ev.InspectionLimit == "time" || ev.InspectionLimit == "capacity") {
+		return ev.LimitAction == "fail_open"
+	}
+	switch ev.Action {
+	case ActionBlocked:
+		return false
+	case ActionOversize:
+		return ev.Status < 400 // 413 with "reject oversize"
+	}
+	return true
+}
+
+// LimitKind includes legacy oversize records that predate inspection_limit.
+func (ev Event) LimitKind() string {
+	if ev.InspectionLimit != "" {
+		return ev.InspectionLimit
+	}
+	if ev.Action == ActionOversize {
+		if ev.Partial == PartialFields {
+			return "fields"
+		}
+		return "body"
+	}
+	return ""
+}
+
+// Matches shares the exact UI/export filter with read-only finding evidence.
+func (f Filter) Matches(ev Event) bool { return f.match(&ev) }
+
 func (f Filter) match(ev *Event) bool {
+	if f.Method != "" && ev.Method != f.Method {
+		return false
+	}
+	if f.LimitKind != "" && ev.LimitKind() != f.LimitKind {
+		return false
+	}
+	if f.PathPattern != "" {
+		match := pathscope.Match(f.PathPattern, ev.Path)
+		if f.LimitKind != "" {
+			match = limitstats.Match(f.PathPattern, ev.Path)
+		}
+		if !match {
+			return false
+		}
+	}
+	if len(f.RuleIDs) > 0 && !slices.ContainsFunc(ev.Matches, func(m engine.Match) bool { return slices.Contains(f.RuleIDs, m.RuleID) }) {
+		return false
+	}
 	if f.Host != "" && ev.Host != f.Host && ev.RouteID != f.Host {
 		return false
 	}
-	if f.Action != "" && ev.Action != f.Action {
+	// "error,partial": either. "partial" is no action: it matches the events
+	// whose request reached its service partly inspected (the overview's
+	// "Not fully inspected"); a request the WAF rejected left no gap.
+	if f.Action != "" && !slices.ContainsFunc(strings.Split(f.Action, ","), func(a string) bool {
+		return a == ev.Action || a == "limit" && ev.LimitKind() != "" || a == "partial" && ev.Coverage == "partial" && passed(ev)
+	}) {
 		return false
 	}
 	if f.ClientIP != "" && ev.ClientIP != f.ClientIP {
 		return false
 	}
 	if !f.Since.IsZero() && ev.Time.Before(f.Since) {
+		return false
+	}
+	if !f.Until.IsZero() && ev.Time.After(f.Until) {
 		return false
 	}
 	if f.RuleID != 0 {
@@ -274,10 +411,14 @@ type Stats struct {
 
 // Store is safe for concurrent use. Add never blocks on disk I/O.
 type Store struct {
-	mu   sync.RWMutex
-	ring []Event
-	next int
-	full bool
+	diskMu     sync.Mutex // serializes rotation with cached file reads
+	files      map[string]*cachedFile
+	queryCache *cachedQuery
+	generation atomic.Uint64
+	mu         sync.RWMutex
+	ring       []Event
+	next       int
+	full       bool
 
 	dir      string
 	maxBytes int64
@@ -285,7 +426,7 @@ type Store struct {
 	queue    chan Event
 	done     chan struct{}
 	closed   atomic.Bool
-	closeMu  sync.Mutex
+	closeMu  sync.RWMutex // Add holds it shared: no send after the queue is closed
 
 	written, dropped, writeErrors atomic.Uint64
 }
@@ -314,6 +455,9 @@ func newStore(dir string, ring, maxBytes, maxFiles, queue int, start bool) *Stor
 }
 
 func (s *Store) Add(ev Event) {
+	if ev.UploadConfirmed && ev.ContentClass == "upload" && ev.Partial == PartialUpload && ev.LimitKind() == "body" && ev.LimitAction == "allowed_partial" {
+		ev.Severity = "log"
+	}
 	if ev.Version == 0 {
 		ev.Version = 1
 	}
@@ -323,7 +467,10 @@ func (s *Store) Add(ev Event) {
 	if s.next == 0 {
 		s.full = true
 	}
+	s.generation.Add(1)
 	s.mu.Unlock()
+	s.closeMu.RLock()
+	defer s.closeMu.RUnlock()
 	if s.closed.Load() {
 		s.dropped.Add(1)
 		return
@@ -335,8 +482,8 @@ func (s *Store) Add(ev Event) {
 	}
 }
 
-// List returns matching events, newest first.
-func (s *Store) List(f Filter) []Event {
+// ringList snapshots the unflushed/recent tail.
+func (s *Store) ringList(f Filter) []Event {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	n := s.next
@@ -361,17 +508,36 @@ func (s *Store) Get(id string) (Event, bool) {
 	if id == "" {
 		return Event{}, false
 	}
+	s.diskMu.Lock()
+	defer s.diskMu.Unlock()
+	// Search the recent tail first, without constructing or replacing a query.
 	s.mu.RLock()
-	defer s.mu.RUnlock()
-	for i := range s.ring {
-		if s.ring[i].ID == id {
-			return s.ring[i], true
+	n := s.next
+	if s.full {
+		n = len(s.ring)
+	}
+	for i := 0; i < n; i++ {
+		ev := s.ring[(s.next-1-i+len(s.ring))%len(s.ring)]
+		if ev.ID == id {
+			s.mu.RUnlock()
+			return ev, true
+		}
+	}
+	s.mu.RUnlock()
+	s.refreshFilesLocked()
+	for i := 0; i <= s.maxFiles; i++ {
+		if c := s.files[s.filePath(i)]; c != nil {
+			for j := len(c.rows) - 1; j >= 0; j-- {
+				if c.rows[j].ID == id {
+					return c.rows[j], true
+				}
+			}
 		}
 	}
 	return Event{}, false
 }
 
-// Export writes the matching ring events as JSONL, newest first.
+// Export writes matching retained events and the unflushed tail as JSONL, newest first.
 func (s *Store) Export(w io.Writer, f Filter) error {
 	enc := json.NewEncoder(w)
 	for _, ev := range s.List(f) {
@@ -389,11 +555,12 @@ func (s *Store) Stats() Stats {
 // Close flushes queued events and stops the writer.
 func (s *Store) Close() {
 	s.closeMu.Lock()
-	defer s.closeMu.Unlock()
 	if s.closed.Swap(true) {
+		s.closeMu.Unlock()
 		return
 	}
 	close(s.queue)
+	s.closeMu.Unlock()
 	<-s.done
 }
 
@@ -422,56 +589,86 @@ func (s *Store) writer() {
 			f.Close()
 		}
 	}()
-	for ev := range s.queue {
+	write := func(ev Event) {
 		line, err := json.Marshal(ev)
 		if err != nil {
 			s.writeErrors.Add(1)
-			continue
+			return
 		}
 		line = append(line, '\n')
 		if int64(len(line)) > s.maxBytes {
 			s.dropped.Add(1)
-			continue
+			return
 		}
+		// One transaction with List/Get: no partial append or renamed-away
+		// file can enter the cache. Add itself never waits for disk I/O.
+		s.diskMu.Lock()
+		defer s.diskMu.Unlock()
+		defer s.generation.Add(1) // publish only after the disk mutation
 		if f == nil {
 			if err := open(); err != nil {
 				s.writeErrors.Add(1)
 				s.dropped.Add(1)
-				continue
+				return
 			}
 		}
 		if size+int64(len(line)) > s.maxBytes {
 			f.Close()
 			f = nil
-			s.rotate()
+			if err := s.rotateLocked(); err != nil {
+				s.writeErrors.Add(1)
+				s.dropped.Add(1)
+				return
+			}
 			if err := open(); err != nil {
 				s.writeErrors.Add(1)
 				s.dropped.Add(1)
-				continue
+				return
 			}
 		}
 		n, err := f.Write(line)
 		size += int64(n)
-		if err != nil {
+		if err != nil || n != len(line) {
+			if n > 0 {
+				f.Write([]byte{'\n'})
+			}
+			f.Close()
+			f = nil
 			s.writeErrors.Add(1)
 			s.dropped.Add(1)
-			continue
+			return
 		}
 		s.written.Add(1)
 	}
+	for ev := range s.queue {
+		write(ev)
+	}
 }
 
-func (s *Store) rotate() {
+func (s *Store) rotate() error {
+	s.diskMu.Lock()
+	defer s.diskMu.Unlock()
+	defer s.generation.Add(1)
+	return s.rotateLocked()
+}
+
+// rotateLocked requires diskMu, including across the following open/write.
+func (s *Store) rotateLocked() error {
 	base := filepath.Join(s.dir, fileName)
 	os.Remove(fmt.Sprintf("%s.%d", base, s.maxFiles))
 	for i := s.maxFiles - 1; i >= 1; i-- {
-		os.Rename(fmt.Sprintf("%s.%d", base, i), fmt.Sprintf("%s.%d", base, i+1))
+		if err := os.Rename(fmt.Sprintf("%s.%d", base, i), fmt.Sprintf("%s.%d", base, i+1)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
 	}
-	os.Rename(base, base+".1")
+	if err := os.Rename(base, base+".1"); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
 	// Remove anything beyond the configured retention (e.g. after lowering it).
 	for i := s.maxFiles + 1; i <= 20; i++ {
 		os.Remove(fmt.Sprintf("%s.%d", base, i))
 	}
+	return nil
 }
 
 // Suggestion is the narrowest exception that would have prevented one
@@ -486,6 +683,8 @@ type Suggestion struct {
 
 // nonDetection reports rule IDs that only evaluate scores/correlation and
 // must never be suggested as exceptions.
+func IsDetectionRule(id int) bool { return !nonDetection(id) }
+
 func nonDetection(id int) bool {
 	// 911xxx (method enforcement) is a detection: it is the reason a PUT or
 	// PATCH is reported, and the learning findings and suggestions need it.
@@ -531,4 +730,31 @@ func Suggest(ev Event) []Suggestion {
 		out = append(out, Suggestion{RuleID: m.RuleID, Host: host, Method: ev.Method, Path: ev.Path, Argument: arg})
 	}
 	return out
+}
+
+// ReadStored calls fn for every event in the stored log files, oldest file
+// first (events.jsonl.N … events.jsonl). Unreadable lines are skipped; it is
+// used once to seed aggregates from what is already on disk.
+func ReadStored(dir string, maxFiles int, fn func(Event)) {
+	base := filepath.Join(dir, fileName)
+	names := []string{}
+	for i := maxFiles; i >= 1; i-- {
+		names = append(names, fmt.Sprintf("%s.%d", base, i))
+	}
+	names = append(names, base)
+	for _, name := range names {
+		f, err := os.Open(name)
+		if err != nil {
+			continue
+		}
+		sc := bufio.NewScanner(f)
+		sc.Buffer(make([]byte, 64*1024), 1024*1024)
+		for sc.Scan() {
+			var ev Event
+			if json.Unmarshal(sc.Bytes(), &ev) == nil {
+				fn(ev)
+			}
+		}
+		f.Close()
+	}
 }

@@ -36,7 +36,7 @@ func TestAllowedDoesNotBuildAuditMetadata(t *testing.T) {
 	if !ok || ev.RuleSet != "counted" || ev.AnomalyScore != 5 || ev.Status != 403 || len(ev.Matches) != 1 {
 		t.Fatalf("event changed: %+v", ev)
 	}
-	if got := f.healthCalls.Load() - before; got != 1 {
-		t.Fatalf("blocked audit health=%d", got)
+	if got := f.healthCalls.Load() - before; got != 0 {
+		t.Fatalf("the rule set comes from the snapshot, not from a health call per event: %d", got)
 	}
 }

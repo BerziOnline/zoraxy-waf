@@ -86,23 +86,9 @@ func TestResultJSONKeys(t *testing.T) {
 	}
 }
 
-func TestPolicyJSONExactKeys(t *testing.T) {
-	p := Policy{Mode: "report", MaxBodyKB: 64, BodyTimeoutMS: 5000}
-	b, _ := json.Marshal(p.Normalized())
-	want := `{"mode":"report","fail_closed":false,"invert_failure_hosts":[],"max_body_kb":64,"body_timeout_ms":5000,"hosts":{}}`
-	if string(b) != want {
-		t.Fatalf("got  %s\nwant %s", b, want)
-	}
-	p.Hosts = map[string]HostPolicy{"a.example": {Mode: "block", MaxBodyKB: 128}}
-	b, _ = json.Marshal(p.Normalized())
-	if !bytes.Contains(b, []byte(`"hosts":{"a.example":{"mode":"block","max_body_kb":128}}`)) {
-		t.Fatalf("host override encoding %s", b)
-	}
-}
-
 func TestIntroSpectKeys(t *testing.T) {
-	b, _ := json.Marshal(IntroSpect{ID: "x", RequestInspect: "/inspect", RequestInspectPolicy: "/policy", UIPath: "/ui/", RequestInspectMaxBody: 64})
-	for _, k := range []string{`"request_inspect":"/inspect"`, `"request_inspect_policy":"/policy"`, `"ui_path":"/ui/"`, `"request_inspect_max_body":64`, `"static_capture_paths"`, `"permitted_api_endpoints"`, `"version_major"`} {
+	b, _ := json.Marshal(IntroSpect{ID: "x", DynamicCaptureSniff: "/sniff", UIPath: "/ui/", DynamicCaptureSniffBodyKB: 64})
+	for _, k := range []string{`"dynamic_capture_sniff":"/sniff"`, `"ui_path":"/ui/"`, `"dynamic_capture_sniff_body_kb":64`, `"static_capture_paths"`, `"permitted_api_endpoints"`, `"version_major"`} {
 		if !bytes.Contains(b, []byte(k)) {
 			t.Errorf("introspect JSON missing %s: %s", k, b)
 		}
