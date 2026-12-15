@@ -14,9 +14,26 @@ export const shieldBadge = e => shieldSent(e)?(e.display_state==='In catalogue'?
 // Receipt precedence is identical for badges, rows and both count views.
 export const shieldTone = e => shieldSent(e)||e.display_state==='In catalogue' ? 'shared' : e.excluded ? 'local' : e.state==='failed'||e.failure ? 'attention' : ['Shared tonight','Later night','Waiting'].includes(e.display_state) ? 'tonight' : 'local';
 export function shieldCounts(s) {
- const counts={shared:0,tonight:0,local:0,updates:s.catalogue_ready?(s.profiles||[]).length:0};
+ const counts={shared:0,tonight:0,local:0,updates:s.catalogue_ready?(s.offers||[]).length:0};
  for(const e of s.entries||[]){const tone=shieldTone(e);counts[tone==='shared'?'shared':tone==='tonight'?'tonight':'local']++;}
  return counts;
+}
+// One line per host for "Your apps": its app and what its own exceptions do.
+// Only exceptions you add yourself are shared; profile exceptions come from the
+// catalogue. Hosts without an app profile and without own exceptions are left out.
+export function appStatus(config,entries,profileName=id=>id){
+ const own=new Map((config?.exceptions||[]).filter(x=>!x.source?.startsWith('profile:')).map(x=>[x.id,x.host]));
+ const hosts=new Map();
+ for(const [name,h] of Object.entries(config?.hosts||{}))if((h.profiles||[]).length&&name!=='/'&&!name.includes('*'))hosts.set(name,[]);
+ for(const e of entries||[]){const host=own.get(e.exception_id);if(!host)continue;if(!hosts.has(host))hosts.set(host,[]);hosts.get(host).push(e);}
+ return [...hosts].sort((a,b)=>a[0].localeCompare(b[0])).map(([host,list])=>{
+  const profiles=config?.hosts?.[host]?.profiles||[],app=profiles.length?profiles.map(p=>profileName(p.id)).join(', '):'No app profile';
+  if(!list.length)return {host,app,tone:'none',text:'Ready to share · no own exceptions yet'};
+  const n={shared:0,tonight:0,local:0};for(const e of list){const t=shieldTone(e);n[t==='shared'?'shared':t==='tonight'?'tonight':'local']++;}
+  let text=[n.shared&&`${n.shared} shared`,n.tonight&&`${n.tonight} queued`,n.local&&`${n.local} ${n.local===1?'stays':'stay'} local`].filter(Boolean).join(' · ');
+  if(!n.shared&&!n.tonight)text+=!profiles.length?' · choose an app profile':profiles.length>1?' · choose the app':'';
+  return {host,app,tone:n.shared?'shared':n.tonight?'tonight':'local',text};
+ });
 }
 export function overviewText(entries) {
  const pending=entries.filter(e=>shieldTone(e)==='tonight').sort((a,b)=>a.next-b.next);
@@ -35,7 +52,7 @@ export function overviewText(entries) {
 
 // Community controls do not save WAF policy. Automatic sharing is driven by
 // the server, not browser navigation or an open tab.
-export function initCommunity({api, getConfig, reviewProfile, invalidateReviews}) {
+export function initCommunity({api, getConfig, reviewProfile, invalidateReviews, profileName=id=>id, isBundled=()=>false}) {
  const $=id=>document.getElementById(id);
  const node=(tag,text,cls)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;};
  const icon=name=>{const svg=document.createElementNS('http://www.w3.org/2000/svg','svg'),use=document.createElementNS(svg.namespaceURI,'use');svg.classList.add('shield-icon');svg.setAttribute('aria-hidden','true');use.setAttribute('href',`shield-icons.svg#${name}`);svg.append(use);return svg;};
@@ -49,6 +66,7 @@ export function initCommunity({api, getConfig, reviewProfile, invalidateReviews}
   const pill=$('community-header-pill');if(pill){pill.hidden=!available;pill.classList.toggle('is-active',active);pill.classList.toggle('is-paused',paused);$('community-header-label').textContent='Community Shield · '+label;const dot=pill.querySelector('.shield-live-dot');dot.hidden=!on;dot.classList.toggle('is-paused',paused);$('community-brand-plus').hidden=!active;$('brand-title').setAttribute('aria-label',active?'Zoraxy WAF plus Community Shield':'Zoraxy WAF');}
   $('community-switch-state').textContent=on?'On':'Off';
   const dot=document.querySelector('[data-tab="community"] .shield-dot');if(dot){dot.hidden=!on;dot.classList.toggle('is-paused',paused);}
+  const status=document.querySelector('#settings-menu [data-status="community"]');if(status)status.textContent=available?[label,counts.updates?`${counts.updates} update${counts.updates===1?'':'s'}`:''].filter(Boolean).join(' · '):'Not available';
   const tile=$('community-overview-tile');if(tile)tile.hidden=!available;
   const stats=$('community-stats'),compact=$('community-overview-counts');stats.replaceChildren();if(compact)compact.replaceChildren();
   for(const [key,label,symbol,hint] of metrics){
@@ -93,6 +111,15 @@ export function initCommunity({api, getConfig, reviewProfile, invalidateReviews}
    }
   }catch(err){box.textContent=err.message;}
  }
+ function renderApps(s){
+  const card=$('community-apps-card');if(!card)return;
+  const on=!!(s.configured&&s.broker_url&&s.enabled),list=$('community-apps');card.hidden=!on;list.replaceChildren();if(!on)return;
+  for(const r of appStatus(getConfig(),s.entries,profileName)){
+   const li=node('li',undefined,'community-app'),who=node('span',undefined,'community-app-name'),badge=node('span',undefined,'community-badge '+r.tone);
+   who.append(node('strong',r.host),node('span',r.app,'muted'));badge.append(icon({shared:'check',tonight:'clock',local:'local',none:'info'}[r.tone]),node('span',r.text));li.append(who,badge);list.append(li);
+  }
+  if(!list.children.length)list.append(empty('li','No host has an app profile yet.','patterns'));
+ }
  function renderEntries(){
   const list=$('community-queue'),opened=new Set([...list.querySelectorAll('li > details[open]')].map(d=>d.parentElement.dataset.exception));list.replaceChildren();
   for(const e of state.entries||[]){
@@ -113,7 +140,7 @@ export function initCommunity({api, getConfig, reviewProfile, invalidateReviews}
    const profiles=getConfig()?.hosts?.[local?.host]?.profiles||[];
    const needsApp=['App not recognised','Choose which app this pattern belongs to (optional)'].includes(e.reason)||(e.excluded&&!hasBody&&e.reason==='you chose not to share'&&!e.choice?.service&&profiles.length!==1);
    if(needsApp&&e.services?.length){
-    const label=node('label','App (optional — without it this pattern stays local)'),select=node('select');select.dataset.communityAction='app';select.setAttribute('aria-label','App (optional — without it this pattern stays local)');select.add(new Option('Choose an app…',''));
+    const label=node('label','App (optional — without it this pattern stays local)'),select=node('select');select.dataset.communityAction='app';select.setAttribute('aria-label','App (optional — without it this pattern stays local)');select.add(new Option('Choose an app',''));
     for(const id of e.services||[])select.add(new Option(id,id));select.value=e.choice?.service||'';
     select.addEventListener('change',()=>act(()=>choose(e,{...e.choice,service:select.value})));label.append(select);detail.append(label);
    }
@@ -141,15 +168,22 @@ export function initCommunity({api, getConfig, reviewProfile, invalidateReviews}
   $('community-provider').textContent=s.broker_url?`Destination: ${s.broker_url}`:'';
   $('community-example').textContent=s.example?prettyProposal(s.example):'';
   $('community-status').textContent=available?(s.error||''):'';
-  renderEntries();overview();badges();
+  renderApps(s);renderEntries();overview();badges();
   $('community-catalogue-status').textContent=s.catalogue_ready?`Verified catalogue v${s.catalogue_version}. Checked ${communityDate(s.verified_at)}. Expires ${communityDate(s.expires_at)}.`:'';
   const updates=$('community-updates');updates.replaceChildren();
-  if(!s.catalogue_ready||!s.profiles?.length)updates.append(empty('div','No verified updates right now.','updates'));
-  if(s.catalogue_ready){const offered=new Set((s.profiles||[]).map(p=>p.id));for(const [name,h] of Object.entries(getConfig()?.hosts||{}))for(const p of h.profiles||[])if(!offered.has(p.id))updates.append(node('p',`${name}: ${p.id} v${p.version} is not offered in this catalogue. Your policy is unchanged. Keep it, or review removal in Hosts.`));}
-  for(const p of s.profiles||[]){
-   const box=node('div',undefined,'card'),label=node('label',`${p.name} v${p.version} available · choose one host `),host=node('select');host.setAttribute('aria-label',`${p.name} update host`);host.add(new Option('Choose an exact saved host…',''));
-   for(const [name,h] of Object.entries(getConfig()?.hosts||{})){if(name==='/'||name.includes('*'))continue;const applied=(h.profiles||[]).find(x=>x.id===p.id);if(!applied||applied.version<=p.version)host.add(new Option(`${name}${applied?' · installed v'+applied.version:' · not installed'}`,name));}
-   const b=button('Preview update for this host',()=>reviewProfile(host.value,p.id,s.catalogue_token));b.disabled=true;host.addEventListener('change',()=>{b.disabled=!host.value;});label.append(host);box.append(label,b);updates.append(box);
+  // What this plugin can apply (a bundled app: its profile plus the reviewed additions).
+  const offers=s.catalogue_ready?(s.offers||[]):[];
+  if(!offers.length)updates.append(empty('div','No verified updates right now.','updates'));
+  if(s.catalogue_ready){const offered=new Set(offers.map(p=>p.id));for(const [name,h] of Object.entries(getConfig()?.hosts||{}))for(const p of h.profiles||[])if(!offered.has(p.id)&&!isBundled(p.id))updates.append(node('p',`${name}: the ${p.id} profile is not offered in this catalogue. Your policy is unchanged. Keep it, or review removal in Hosts.`));}
+  const hosts=Object.entries(getConfig()?.hosts||{}).filter(([name])=>name!=='/'&&!name.includes('*'));
+  for(const p of offers){
+   const box=node('div',undefined,'card');box.dataset.offer=p.id;
+   // Hosts with an older version: the update is also a task in To do.
+   for(const [name] of hosts.filter(([,h])=>(h.profiles||[]).some(x=>x.id===p.id&&x.version<p.version))){const row=node('div',undefined,'shield-offer');row.append(node('span',`${p.name} update for ${name}`),button('Review update',()=>reviewProfile(name,p.id,s.catalogue_token)));box.append(row);}
+   const others=hosts.filter(([,h])=>!(h.profiles||[]).some(x=>x.id===p.id));
+   if(others.length){const label=node('label',`${p.name} profile for another host `),host=node('select');host.setAttribute('aria-label',`${p.name} profile host`);host.add(new Option('Choose an exact saved host',''));for(const [name] of others)host.add(new Option(name,name));
+    const b=button('Preview for this host',()=>reviewProfile(host.value,p.id,s.catalogue_token));b.disabled=true;host.addEventListener('change',()=>{b.disabled=!host.value;});label.append(host);box.append(label,b);}
+   updates.append(box);
   }
   $('community-check').disabled=working||!s.configured||!s.catalogue_url;
  }

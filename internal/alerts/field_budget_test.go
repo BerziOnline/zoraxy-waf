@@ -22,7 +22,7 @@ func TestBudgetNoticesKeepCountsAndBothOutcomes(t *testing.T) {
 		if a.LimitReport.Count != 3 || a.LimitReport.Rows[0].DistinctIPs != 2 {
 			t.Fatal(a)
 		}
-		for _, text := range []string{"'Check up to 2000 fields here' (≈ 750 ms)", "parts of at most 2000 fields", "Only the first 64 KiB", "3 requests", "2 distinct client IPs"} {
+		for _, text := range []string{"'Check up to 2000 fields here' (≈ 750 ms)", "parts of at most 2000 fields", "Only the first 64 KiB", "3 requests", "from 2 client IPs: `192.0.2.1`, `192.0.2.2`"} {
 			if !strings.Contains(a.Message, text) {
 				t.Fatal(a.Message)
 			}

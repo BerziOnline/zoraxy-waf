@@ -25,7 +25,7 @@ import (
 	"zoraxy-waf-plugin/internal/zoraxy"
 )
 
-const pluginID = "org.zoraxy.waf"
+const pluginID = "io.github.berzionline.zoraxy.waf"
 
 // dataDir is where config.json and the records live: ZORAXY_WAF_DATA_DIR or
 // data/ next to the binary.
@@ -57,7 +57,7 @@ func sniffBodyKB() int {
 // introspect describes the plugin to Zoraxy. bodyKB is the request body
 // prefix Zoraxy sends with each sniff call.
 func introspect(bodyKB int) wire.IntroSpect {
-	return wire.IntroSpect{DynamicCaptureSniffBodyKB: bodyKB, ID: pluginID, Name: "Zoraxy WAF", Author: "Zoraxy WAF contributors", AuthorContact: "https://github.com/BerziOnline/zoraxy-waf/issues", URL: "https://github.com/BerziOnline/zoraxy-waf", Description: "Web application firewall (Coraza + OWASP CRS). Inspects requests before routing via the dynamic capture sniffer; allowed traffic continues normal Zoraxy routing.", Type: wire.PluginTypeRouter, VersionMajor: 0, VersionMinor: 4, VersionPatch: 0, DynamicCaptureSniff: "/sniff", DynamicCaptureIngress: "/capture", UIPath: "/ui", DashboardWidget: "/api/widget", StaticCapturePaths: []wire.StaticCaptureRule{}, SubscriptionsEvents: map[string]string{}, PermittedAPIEndpoints: []wire.PermittedAPIEndpoint{
+	return wire.IntroSpect{DynamicCaptureSniffBodyKB: bodyKB, ID: pluginID, Name: "Zoraxy WAF", Author: "Zoraxy WAF contributors", AuthorContact: "https://github.com/BerziOnline/zoraxy-waf/issues", URL: "https://github.com/BerziOnline/zoraxy-waf", Description: "Web application firewall (Coraza + OWASP CRS). Inspects requests before routing via the dynamic capture sniffer; allowed traffic continues normal Zoraxy routing.", Type: wire.PluginTypeRouter, VersionMajor: 0, VersionMinor: 5, VersionPatch: 0, DynamicCaptureSniff: "/sniff", DynamicCaptureIngress: "/capture", UIPath: "/ui", DashboardWidget: "/api/widget", StaticCapturePaths: []wire.StaticCaptureRule{}, SubscriptionsEvents: map[string]string{}, PermittedAPIEndpoints: []wire.PermittedAPIEndpoint{
 		{Method: "GET", Endpoint: zoraxy.EndpointProxyList, Reason: "Read the HTTP proxy routes to list your hosts in the WAF (read-only)"},
 		{Method: "GET", Endpoint: zoraxy.EndpointPluginGroups, Reason: "See which route tags send traffic through the WAF (read-only)"},
 		{Method: "GET", Endpoint: zoraxy.EndpointGeoIP, Reason: "Look up the country of attacking IPs for rankings, reports and alerts (read-only)"},
@@ -120,8 +120,22 @@ func run(args []string, out io.Writer) error {
 	} else {
 		fmt.Fprintln(out, "Zoraxy gave no plugin API key; the host list shows hosts from traffic and overrides only")
 	}
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	// Zoraxy stops a plugin with GET /ui/term and right after with SIGTERM.
+	// The signal stays handled for the whole shutdown (signal.NotifyContext
+	// would drop the handler on /term): an unhandled SIGTERM kills the
+	// process before the WAF has saved its state, and Zoraxy reports that as
+	// a crash and force-kills the plugin after 5 s.
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
+	stopSignal := make(chan os.Signal, 1)
+	signal.Notify(stopSignal, os.Interrupt, syscall.SIGTERM)
+	go func() {
+		select {
+		case <-stopSignal:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
 	go admin.RunReports(ctx, s)
 	server := &http.Server{Addr: "127.0.0.1:" + strconv.Itoa(cfg.Port), Handler: routes(s, cancel), ReadHeaderTimeout: 2 * time.Second, ReadTimeout: 35 * time.Second, WriteTimeout: 35 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 64 << 10}
 	done := make(chan struct{})

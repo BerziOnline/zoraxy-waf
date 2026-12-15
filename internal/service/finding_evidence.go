@@ -105,7 +105,7 @@ func findingEvidenceWithFacts(f learning.Finding, rows []events.Event, facts map
 			out.ScoredSamples++
 			out.MaxScore = max(out.MaxScore, ev.AnomalyScore)
 		}
-		local := learning.IsLocalEvent(ev)
+		local := learning.VerifiedLocalEvent(ev)
 		if key := evidenceClientKey(ev.ClientIP); key != "" {
 			clients[key] = true
 			if local {

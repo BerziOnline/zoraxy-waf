@@ -16,7 +16,10 @@ func TestLimitPolicyAPIReadOnlyAndCSRF(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
-	for _, k := range []string{"observations", "recommended", "calibration", "config_revision"} {
+	if got["calibration"] != nil {
+		t.Fatal("limits included a calibration from another machine")
+	}
+	for _, k := range []string{"observations", "recommended", "config_revision"} {
 		if got[k] == nil {
 			t.Error("missing", k)
 		}

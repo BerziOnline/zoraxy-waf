@@ -129,6 +129,68 @@ func call(h http.Handler, method, path, body, proxy, csrf string) *httptest.Resp
 	h.ServeHTTP(w, r)
 	return w
 }
+func TestMeasurementRequiresConfirmedWritesAndReportsConcurrentStart(t *testing.T) {
+	s, h := setup(t)
+	const path = "/ui/api/check-measurement"
+	for _, tc := range []struct {
+		method, csrf string
+		code         int
+	}{{"PUT", "trusted", 405}, {"POST", "", 403}, {"DELETE", "", 403}, {"POST", "trusted", 200}, {"POST", "trusted", 409}} {
+		w := call(h, tc.method, path, "{}", "trusted", tc.csrf)
+		if w.Code != tc.code {
+			t.Fatalf("%s: %d %s", tc.method, w.Code, w.Body)
+		}
+		if w.Code == 409 && (!strings.HasPrefix(w.Header().Get("Content-Type"), "text/plain") || strings.TrimSpace(w.Body.String()) != "A measurement is already running.") {
+			t.Fatal(w.Result(), w.Body)
+		}
+	}
+	s.CancelMeasurement()
+}
+func TestBusyPreviewStillValidatesOtherRequests(t *testing.T) {
+	entered, release := make(chan struct{}), make(chan struct{})
+	s, err := service.New(service.Options{DataDir: t.TempDir(), MaintenanceEvery: -1, BeforeLimitPreview: func() { close(entered); <-release }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	h := Handler(s)
+	body, _ := json.Marshal(s.Current())
+	req := func(b string) *httptest.ResponseRecorder {
+		return call(h, "POST", "/ui/api/global-limit-impact", b, "trusted", "trusted")
+	}
+	done := make(chan int, 1)
+	go func() { done <- req(string(body)).Code }()
+	select {
+	case <-entered:
+	case c := <-done:
+		t.Fatalf("first request returned %d", c)
+	case <-time.After(time.Second):
+		close(release)
+		t.Fatal("first preview did not start")
+	}
+	invalid, second := req(`{"max_fields":"bad"}`), req(string(body))
+	close(release)
+	if first := <-done; first != 200 || invalid.Code != 400 || second.Code != 409 || strings.TrimSpace(second.Body.String()) != "A preview is already running." {
+		t.Fatal(first, invalid.Code, second.Code, second.Body)
+	}
+}
+func TestPreviewValidatesTheProposedSettingsTogether(t *testing.T) {
+	s, h := setup(t)
+	c := s.Current()
+	c.MaxConcurrent = 16
+	c.MaxFields = 10000
+	c.BodyTimeoutMS = 2400
+	b, _ := json.Marshal(c)
+	path := "/ui/api/global-limit-impact"
+	w := call(h, "POST", path, string(b), "trusted", "trusted")
+	if w.Code != 200 {
+		t.Errorf("valid settings %d %s", w.Code, w.Body)
+	}
+	w = call(h, "POST", path, `{"max_fields":"not a number"}`, "trusted", "trusted")
+	if w.Code != 400 {
+		t.Fatalf("invalid number: %d %s", w.Code, w.Body)
+	}
+}
 func TestStateRequiresProxyAndMutationsRequireEcho(t *testing.T) {
 	s, h := setup(t)
 	if w := call(h, "GET", "/ui/api/state", "", "", ""); w.Code != 403 {

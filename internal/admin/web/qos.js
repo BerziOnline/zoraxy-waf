@@ -15,6 +15,6 @@ export function initQoS(){
  const head=table.createTHead().insertRow();for(const label of ['', 'Short','Large']){const th=document.createElement('th');th.textContent=label;head.append(th)}head.cells[0].style.width='56%';
  const rows=[['Checked','checked',false],['Wait (95 % shorter than)','wait_p95_ms',true],['Check time (95 % shorter than)','inspect_p95_ms',true],['Not started in time','never_started',false],['Finished too late','finished_late',false],['Passed on by Zoraxy before the check finished','core_passed',false],['Refused: one client sent too much','client_share',false]];
  const body=table.createTBody();const cells=rows.map(([label])=>{const row=body.insertRow();const name=document.createElement('th');name.scope='row';name.textContent=label;name.style.cssText='text-align:left;white-space:normal';row.append(name);return [row.insertCell(),row.insertCell()]});
- disclosure.append(table);box.append(text,info);document.querySelector('#overview').append(box);
+ disclosure.append(table);box.append(text,info);document.querySelector('#activity').append(box);
  return {render(stats){const q=stats?.qos||{};text.textContent=capacitySummary(q);rows.forEach(([,key,ms],i)=>{[q.light,q.heavy].forEach((v,j)=>{const n=number(v?.[key]);cells[i][j].textContent=ms?`${n.toFixed(1)} ms`:String(n)})})}};
 }

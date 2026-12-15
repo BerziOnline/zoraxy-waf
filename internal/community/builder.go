@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"slices"
 	"time"
@@ -56,13 +57,9 @@ func ValidateCataloguePayload(payload []byte, now time.Time) (Catalogue, error) 
 			return Catalogue{}, ErrCatalogue
 		}
 		prev = p.ID
-		if bundled, ok := profiles.Get(p.ID); ok {
-			a, _ := canonical(p)
-			b, _ := canonical(bundled)
-			if p.Version < bundled.Version || (p.Version == bundled.Version && SHA256(a) != SHA256(b)) {
-				return Catalogue{}, ErrRollback
-			}
-		}
+		// An entry for a bundled app at or below this build's version is
+		// already shipped (OfferedProfile offers nothing); it stays valid for
+		// older builds and does not invalidate the other entries.
 	}
 	return c, nil
 }
@@ -101,18 +98,40 @@ func PrepareCatalogue(baseline, artifact, approval []byte, baselineHash, audienc
 	if err != nil || !ed25519.Verify(approvalKey, append([]byte("waf-profile-approval/v1\n"), grant...), sig) {
 		return nil, bad
 	}
+	// Entries only ever grow by approved additions, so an addition proposed
+	// against an older version of the same entry still applies to the current one.
+	// For an app the plugin bundles the entry holds additions only: the bundled
+	// lines stay in the plugin (OfferedProfile) and are never copied here.
+	bundled, isBundled := profiles.Get(a.Proposal.Service)
+	add := a.Diff.AddException
+	if isBundled && !slices.Equal(uncovered(bundled, add).Rules, add.Rules) {
+		return nil, bad // the plugin already ships (part of) this line
+	}
 	found := false
 	for i, p := range base.Profiles {
 		if p.ID != a.Proposal.Service {
 			continue
 		}
-		if found || p.Version != a.Proposal.ProfileVersion {
-			return nil, bad
+		// The entry is offered above the bundled version only (OfferedProfile), so a
+		// bundled app's entry continues above whichever of the two is higher.
+		top := p.Version
+		if isBundled {
+			top = max(top, bundled.Version)
+		}
+		if found || a.Proposal.ProfileVersion > top || !slices.Equal(uncovered(profiles.Profile{Exceptions: p.Exceptions}, add).Rules, add.Rules) {
+			return nil, bad // a newer base than known, or the entry already holds (part of) this line
 		}
 		found = true
-		p.Version++
-		p.Exceptions = append(p.Exceptions, a.Diff.AddException)
+		p.Version = top + 1
+		p.Exceptions = append(p.Exceptions, add)
 		base.Profiles[i] = p
+	}
+	if !found && isBundled {
+		if len(identity) > 0 || a.Proposal.ProfileVersion > bundled.Version {
+			return nil, bad
+		}
+		base.Profiles = append(base.Profiles, profiles.Profile{SchemaVersion: 1, ID: bundled.ID, Name: bundled.Name, Version: bundled.Version + 1, Homepage: bundled.Homepage, Detect: profiles.Detect{Paths: []string{}}, Methods: json.RawMessage(`"website"`), Exceptions: []profiles.Exception{add}})
+		found = true
 	}
 	if !found {
 		if a.Proposal.ProfileVersion != 0 || len(identity) != 1 {

@@ -1,4 +1,4 @@
-// Package crsplugins embeds unmodified, pinned official CRS exclusion plugins.
+// Package crsplugins embeds unmodified, pinned CRS exclusion plugins.
 package crsplugins
 
 import (
@@ -17,6 +17,7 @@ var files embed.FS
 type Plugin struct {
 	Name       string `json:"name"`
 	Repository string `json:"repository"`
+	Type       string `json:"type"`
 	Commit     string `json:"commit"`
 	Version    string `json:"version"`
 	Shipped    bool   `json:"shipped"`
@@ -54,10 +55,10 @@ func Known(name string) bool {
 	return false
 }
 
-// Directives returns the documented config -> before -> CRS -> after order.
-// gates remove the entire assigned plugin ID block *before* its first rule,
-// even rules preceding its own enabled-variable guard. SERVER_NAME is set
-// by Coraza's caller to the canonical request host, never a client header.
+// Directives places the phase-1 host gates before any plugin rules, then emits
+// the documented config -> before -> CRS -> after order. The gates can remove
+// even phase-1 rules from a plugin's config file. SERVER_NAME is set by
+// Coraza's caller to the canonical request host, never a client header.
 func Directives(hosts map[string][]string) (string, string, error) {
 	var config, gates, before, after strings.Builder
 	for i, p := range Manifest() {
@@ -74,7 +75,14 @@ func Directives(hosts map[string][]string) (string, string, error) {
 			escaped = append(escaped, regexp.QuoteMeta(host))
 		}
 		// An exact anchored alternation, never @within / substring matching.
-		fmt.Fprintf(&gates, "SecRule SERVER_NAME \"!@rx ^(?:%s)$\" \"id:%d,phase:1,pass,t:none,nolog,ctl:ruleRemoveById=%d-%d\"\n", strings.Join(escaped, "|"), 110000+i, p.Range.Start, p.Range.End)
+		pattern := "^(?:" + strings.Join(escaped, "|") + ")$"
+		fmt.Fprintf(&gates, "SecRule SERVER_NAME \"!@rx %s\" \"id:%d,phase:1,pass,t:none,nolog,ctl:ruleRemoveById=%d-%d\"\n", pattern, 110000+i, p.Range.Start, p.Range.End)
+		if p.Name == "vimbadmin-crs-plugin" {
+			// Use upstream's documented per-vhost opt-in (9529001) before its
+			// config seeds defaults. This app profile opts out of hardening;
+			// the runtime false-positive exclusions stay active.
+			fmt.Fprintf(&gates, "SecRule SERVER_NAME \"@rx %s\" \"id:9529001,phase:1,pass,t:none,nolog,setvar:tx.vimbadmin-plugin_enabled=1,setvar:tx.vimbadmin-plugin_positive_security=0\"\n", pattern)
+		}
 		for _, part := range []struct {
 			suffix string
 			out    *strings.Builder
@@ -98,5 +106,5 @@ func Directives(hosts map[string][]string) (string, string, error) {
 	if gates.Len() > 0 {
 		gates.WriteString("SecRule REQUEST_METHOD \"@rx ^(?:TRACE|CONNECT)$\" \"id:110099,phase:1,deny,status:403,t:none,log,msg:'Unsafe proxy method'\"\n")
 	}
-	return config.String() + gates.String() + before.String(), after.String(), nil
+	return gates.String() + config.String() + before.String(), after.String(), nil
 }

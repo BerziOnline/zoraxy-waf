@@ -2,7 +2,7 @@
   "schema_version": 1,
   "id": "immich",
   "name": "Immich",
-  "version": 2,
+  "version": 3,
   "homepage": "https://immich.app",
   "detect": {
     "paths": [
@@ -25,6 +25,14 @@
       "argument": "",
       "reason": "The Immich mobile app sends a Content-Type header on this version check, which has no body.",
       "target_class": "protocol"
+    },
+    {
+      "rules": [942220],
+      "method": "POST",
+      "path": "/api/download/info",
+      "argument": "json.archiveSize",
+      "reason": "Immich web sends its default archive size of 4 GiB, a number this overflow check mistakes for an attack.",
+      "target_class": "sqli"
     }
   ]
 }

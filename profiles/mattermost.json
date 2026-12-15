@@ -2,7 +2,7 @@
   "schema_version": 1,
   "id": "mattermost",
   "name": "Mattermost",
-  "version": 4,
+  "version": 5,
   "homepage": "https://mattermost.com",
   "detect": {
     "paths": [
@@ -191,6 +191,15 @@
       "argument": "json.*.title",
       "reason": "New cards arrive as array items whose titles can start with a link and end with a question mark; Focalboard stores titles as text, not as remote files to include.",
       "target_class": "rfi"
+    },
+    {
+      "protocol": "body-form",
+      "rules": [920420],
+      "method": "POST",
+      "path": "/api/v4/users/*/posts/*/set_unread",
+      "argument": "",
+      "reason": "Mattermost Mobile labels the JSON body of mark as unread as text/plain.",
+      "target_class": "protocol"
     }
   ]
 }

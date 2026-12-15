@@ -55,11 +55,11 @@ func (c Config) validateFieldPolicies() error {
 	}
 	variants := c.FieldConfigurations()
 	if len(variants) > MaxFieldConfigurations {
-		return fmt.Errorf("at most %d distinct (paranoia_level, max_fields) configurations", MaxFieldConfigurations)
+		return fmt.Errorf("Use at most %d combinations of inspection strictness and field limit (paranoia_level, max_fields). Choose a field limit already in use.", MaxFieldConfigurations)
 	}
 	for _, v := range variants {
 		if v.MaxFields > FieldLimit && int64(v.MaxFields)*int64(c.MaxConcurrent) > MaxExpandedFieldSlots {
-			return fmt.Errorf("max_fields above %d requires max_fields * max_concurrent <= %d", FieldLimit, MaxExpandedFieldSlots)
+			return fmt.Errorf("This field limit needs fewer parallel checks (max_concurrent ≤ %d). Choose a lower field limit.", MaxExpandedFieldSlots/v.MaxFields)
 		}
 	}
 	return nil

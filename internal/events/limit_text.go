@@ -31,6 +31,9 @@ func (e Event) limitExplanation(detail inspectiontext.Context) string {
 	if reason == "body" {
 		count, limit = e.ObservedBodyBytes, e.BodyLimitBytes
 	}
+	if reason == "body_wait" {
+		count, limit = e.ObservedBodyBytes, 0
+	}
 	if e.Action == ActionError && reason != "time" && reason != "capacity" {
 		return "The check failed. " + inspectiontext.FailureOutcome(e.LimitAction)
 	}

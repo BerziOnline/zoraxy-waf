@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"testing"
 	"testing/fstest"
+
+	"zoraxy-waf-plugin/internal/crsplugins"
 )
 
 func TestShippedProfiles(t *testing.T) {
@@ -15,6 +17,28 @@ func TestShippedProfiles(t *testing.T) {
 		})
 	}
 }
+
+func TestBundledCRSProfileInventory(t *testing.T) {
+	profilesByPlugin := map[string][]string{}
+	for _, p := range All() {
+		if p.CRSPlugin != "" {
+			profilesByPlugin[p.CRSPlugin] = append(profilesByPlugin[p.CRSPlugin], p.ID)
+		}
+	}
+	for _, p := range crsplugins.Manifest() {
+		ids := profilesByPlugin[p.Name]
+		if p.Type != "official" && p.Type != "3rd-party" {
+			t.Errorf("plugin %s has invalid registry type %q", p.Name, p.Type)
+		}
+		if p.Shipped && len(ids) != 1 {
+			t.Errorf("bundled plugin %s needs exactly one embedded profile, got %v", p.Name, ids)
+		}
+		if !p.Shipped && (len(ids) != 0 || p.SkipReason == "") {
+			t.Errorf("unbundled plugin %s needs a skip reason and no profile, got %q and %v", p.Name, p.SkipReason, ids)
+		}
+	}
+}
+
 func TestRejectBroadExceptions(t *testing.T) {
 	p, _ := Get("mattermost")
 	for name, change := range map[string]func(*Exception){"method": func(e *Exception) { e.Method = "" }, "path": func(e *Exception) { e.Path = "/*" }, "wildcard": func(e *Exception) { e.Path = "/a/x*/b" }, "field": func(e *Exception) { e.Argument = "" }, "collection": func(e *Exception) { e.Argument = "ARGS:.*" }, "unknown": func(e *Exception) { e.Rules = []int{932999} }, "score": func(e *Exception) { e.Rules = []int{949110} }, "method-rule": func(e *Exception) { e.Rules = []int{911100} }, "reason": func(e *Exception) { e.Reason = "" },

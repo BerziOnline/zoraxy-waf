@@ -24,7 +24,7 @@ import (
 	"time"
 
 	"zoraxy-waf-plugin/internal/events"
-	"zoraxy-waf-plugin/internal/fieldscope"
+	"zoraxy-waf-plugin/internal/pathscope"
 )
 
 const (
@@ -54,6 +54,7 @@ type Finding struct {
 	MaxURLFields     int       `json:"max_url_fields,omitempty"`
 	MaxBodyFields    int       `json:"max_body_fields,omitempty"`
 	MaxBodyBytes     int       `json:"max_body_bytes,omitempty"`
+	BodyLimitBytes   int       `json:"body_limit_bytes,omitempty"` // limit at the largest observation, not today's configuration
 	ContentClass     string    `json:"content_class,omitempty"`
 	CountsIncomplete bool      `json:"counts_incomplete,omitempty"`
 	Method           string    `json:"method"`
@@ -61,7 +62,8 @@ type Finding struct {
 	Example          string    `json:"example"` // newest concrete path
 	Rules            []Rule    `json:"rules"`
 	Count            int       `json:"count"`
-	WithLogin        int       `json:"with_login"`        // requests that carried a login
+	WithLogin        int       `json:"with_login"` // requests that carried a login
+	VerifiedLocal    int       `json:"verified_local,omitempty"`
 	Local            int       `json:"local,omitempty"`   // requests from a private network: the operator's own automation, not a scanner
 	Clients          []uint64  `json:"clients,omitempty"` // hashed client IPs (distinct, capped)
 	FirstSeen        time.Time `json:"first_seen"`
@@ -200,7 +202,7 @@ func (s *Store) ObservePath(key, path string, login bool, now time.Time) {
 // names, see WithLoginHeader). Scoring and correlation rules are skipped
 // (same as exception suggestions).
 func (s *Store) Record(key string, ev events.Event, login bool) {
-	sugg := events.Suggest(ev)
+	sugg := events.DetectionParts(ev)
 	msg := map[int]string{}
 	if len(sugg) == 0 {
 		if len(ev.Matches) > 0 {
@@ -243,9 +245,6 @@ func (s *Store) Record(key string, ev events.Event, login bool) {
 	// a login, or a rule it never showed fires now on a request with one.
 	reopen := login && f.Dismissed && f.WithLogin == 0
 	for _, sg := range sugg {
-		if normalized, err := fieldscope.Normalize(sg.Argument); err == nil {
-			sg.Argument = normalized
-		}
 		known := false
 		for i, r := range f.Rules {
 			if r.ID == sg.RuleID && r.Argument == sg.Argument {
@@ -268,6 +267,9 @@ func (s *Store) Record(key string, ev events.Event, login bool) {
 	}
 	if local {
 		f.Local++
+		if ev.ClientIPVerified {
+			f.VerifiedLocal++
+		}
 	}
 	if reopen {
 		f.Dismissed = false
@@ -394,7 +396,7 @@ func (s *Store) Dismiss(key, finding string, dismissed bool) error {
 	defer s.mu.Unlock()
 	h := s.hosts[key]
 	if h == nil || h.Findings[finding] == nil {
-		return errors.New("finding not found")
+		return errors.New("decision not found")
 	}
 	h.Findings[finding].Dismissed = dismissed
 	s.dirty = true
@@ -527,39 +529,11 @@ func WithLogin(headerNames []string) bool {
 func Pattern(path string) string {
 	parts := strings.Split(path, "/")
 	for i, p := range parts {
-		if idLike(p) {
+		if pathscope.IDLike(p) {
 			parts[i] = "*"
 		}
 	}
 	return strings.Join(parts, "/")
-}
-
-func idLike(seg string) bool {
-	if seg == "" {
-		return false
-	}
-	digits, letters, other := 0, 0, 0
-	for _, c := range seg {
-		switch {
-		case c >= '0' && c <= '9':
-			digits++
-		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z':
-			letters++
-		case c == '-' || c == '_':
-		default:
-			other++
-		}
-	}
-	switch {
-	case other > 0:
-		return false // file names, encoded text
-	case letters == 0:
-		return digits > 0 // numeric id
-	case len(seg) >= 16:
-		return digits > 0 || len(seg) >= 24 // uuid, token
-	default:
-		return len(seg) >= 8 && digits >= 2 // short mixed id like ab12cd34
-	}
 }
 
 // ClientKey is shared by lifetime learning and stored-event evidence.
@@ -647,6 +621,8 @@ func isLocal(ip string) bool { return IsLocal(ip) }
 // core's answer and the address the trusted proxy appended disagree
 // (client_ip_claimed is set), one of them was chosen by the client and the
 // plugin cannot know which: the request counts as local only if both are.
+func VerifiedLocalEvent(ev events.Event) bool { return ev.ClientIPVerified && IsLocalEvent(ev) }
+
 func IsLocalEvent(ev events.Event) bool {
 	// No marker means a pre-fix event whose stored address may be client-chosen.
 	return ev.ClientIPChecked && IsLocal(ev.ClientIP) && (ev.ClientIPClaimed == "" || IsLocal(ev.ClientIPClaimed))

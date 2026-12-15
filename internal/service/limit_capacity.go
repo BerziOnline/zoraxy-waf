@@ -16,6 +16,10 @@ func (s *Service) knownOversizeAtCapacity(snap *snapshot, e config.Effective, p 
 	if !p.BodyIncluded || !p.BodyTruncated && len(p.Body) <= e.MaxBodyKB*1024 {
 		return wire.InspectResult{}, false
 	}
+	if pausedWithin(p, e.MaxBodyKB*1024) {
+		// The client paused: nothing is known to be over the limit.
+		return wire.InspectResult{}, false
+	}
 	class := "upload"
 	ct, ambiguous := limitContentType(p.Header)
 	ct, _, _ = strings.Cut(strings.ToLower(ct), ";")
@@ -34,6 +38,7 @@ func (s *Service) knownOversizeAtCapacity(snap *snapshot, e config.Effective, p 
 	ev.ClientIPClaimed = p.ClientIPClaimed
 	ev.Lane = lane
 	ev.ClientIPChecked = p.ClientIPChecked
+	ev.ClientIPVerified = p.ClientIPVerified
 	ev.Time = s.Now()
 	ev.Engine = snap.cfg.Engine
 	ev.RuleSet = snap.ruleSet

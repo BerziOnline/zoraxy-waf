@@ -138,8 +138,21 @@ func (s *Store) Snapshot() ([]Event, uint64) {
 	return s.listLocked(Filter{}, false), generation
 }
 func (s *Store) listLocked(f Filter, cache bool) []Event {
+	return s.listCountLocked(f, cache, nil)
+}
+
+// NewestSizeAndFieldEvents counts the rest without copying their full event records.
+func (s *Store) NewestSizeAndFieldEvents(limit int) ([]Event, int) {
+	s.diskMu.Lock()
+	defer s.diskMu.Unlock()
+	s.refreshFilesLocked()
+	total := 0
+	rows := s.listCountLocked(Filter{sizeOrFields: true, Limit: limit}, false, &total)
+	return rows, total - len(rows)
+}
+func (s *Store) listCountLocked(f Filter, cache bool, total *int) []Event {
 	generation := s.generation.Load()
-	if q := s.queryCache; q != nil && q.generation == generation && reflect.DeepEqual(q.filter, f) {
+	if q := s.queryCache; total == nil && q != nil && q.generation == generation && reflect.DeepEqual(q.filter, f) {
 		return slices.Clone(q.rows)
 	}
 	all := make(map[string]*Event)
@@ -175,6 +188,9 @@ func (s *Store) listLocked(f Filter, cache bool) []Event {
 		}
 		return out[i].Time.After(out[j].Time)
 	})
+	if total != nil {
+		*total = len(out)
+	}
 	if f.Limit > 0 && len(out) > f.Limit {
 		out = out[:f.Limit]
 	}

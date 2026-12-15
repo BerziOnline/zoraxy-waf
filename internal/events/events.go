@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"zoraxy-waf-plugin/internal/engine"
+	"zoraxy-waf-plugin/internal/fieldscope"
 	"zoraxy-waf-plugin/internal/limitstats"
 	"zoraxy-waf-plugin/internal/pathscope"
 )
@@ -49,39 +50,40 @@ const (
 )
 
 type Event struct {
-	Lane            string    `json:"lane,omitempty"`
-	CorePassed      bool      `json:"core_passed,omitempty"`
-	CoalescedCount  uint64    `json:"coalesced_count,omitempty"`
-	BodyCut         bool      `json:"body_cut,omitempty"`
-	UploadConfirmed bool      `json:"upload_confirmed,omitempty"`
-	timingMissing   bool      // old JSON lacks timing; zero measurements are not proof
-	Severity        string    `json:"severity,omitempty"`
-	WaitMS          float64   `json:"wait_ms"`
-	InspectMS       float64   `json:"inspect_ms"`
-	TimeoutMS       int       `json:"timeout_ms,omitempty"`
-	Version         int       `json:"v"`
-	ID              string    `json:"id"`
-	Time            time.Time `json:"time"`
-	RouteID         string    `json:"route_id,omitempty"`
-	Host            string    `json:"host"`
-	ClientIP        string    `json:"client_ip"`
-	ClientIPClaimed string    `json:"client_ip_claimed,omitempty"` // disagreement prevents treating the source as local
-	ClientIPChecked bool      `json:"client_ip_checked,omitempty"` // set only after the current ingress IP correction
-	Country         string    `json:"country,omitempty"`           // ISO code, attacks only (Zoraxy's GeoIP lookup)
-	Method          string    `json:"method"`
-	Path            string    `json:"path"`
-	Query           string    `json:"query,omitempty"`
-	UserAgent       string    `json:"user_agent,omitempty"`
-	ContentType     string    `json:"content_type,omitempty"`
-	HeaderNames     []string  `json:"header_names,omitempty"`
-	Engine          string    `json:"engine"`
-	RuleSet         string    `json:"rule_set,omitempty"`
-	Revision        uint64    `json:"revision"`
-	Mode            string    `json:"mode"`
-	Paranoia        int       `json:"paranoia_level,omitempty"`
-	Action          string    `json:"action"`
-	Status          int       `json:"status,omitempty"`
-	Coverage        string    `json:"coverage"`
+	Lane             string    `json:"lane,omitempty"`
+	CorePassed       bool      `json:"core_passed,omitempty"`
+	CoalescedCount   uint64    `json:"coalesced_count,omitempty"`
+	BodyCut          bool      `json:"body_cut,omitempty"`
+	UploadConfirmed  bool      `json:"upload_confirmed,omitempty"`
+	timingMissing    bool      // old JSON lacks timing; zero measurements are not proof
+	Severity         string    `json:"severity,omitempty"`
+	WaitMS           float64   `json:"wait_ms"`
+	InspectMS        float64   `json:"inspect_ms"`
+	TimeoutMS        int       `json:"timeout_ms,omitempty"`
+	Version          int       `json:"v"`
+	ID               string    `json:"id"`
+	Time             time.Time `json:"time"`
+	RouteID          string    `json:"route_id,omitempty"`
+	Host             string    `json:"host"`
+	ClientIP         string    `json:"client_ip"`
+	ClientIPClaimed  string    `json:"client_ip_claimed,omitempty"` // disagreement prevents treating the source as local
+	ClientIPVerified bool      `json:"client_ip_verified,omitempty"`
+	ClientIPChecked  bool      `json:"client_ip_checked,omitempty"` // set only after the current ingress IP correction
+	Country          string    `json:"country,omitempty"`           // ISO code, attacks only (Zoraxy's GeoIP lookup)
+	Method           string    `json:"method"`
+	Path             string    `json:"path"`
+	Query            string    `json:"query,omitempty"`
+	UserAgent        string    `json:"user_agent,omitempty"`
+	ContentType      string    `json:"content_type,omitempty"`
+	HeaderNames      []string  `json:"header_names,omitempty"`
+	Engine           string    `json:"engine"`
+	RuleSet          string    `json:"rule_set,omitempty"`
+	Revision         uint64    `json:"revision"`
+	Mode             string    `json:"mode"`
+	Paranoia         int       `json:"paranoia_level,omitempty"`
+	Action           string    `json:"action"`
+	Status           int       `json:"status,omitempty"`
+	Coverage         string    `json:"coverage"`
 	// Partial says what was not inspected when Coverage is "partial".
 	Partial            string         `json:"partial,omitempty"`
 	BodyBytes          int            `json:"body_bytes"`
@@ -291,18 +293,19 @@ func (s scrubber) scrub(msg string) string {
 }
 
 type Filter struct {
-	LimitKind   string
-	Method      string
-	PathPattern string
-	RuleIDs     []int
-	Host        string
-	Action      string
-	RuleID      int
-	ClientIP    string
-	Text        string
-	Since       time.Time
-	Until       time.Time
-	Limit       int
+	sizeOrFields bool // internal query for retained global-policy evidence
+	LimitKind    string
+	Method       string
+	PathPattern  string
+	RuleIDs      []int
+	Host         string
+	Action       string
+	RuleID       int
+	ClientIP     string
+	Text         string
+	Since        time.Time
+	Until        time.Time
+	Limit        int
 }
 
 // passed says whether the request went on to its service. A would-block
@@ -339,6 +342,12 @@ func (ev Event) LimitKind() string {
 func (f Filter) Matches(ev Event) bool { return f.match(&ev) }
 
 func (f Filter) match(ev *Event) bool {
+	if f.sizeOrFields {
+		k := ev.LimitKind()
+		if k != "body" && k != "fields" {
+			return false
+		}
+	}
 	if f.Method != "" && ev.Method != f.Method {
 		return false
 	}
@@ -364,7 +373,7 @@ func (f Filter) match(ev *Event) bool {
 	// whose request reached its service partly inspected (the overview's
 	// "Not fully inspected"); a request the WAF rejected left no gap.
 	if f.Action != "" && !slices.ContainsFunc(strings.Split(f.Action, ","), func(a string) bool {
-		return a == ev.Action || a == "limit" && ev.LimitKind() != "" || a == "partial" && ev.Coverage == "partial" && passed(ev)
+		return a == ev.Action || a == "too_large" && (ev.LimitKind() == "body" || ev.LimitKind() == "fields") || a == "limit" && ev.LimitKind() != "" || a == "partial" && ev.Coverage == "partial" && passed(ev)
 	}) {
 		return false
 	}
@@ -674,16 +683,38 @@ func (s *Store) rotateLocked() error {
 // Suggestion is the narrowest exception that would have prevented one
 // detection rule from matching this request.
 type Suggestion struct {
-	RuleID   int    `json:"rule_id"`
-	Host     string `json:"host"`
-	Method   string `json:"method"`
-	Path     string `json:"path"`
-	Argument string `json:"argument,omitempty"`
+	Family      string `json:"family,omitempty"`
+	ExactHost   bool   `json:"exact_host,omitempty"`
+	PathSyntax  int    `json:"path_syntax,omitempty"`
+	Description string `json:"description,omitempty"`
+	WidenPath   string `json:"widen_path,omitempty"`
+	WidenHost   string `json:"widen_host,omitempty"`
+	WidenField  string `json:"widen_field,omitempty"`
+	RuleID      int    `json:"rule_id"`
+	Host        string `json:"host"`
+	Method      string `json:"method"`
+	Path        string `json:"path"`
+	Argument    string `json:"argument,omitempty"`
 }
 
 // nonDetection reports rule IDs that only evaluate scores/correlation and
 // must never be suggested as exceptions.
 func IsDetectionRule(id int) bool { return !nonDetection(id) }
+
+func ScannerRules[T any](rules []T, id func(T) int) bool {
+	found := false
+	for _, rule := range rules {
+		n := id(rule)
+		if !IsDetectionRule(n) {
+			continue
+		}
+		if n/1000 != 913 {
+			return false
+		}
+		found = true
+	}
+	return found
+}
 
 func nonDetection(id int) bool {
 	// 911xxx (method enforcement) is a detection: it is the reason a PUT or
@@ -693,41 +724,77 @@ func nonDetection(id int) bool {
 
 var argVars = map[string]bool{"ARGS": true, "ARGS_GET": true, "ARGS_POST": true, "ARGS_NAMES": true, "ARGS_GET_NAMES": true, "ARGS_POST_NAMES": true}
 
-func Suggest(ev Event) []Suggestion {
-	host := ev.RouteID
-	if host == "" {
-		host = ev.Host
-	}
+// DetectionParts also retains evidence on addresses that cannot safely be
+// expressed as an exception. Learning must not lose those findings.
+func DetectionParts(ev Event) []Suggestion { return detectionParts(ev, true) }
+
+func detectionParts(ev Event, learning bool) []Suggestion {
 	out := []Suggestion{}
-	seen := map[string]bool{}
+	seen := map[struct {
+		id  int
+		arg string
+	}]bool{}
 	for _, m := range ev.Matches {
 		if nonDetection(m.RuleID) {
 			continue
 		}
-		arg := ""
-		onlyArgs := len(m.Targets) > 0
-		for _, t := range m.Targets {
-			v, k, _ := strings.Cut(t, ":")
-			if !argVars[v] || k == "" {
-				onlyArgs = false
-				break
+		add := func(arg string) {
+			key := struct {
+				id  int
+				arg string
+			}{m.RuleID, arg}
+			if seen[key] {
+				return
 			}
-			if arg == "" {
-				arg = k
-			} else if arg != k {
-				onlyArgs = false
-				break
-			}
+			seen[key] = true
+			out = append(out, Suggestion{RuleID: m.RuleID, Argument: arg, Host: ev.Host, Method: ev.Method, Path: ev.Path})
 		}
-		if !onlyArgs {
-			arg = ""
-		}
-		key := fmt.Sprintf("%d|%s", m.RuleID, arg)
-		if seen[key] {
+		if len(m.Targets) == 0 {
+			add("")
 			continue
 		}
-		seen[key] = true
-		out = append(out, Suggestion{RuleID: m.RuleID, Host: host, Method: ev.Method, Path: ev.Path, Argument: arg})
+		for _, target := range m.Targets {
+			v, raw, _ := strings.Cut(target, ":")
+			if !argVars[v] {
+				add("")
+				continue
+			}
+			if raw == "" {
+				if learning {
+					add("")
+				}
+				continue
+			}
+			arg, err := fieldscope.Normalize(raw)
+			if err != nil {
+				arg = raw
+			} // unrepresentable fields never imply the whole request
+			add(arg)
+		}
+	}
+	return out
+}
+
+func Suggest(ev Event) []Suggestion {
+	out := []Suggestion{}
+	if !limitstats.ValidHost(ev.Host) || !limitstats.ValidMethod(ev.Method) || len(ev.Method) > 16 || !pathscope.Valid(ev.Path) || strings.Contains(ev.Path, "*") {
+		return out
+	}
+	// WidenOptions offers a separate, evidence-backed opt-in.
+	path := ev.Path
+	for _, s := range detectionParts(ev, false) {
+		if s.RuleID <= 0 || s.RuleID > 99999999 || len(s.Argument) > 256 || strings.ContainsAny(s.Argument, "\r\n") || strings.Contains(s.Argument, "*") && !fieldscope.Canonical(s.Argument) {
+			continue
+		}
+		s.Path = path
+		s.PathSyntax = 2
+		s.ExactHost = true
+		s.Description = FieldDescription(s.Argument)
+		s.Family = Category(s.RuleID)
+		if ev.RouteID != "" {
+			s.WidenHost = ev.RouteID
+		}
+		out = append(out, s)
 	}
 	return out
 }

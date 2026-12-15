@@ -10,12 +10,14 @@ import (
 	"sync"
 	"time"
 
+	"zoraxy-waf-plugin/internal/community"
 	"zoraxy-waf-plugin/internal/config"
 	"zoraxy-waf-plugin/internal/events"
 	"zoraxy-waf-plugin/internal/fieldscope"
 	"zoraxy-waf-plugin/internal/history"
 	"zoraxy-waf-plugin/internal/learning"
 	"zoraxy-waf-plugin/internal/pathscope"
+	"zoraxy-waf-plugin/internal/profiles"
 	"zoraxy-waf-plugin/internal/zoraxy"
 )
 
@@ -98,13 +100,16 @@ func (s *Service) routeSnapshot(maxAge time.Duration) ([]zoraxy.Route, RouteInfo
 	return append([]zoraxy.Route(nil), s.routes.list...), info
 }
 
-// maintenanceLoop refreshes routes, ends learning periods and saves the
-// learning record once a minute until Close.
-func (s *Service) maintenanceLoop() {
-	every := s.opts.MaintenanceEvery
-	if every == 0 {
-		every = time.Minute
+// MaintenanceInterval is shared by the scheduler and the admin's next-check notice.
+func (s *Service) MaintenanceInterval() time.Duration {
+	if s.opts.MaintenanceEvery == 0 {
+		return time.Minute
 	}
+	return s.opts.MaintenanceEvery
+}
+
+func (s *Service) maintenanceLoop() {
+	every := s.MaintenanceInterval()
 	first := time.NewTimer(2 * time.Second)
 	defer first.Stop()
 	t := time.NewTicker(every)
@@ -199,6 +204,29 @@ func (s *Service) Activate(mode string, days int, acceptRisk bool) (config.Confi
 	})
 }
 
+// First writes to an alias detach the entire entry, not just the changed field.
+// Copy protection and methods, but never claim a profile decision from another host.
+func (s *Service) seedAlias(c *config.Config, host string) {
+	if _, own := c.Hosts[host]; own {
+		return
+	}
+	routes, _ := s.routeSnapshot(0)
+	parent := ""
+	for _, r := range routes {
+		if r.Host == host {
+			return
+		}
+		if slices.Contains(r.Aliases, host) {
+			parent = r.Host
+		}
+	}
+	if h, ok := c.Hosts[parent]; parent != "" && ok {
+		h.Methods = slices.Clone(h.Methods)
+		h.Profiles, h.DismissedProfiles = nil, nil
+		c.Hosts[host] = h
+	}
+}
+
 // RestartLearning puts one host back into learning with a fresh period.
 func (s *Service) RestartLearning(host string) (config.Config, error) {
 	host = config.CanonicalHost(host)
@@ -213,6 +241,7 @@ func (s *Service) RestartLearning(host string) (config.Config, error) {
 		if c.SetupRequired() {
 			return ErrActivationRequired
 		}
+		s.seedAlias(c, host)
 		h := c.Hosts[host]
 		h.Mode = config.ModeLearn
 		c.Hosts[host] = h
@@ -220,13 +249,26 @@ func (s *Service) RestartLearning(host string) (config.Config, error) {
 	})
 }
 
+type AlreadyBlocking struct{ Host string }
+
+func (e *AlreadyBlocking) Error() string {
+	return e.Host + " already started blocking. This request stays blocked until you allow it."
+}
+
 // DismissFinding marks a finding as an attack (or reopens it).
 func (s *Service) DismissFinding(host, key string, dismissed bool) error {
-	return s.learn.Dismiss(config.CanonicalHost(host), key, dismissed)
+	s.applyMu.Lock()
+	defer s.applyMu.Unlock()
+	host = config.CanonicalHost(host)
+	if !dismissed && s.Current().Effective(host, "").Mode == config.ModeBlock {
+		return &AlreadyBlocking{host}
+	}
+	return s.learn.Dismiss(host, key, dismissed)
 }
 
 // FindingView is a finding with its current status.
 type FindingView struct {
+	Scanner            bool              `json:"scanner"`
 	Evidence           FindingEvidence   `json:"evidence"`
 	LocalIgnored       bool              `json:"local_ignored"`
 	RecurringLoginPath bool              `json:"recurring_login_path"`
@@ -241,6 +283,11 @@ type FindingView struct {
 	// ExceptionPath is the path an exception needs to cover the finding.
 	ExceptionPath      string   `json:"exception_path"`
 	ExceptionArguments []string `json:"exception_arguments"`
+	// HandledBy/HandledVariant: an open finding whose unresolved rules a
+	// protocol variant already handles (conditionalCover): the app profile's
+	// name ("" = an own exception) and the variant (body-form, empty-body).
+	HandledBy      string `json:"handled_by,omitempty"`
+	HandledVariant string `json:"handled_variant,omitempty"`
 	// Status: open (a login or the own network: real users or the
 	// operator's automation; keeps the host learning), scanner (no login,
 	// from the internet; does not hold the host back), dismissed (marked as an
@@ -336,6 +383,74 @@ func ruleResolved(c config.Config, eff config.Effective, host string, f *learnin
 	return false
 }
 
+// conditionalCover: a protocol variant (content-type label accepted while the
+// body is strictly parsed, or a request without body) keeps flagging every
+// request that does not fit it. Old findings do not record body framing, and
+// "nothing seen since" is no proof (a held host graduates and blocked requests
+// never reopen a finding), so the variant never resolves a
+// finding. It only tells the decision that the profile already handles the
+// fitting requests, so "Keep blocking" is the administrator's one-click answer
+// (Mattermost 5 "mark as unread" otherwise stays an open decision).
+//
+// Known limits of this hint: the finding's policy key
+// stands for the request host (an alias grouped under its route), and
+// CreatedAt is the save time, not when the engine first applied the variant.
+func conditionalCover(c config.Config, host string, f *learning.Finding, r learning.Rule, now time.Time) (config.Exception, bool) {
+	if f.LastSeen.IsZero() || r.Argument != "" {
+		return config.Exception{}, false
+	}
+	for _, ex := range c.Exceptions {
+		if ex.Protocol == "" || ex.RuleID != r.ID || ex.CreatedAt.IsZero() || f.LastSeen.After(ex.CreatedAt) || !c.InForce(ex, now) || !pathscope.Covers(ex.Path, f.Path) {
+			continue
+		}
+		scope := ex
+		scope.Path = ""
+		if scope.MatchesScope(host, "", f.Method, "") {
+			return ex, true
+		}
+	}
+	return config.Exception{}, false
+}
+
+// handledHint: every rule of the finding that is still unresolved is handled
+// by a protocol variant (and nothing of it was seen since the variant came
+// into force); returns the profile name and the variant for the decision text.
+func handledHint(c config.Config, host string, f *learning.Finding, resolved []bool, now time.Time) (string, string) {
+	if c.Engine != config.EngineCoraza { // only Coraza applies exceptions
+		return "", ""
+	}
+	var first config.Exception
+	for i, rl := range f.Rules {
+		if resolved[i] {
+			continue
+		}
+		ex, ok := conditionalCover(c, host, f, rl, now)
+		if !ok || first.Protocol != "" && (ex.Protocol != first.Protocol || ex.Source != first.Source) {
+			return "", "" // one sentence names one handler and one body condition
+		}
+		if first.Protocol == "" {
+			first = ex
+		}
+	}
+	if first.Protocol == "" {
+		return "", ""
+	}
+	return handledBy(first), first.Protocol
+}
+
+// handledBy names what decides a finding conditionally: the app profile of the
+// variant ("Mattermost"), or "" for an exception of the administrator.
+func handledBy(ex config.Exception) string {
+	id, _, ok := strings.Cut(strings.TrimPrefix(ex.Source, "profile:"), "@")
+	if !ok || !strings.HasPrefix(ex.Source, "profile:") {
+		return ""
+	}
+	if p, found := profiles.Get(id); found {
+		return p.Name
+	}
+	return id
+}
+
 // exceptionCovers reports whether an exception covers every request of a
 // finding. Placeholders require pattern containment, not an exact example
 // match; a terminal exception star deliberately keeps legacy prefix semantics.
@@ -414,7 +529,23 @@ func (s *Service) HostStatuses(maxAge time.Duration) ([]HostStatus, RouteInfo) {
 			byFinding[routeKey] = append(byFinding[routeKey], ev)
 		}
 	}
+	var shield *community.ClientStatus
+	offers := map[string]profiles.Profile{}
+	if s.community != nil {
+		st := s.community.Status()
+		shield = &st
+		if st.CatalogueReady {
+			for _, p := range st.Profiles {
+				if o, ok := community.OfferedProfile(p); ok {
+					offers[o.ID] = o
+				}
+			}
+		}
+	}
 	for i := range rows {
+		if len(offers) > 0 {
+			communityProfiles(&rows[i], c, offers, shield.CatalogueToken, now)
+		}
 		for j := range rows[i].Findings {
 			f := &rows[i].Findings[j]
 			scope := f.Finding
@@ -422,8 +553,8 @@ func (s *Service) HostStatuses(maxAge time.Duration) ([]HostStatus, RouteInfo) {
 				scope.FirstSeen = cutoff
 			}
 			f.Evidence = findingEvidence(scope, byFinding[rows[i].Host+" "+f.Method], rows[i].LocalIgnored)
-			if s.community != nil {
-				f.Community = findingCommunity(rows[i], *f, s.community.Status())
+			if shield != nil {
+				f.Community = findingCommunity(rows[i], *f, *shield)
 			}
 		}
 		if p, ok := partial[rows[i].Host]; ok {
@@ -461,6 +592,14 @@ func hostStatuses(c config.Config, routes []zoraxy.Route, info RouteInfo, rec ma
 		}
 	}
 	for h := range c.Hosts {
+		if h != "/" {
+			add(h)
+		}
+	}
+	for _, p := range c.PathBudgets {
+		add(p.Host)
+	}
+	for _, h := range c.InvertFailureHosts {
 		if h != "/" {
 			add(h)
 		}
@@ -513,6 +652,7 @@ func hostStatuses(c config.Config, routes []zoraxy.Route, info RouteInfo, rec ma
 					m.WithLogin += f.WithLogin
 				}
 				fv := FindingView{Key: k, Finding: *f, ClientCount: len(f.Clients), Status: st, RuleResolved: make([]bool, len(f.Rules)), ExceptionPath: ExceptionPath(f.Path)}
+				fv.Scanner = events.ScannerRules(f.Rules, func(r learning.Rule) int { return r.ID })
 				fv.ExceptionArguments = make([]string, len(f.Rules))
 				fv.LocalIgnored = r.LocalIgnored
 				fv.RecurringLoginPath = hr.Paths[f.Path]-f.WithLogin >= 2
@@ -523,6 +663,9 @@ func hostStatuses(c config.Config, routes []zoraxy.Route, info RouteInfo, rec ma
 						fv.ExceptionArguments[i] = normalized
 					}
 					fv.RuleResolved[i] = ruleResolved(c, eff, r.Host, f, rl, now)
+				}
+				if st == "open" {
+					fv.HandledBy, fv.HandledVariant = handledHint(c, r.Host, f, fv.RuleResolved, now)
 				}
 				r.Findings = append(r.Findings, fv)
 			}
@@ -614,7 +757,7 @@ func (s *Service) LearningTick() []string {
 // applyMu and refuses a host that is gone or no longer ready.
 func (s *Service) graduate(host string, ls *LearnState) error {
 	{
-		note := fmt.Sprintf("Learning finished for %s after %d days: %d requests checked, no open finding. The host now blocks attacks.", host, ls.Days, ls.Requests)
+		note := fmt.Sprintf("Learning finished for %s after %d days: %d requests checked, no decisions open. The host now blocks attacks.", host, ls.Days, ls.Requests)
 		_, err := s.ApplyNote(note, func(c *config.Config) error {
 			// Decide again under applyMu with the current configuration and
 			// record: a restart, a new finding, a removed exception or a longer
@@ -630,6 +773,7 @@ func (s *Service) graduate(host string, ls *LearnState) error {
 			if !ready {
 				return errors.New("host no longer ready")
 			}
+			s.seedAlias(c, host)
 			h := c.Hosts[host]
 			h.Mode = config.ModeBlock
 			c.Hosts[host] = h

@@ -152,10 +152,10 @@
       },
       "status": "tested",
       "type": "official",
-      "commit": "6629e888b9f9fee9ae8288a335233e2f37a5c0a5",
+      "commit": "9dcce8d7e303148a3d483c59f59afdf512c6dc6a",
       "version": "v1.1.0",
       "shipped": false,
-      "skip_reason": "The after file uses global SecRuleUpdateTargetById; transaction host gates cannot scope these changes."
+      "skip_reason": "The after file still uses global SecRuleUpdateTargetById; transaction host gates cannot scope these changes."
     },
     {
       "ci": true,
@@ -170,7 +170,112 @@
       "status": "draft",
       "type": "official",
       "shipped": false,
-      "skip_reason": "HTTP Error 404: Not Found"
+      "skip_reason": "The registry marks this repository private; the public GitHub API returns HTTP 404."
+    },
+    {
+      "ci": true,
+      "license": "GPL-2.0",
+      "name": "roundcube-rule-exclusions-plugin",
+      "repository": "https://github.com/EsadCetiner/roundcube-rule-exclusions-plugin",
+      "rule_id_range": {
+        "end": 9519999,
+        "start": 9519000
+      },
+      "status": "tested",
+      "type": "3rd-party",
+      "commit": "1db41db150bfef3ee3ba3eebbc3a8d6927589c70",
+      "version": "v1.0.4",
+      "shipped": false,
+      "skip_reason": "Upstream grants GPLv2 only; the generic LICENSE appendix is not a project-specific or-later grant for AGPL-3.0 distribution."
+    },
+    {
+      "ci": true,
+      "license": "GPL-2.0",
+      "name": "sogo-rule-exclusions-plugin",
+      "repository": "https://github.com/EsadCetiner/sogo-rule-exclusions-plugin",
+      "rule_id_range": {
+        "end": 9520999,
+        "start": 9520000
+      },
+      "status": "tested",
+      "type": "3rd-party",
+      "commit": "acdea0f1d7ed70ca8edab112b0cbfbdff808b179",
+      "version": "v1.0.5",
+      "shipped": false,
+      "skip_reason": "Upstream grants GPLv2 only; the generic LICENSE appendix is not a project-specific or-later grant for AGPL-3.0 distribution."
+    },
+    {
+      "ci": true,
+      "license": "GPL-2.0",
+      "name": "iredadmin-rule-exclusions-plugin",
+      "repository": "https://github.com/EsadCetiner/iredadmin-rule-exclusions-plugin",
+      "rule_id_range": {
+        "end": 9521999,
+        "start": 9521000
+      },
+      "status": "tested",
+      "type": "3rd-party",
+      "commit": "b7ae4ecf0fa5b753a553fcc2e772f815b88e807c",
+      "version": "v1.0.1",
+      "shipped": false,
+      "skip_reason": "Upstream grants GPLv2 only; the generic LICENSE appendix is not a project-specific or-later grant for AGPL-3.0 distribution."
+    },
+    {
+      "ci": true,
+      "license": "GPL-2.0",
+      "name": "plausible-rule-exclusions-plugin",
+      "repository": "https://github.com/EsadCetiner/plausible-rule-exclusions-plugin",
+      "rule_id_range": {
+        "end": 9528999,
+        "start": 9528000
+      },
+      "status": "tested",
+      "type": "3rd-party",
+      "commit": "8172c8df3e1524c5bc1854d290f0031db71a0956",
+      "version": "v1.0.1",
+      "shipped": false,
+      "skip_reason": "Upstream grants GPLv2 only; the generic LICENSE appendix is not a project-specific or-later grant for AGPL-3.0 distribution."
+    },
+    {
+      "ci": true,
+      "license": "Apache-2.0",
+      "name": "vimbadmin-crs-plugin",
+      "repository": "https://github.com/eilandert/vimbadmin-crs-plugin",
+      "rule_id_range": {
+        "end": 9529999,
+        "start": 9529000
+      },
+      "status": "tested",
+      "type": "3rd-party",
+      "commit": "14b472db239739ac3b9b561399e63efee073f3ae",
+      "version": "",
+      "files": [
+        "LICENSE",
+        "plugins/vimbadmin-after.conf",
+        "plugins/vimbadmin-before.conf",
+        "plugins/vimbadmin-config.conf"
+      ],
+      "shipped": true
+    },
+    {
+      "ci": true,
+      "license": "Apache-2.0",
+      "name": "plex-rule-exclusions-plugin",
+      "repository": "https://github.com/davidscarth/plex-rule-exclusions-plugin",
+      "rule_id_range": {
+        "end": 9530999,
+        "start": 9530000
+      },
+      "status": "tested",
+      "type": "3rd-party",
+      "commit": "fdcbc1e6c8fe0e30af6cbd7b140d129453a9dacf",
+      "version": "v1.0.1",
+      "files": [
+        "LICENSE",
+        "plugins/plex-rule-exclusions-before.conf",
+        "plugins/plex-rule-exclusions-config.conf"
+      ],
+      "shipped": true
     }
   ]
 }

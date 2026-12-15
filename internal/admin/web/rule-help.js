@@ -82,7 +82,7 @@ export function assessFinding(f, facts) {
   else if(e.multi_family)shape='Several attack families matched the same request.';
   else if(samples&&e.local_samples<samples&&e.locations?.some(x=>/^field value(?: · |$)/.test(x)))shape='Value matches without trusted private-source evidence are not treated as harmless, even with a login header.';
   else if(rules.length&&rules.every(r=>r.id>=920000&&r.id<921000&&!r.argument)&&!protocol)shape='The stored matches do not prove that only whole-request protocol rules matched.';
-  if(!shape&&!allLocal&&f.recurring_login_path!==true)shape='This host has no recorded recurring login path for this finding.';
+  if(!shape&&!allLocal&&f.recurring_login_path!==true)shape='This host has no recorded recurring login path for this decision.';
   if(samples&&e.local_samples===samples&&e.local_clients===1)spread=`In ${samples} stored requests: only one client source (IPv6 grouped by /64) — this can be a proxy in front of Zoraxy.`;
   else if(samples)spread=`In ${samples} stored requests: ${e.local_samples??'unknown'} from private addresses; ${e.login_samples??'unknown'} with a login header (not verified); ${e.clients??'unknown'} distinct clients.`;
  }
@@ -102,7 +102,7 @@ export function ruleExplanation(f){
   const families=[...new Set(rules.map(r=>names[Math.floor(r.id/1000)]||'other attack'))];
   return `These rules look for ${families.join(', ')} patterns; quoted commands or code in chat can trigger them.`;
  }
- const r=rules[0];if(!r)return 'The stored finding does not name a rule.';
+ const r=rules[0];if(!r)return 'No rule was recorded for this decision.';
  const explanation=r.id===942100?'Looks for SQL-like tokens with libinjection.':(SPECIFIC_HELP[r.id]?SPECIFIC_HELP[r.id].split(';')[0]+'.':'')||FAMILY_HELP[Math.floor(r.id/1000)]||'Checks this request against the inspection rules.';
  return `Rule ${r.id}${r.argument?' on '+r.argument:''}: ${explanation}`;
 }
@@ -121,9 +121,9 @@ export function selfTestAction(c,mode){
 const joinWords=xs=>xs.length<3?xs.join(' and '):xs.slice(0,-1).join(', ')+', and '+xs[xs.length-1];
 export function exceptionActionLabel(rules){
  const ids=[...new Set(rules.map(r=>r.id))];
- if(!ids.length)return 'Exception…';
+ if(!ids.length)return 'Exception details ›';
  if(ids.length===1&&ids[0]===931120&&rules.every(r=>r.argument))return new Set(rules.map(r=>r.argument)).size===1?'Allow this field':'Allow these fields';
- return rules.length===1?`Exception for ${ids[0]}…`:ids.length===1?`Exceptions for rule ${ids[0]}…`:`Exceptions for ${ids.length} rules…`;
+ return rules.length===1?`Exception for ${ids[0]} ›`:ids.length===1?`Exceptions for rule ${ids[0]} ›`:`Exceptions for ${ids.length} rules ›`;
 }
 export function exceptionLoss(f,exceptionRules){
  if(exceptionRules!==undefined)f={...f,rules:exceptionRules,rule_resolved:[],exception_arguments:undefined};
@@ -135,12 +135,12 @@ export function findingHelp(f,facts,{el,openOutside,reviewCommunity,showEvents,d
  const box=el('div','','finding-help'),a=assessFinding(f,facts),assessment=el('div','','rule-assessment');
  assessment.dataset.assessment=a.label;assessment.append(el('strong',a.label),el('p',ruleExplanation(f),'rule-decisive'));
  const ul=el('ul');for(const reason of a.reasons)ul.append(el('li',reason));assessment.append(ul);
- const n=f.count||0,ev=f.evidence||{},samples=ev.samples||0,fmtDate=s=>s?new Date(s).toLocaleDateString('en-GB',{day:'numeric',month:'short'}):'date not recorded';
+ const n=f.count||0,ev=f.evidence||{},samples=ev.samples||0,fmtDate=s=>s?new Date(s).toLocaleDateString('en-GB',{day:'numeric',month:'short',year:'numeric'}):'date not recorded';
  if(n>0){
-  assessment.append(el('p',`${samples?`Stored request dates: ${fmtDate(ev.first_seen)} – ${fmtDate(ev.last_seen)}. `:''}Lifetime finding: ${n} occurrences.`,'finding-stats'));
+  assessment.append(el('p',`${samples?`Stored request dates: ${fmtDate(ev.first_seen)} – ${fmtDate(ev.last_seen)}. `:''}Lifetime totals for this decision: ${n} occurrences.`,'finding-stats'));
   const differences=[];
-  if(Number.isFinite(ev.local_samples)&&f.local!==null&&(Number(f.local)||0)!==ev.local_samples&&samples===n)differences.push(`Lifetime finding: ${Number(f.local)||0} of ${n} from private addresses; the ${samples} stored requests show ${ev.local_samples}.`);
-  if(Number.isFinite(ev.login_samples)&&Number.isFinite(f.with_login)&&f.with_login!==ev.login_samples&&samples===n)differences.push(`Lifetime finding: ${f.with_login} of ${n} with a login header; the ${samples} stored requests show ${ev.login_samples}.`);
+  if(Number.isFinite(ev.local_samples)&&f.local!==null&&(Number(f.local)||0)!==ev.local_samples&&samples===n)differences.push(`Lifetime totals for this decision: ${Number(f.local)||0} of ${n} from private addresses; the ${samples} stored requests show ${ev.local_samples}.`);
+  if(Number.isFinite(ev.login_samples)&&Number.isFinite(f.with_login)&&f.with_login!==ev.login_samples&&samples===n)differences.push(`Lifetime totals for this decision: ${f.with_login} of ${n} with a login header; the ${samples} stored requests show ${ev.login_samples}.`);
   if(Number.isFinite(ev.clients)&&Number.isFinite(f.client_count)&&f.client_count!==ev.clients&&samples===n)differences.push(`Lifetime distinct clients (up to 32): ${f.client_count}; the stored requests show ${ev.clients}.`);
   for(const difference of differences)assessment.append(el('p',difference,'finding-stats'));
  }

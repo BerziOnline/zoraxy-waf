@@ -6,11 +6,13 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -52,6 +54,20 @@ type communityFixture struct {
 func bundledMattermostVersion() int {
 	p, _ := profiles.Get("mattermost")
 	return p.Version
+}
+
+// One saved line per rule (a secret field is one line for every rule).
+func bundledMattermostScopes() int {
+	p, _ := profiles.Get("mattermost")
+	n := 0
+	for _, e := range p.Exceptions {
+		if e.TargetClass == profiles.ClassSecret {
+			n++
+		} else {
+			n += len(e.Rules)
+		}
+	}
+	return n
 }
 
 func newCommunityFixture(t *testing.T) *communityFixture {
@@ -198,14 +214,15 @@ func TestCommunityVerifiedPreviewApplyIsolationAndConcurrentSave(t *testing.T) {
 	}
 	var pr service.ProfilePreview
 	json.Unmarshal(w.Body.Bytes(), &pr)
-	if pr.Profile.Version != bundledMattermostVersion()+1 || len(pr.Added) != 1 || len(pr.Removed) != 1 || pr.Removed[0].ID != "old-profile" || pr.Added[0].Host != "chat.example" {
+	// The community entry adds one line to the bundled profile; the bundled lines stay.
+	if pr.Profile.Version != bundledMattermostVersion()+1 || len(pr.Added) != bundledMattermostScopes()+1 || len(pr.Removed) != 1 || pr.Removed[0].ID != "old-profile" || pr.Added[0].Host != "chat.example" {
 		t.Fatal(pr)
 	}
 	if f.s.Current().Revision != before.Revision {
 		t.Fatal("preview changed policy")
 	}
 	// Two simultaneous normal saves of the reviewed revision: exactly one wins.
-	req := map[string]any{"host": "chat.example", "id": "mattermost", "source": "community", "catalogue_token": st.CatalogueToken, "action": "apply", "revision": pr.Revision}
+	req := map[string]any{"host": "chat.example", "id": "mattermost", "source": "community", "catalogue_token": st.CatalogueToken, "action": "apply", "confirm_methods": true, "revision": pr.Revision}
 	var wg sync.WaitGroup
 	codes := make(chan int, 2)
 	wg.Add(2)
@@ -298,5 +315,65 @@ func TestCommunityUnsupportedTuplesExplainWithoutWidening(t *testing.T) {
 	}
 	if f.hits.Load() != 0 {
 		t.Fatal("unsupported proposal transmitted")
+	}
+}
+
+// A community update of an app the plugin bundles adds to the
+// bundled profile and shows up at the host and in To do like a plugin update.
+func TestCommunityUpdateAddsToBundledProfileAndIsAHostUpdate(t *testing.T) {
+	f := newCommunityFixture(t)
+	if w := f.request("POST", "/ui/api/community/refresh", map[string]any{}); w.Code != 200 {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	st := f.s.Community().Status()
+	want := bundledMattermostVersion() + 1
+	if len(st.Offers) != 1 || st.Offers[0].ID != "mattermost" || st.Offers[0].Version != want || st.Offers[0].Name != "Mattermost" {
+		t.Fatalf("offers: %+v", st.Offers)
+	}
+	state := func() service.ProfileState {
+		rows, _ := f.s.HostStatuses(0)
+		for _, r := range rows {
+			if r.Host == "chat.example" && len(r.AppliedProfiles) == 1 {
+				return r.AppliedProfiles[0]
+			}
+		}
+		t.Fatal("chat.example has no applied profile")
+		return service.ProfileState{}
+	}
+	ps := state()
+	if !ps.UpdateAvailable || ps.UpdateSource != "community" || ps.UpdateToken != st.CatalogueToken || ps.UpdateVersion != want {
+		t.Fatalf("community update not offered at the host: %+v", ps)
+	}
+	w := f.request("GET", "/ui/api/profiles/preview?host=chat.example&id=mattermost&source=community&catalogue_token="+st.CatalogueToken, nil)
+	if w.Code != 200 {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	var pr service.ProfilePreview
+	json.Unmarshal(w.Body.Bytes(), &pr)
+	bundled, _ := profiles.Get("mattermost")
+	if string(pr.Profile.Methods) != string(bundled.Methods) || len(pr.MethodsAfter) <= len(pr.MethodsBefore) {
+		t.Fatalf("methods come from the bundled profile: %s %v", pr.Profile.Methods, pr.MethodsAfter)
+	}
+	req := map[string]any{"host": "chat.example", "id": "mattermost", "source": "community", "catalogue_token": st.CatalogueToken, "action": "apply", "confirm_methods": true, "revision": pr.Revision}
+	if w := f.request("POST", "/ui/api/profiles/change", req); w.Code != 200 {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	c := f.s.Current()
+	lines := 0
+	for _, ex := range c.Exceptions {
+		if ex.Host == "chat.example" && ex.Source == fmt.Sprintf("profile:mattermost@%d", want) {
+			lines++
+		}
+	}
+	if lines != bundledMattermostScopes()+1 {
+		t.Fatalf("after the community update chat.example has %d profile lines, want %d", lines, bundledMattermostScopes()+1)
+	}
+	for _, m := range []string{"PUT", "PATCH", "DELETE"} {
+		if !slices.Contains(c.Hosts["chat.example"].Methods, m) {
+			t.Fatal("bundled methods lost", c.Hosts["chat.example"].Methods)
+		}
+	}
+	if ps := state(); ps.UpdateAvailable || ps.Modified || ps.Version != want {
+		t.Fatalf("after apply: %+v", ps)
 	}
 }

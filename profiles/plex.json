@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "id": "plex",
+  "name": "Plex Media Server",
+  "version": 1,
+  "homepage": "https://www.plex.tv/",
+  "detect": {
+    "paths": [
+      "/web",
+      "/library/sections",
+      "/library/metadata",
+      "/video/:/transcode/universal"
+    ],
+    "upstream_ports": [32400]
+  },
+  "methods": "app",
+  "exceptions": [],
+  "crs_plugin": "plex-rule-exclusions-plugin"
+}

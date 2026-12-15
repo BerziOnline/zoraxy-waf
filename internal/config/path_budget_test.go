@@ -12,13 +12,60 @@ import (
 func budgetConfig() (Config, time.Time) {
 	c := Default()
 	now := time.Date(2026, 11, 14, 12, 0, 0, 0, time.UTC)
-	c.PathBudgets = []PathBudget{{ID: "template", Host: "app.example", Method: "POST", Path: "/api/{id}", URLMaxFields: 1600, BodyMaxFields: 1600, FieldOverflow: FieldOverflowPrefix, URLFieldOverflow: "prefix", OversizeAction: "prefix", CreatedAt: now}}
+	c.PathBudgets = []PathBudget{{ID: "template", Host: "app.example", Method: "POST", Path: "/api/{id}", URLMaxFields: 1600, BodyMaxFields: 1600, FieldOverflow: FieldOverflowPrefix, URLFieldOverflow: "prefix", UploadOversize: "prefix", CreatedAt: now}}
 	return c, now
+}
+func TestAddressHistoryKeepsKnownFieldsWithNewerMetadata(t *testing.T) {
+	raw := []byte(`{"path_budgets":[{"id":"photo","host":"app.example","method":"POST","path":"/photo","created_at":"2025-01-01T00:00:00Z","oversize_action":"prefix","future_note":"description"}]}`)
+	c, err := parse(raw, false)
+	if err != nil || c.PathBudgets[0].StructuredOversize != "prefix" || c.PathBudgets[0].UploadOversize != "prefix" {
+		t.Fatalf("history: %v", err)
+	}
+	if _, err = parse(raw, true); err == nil {
+		t.Fatal("active configuration accepted unknown key")
+	}
+	for _, strict := range []bool{false, true} {
+		if _, err = parse([]byte(`{"path_budgets":[{"oversize_action":"prefix","upload_oversize":"prefix"}]}`), strict); err == nil {
+			t.Fatal("ambiguous size settings accepted")
+		}
+	}
+}
+
+func TestAddressSizePoliciesRoundTrip(t *testing.T) {
+	for _, tc := range []struct{ input, structured, upload string }{
+		{`{"oversize_action":"prefix"}`, "prefix", "prefix"},
+		{`{"upload_oversize":"prefix"}`, "reject", "prefix"},
+	} {
+		wire, err := migrateLegacy([]byte(`{"path_budgets":[` + tc.input + `]}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var saved Config
+		if err := json.Unmarshal(wire, &saved); err != nil {
+			t.Fatal(err)
+		}
+		p := saved.PathBudgets[0]
+		c, now := budgetConfig()
+		p.ID = "address"
+		p.Host = "app.example"
+		p.Method = "POST"
+		p.Path = "/upload"
+		p.CreatedAt = now
+		c.PathBudgets = []PathBudget{p}
+		e := c.EffectiveRequest(p.Host, "", p.Method, p.Path, now)
+		if e.StructuredOversize != tc.structured || e.UploadOversize != tc.upload {
+			t.Errorf("%s: structured=%s upload=%s", tc.input, e.StructuredOversize, e.UploadOversize)
+		}
+		b, _ := json.Marshal(p)
+		if strings.Contains(string(b), "oversize_action") || !strings.Contains(string(b), "upload_oversize") {
+			t.Errorf("not migrated: %s", b)
+		}
+	}
 }
 func TestPathBudgetComposition(t *testing.T) {
 	c, now := budgetConfig()
 	c.Hosts["app.example"] = HostOverride{Mode: ModeBlock, MaxFields: 800, URLFieldOverflow: "block", ParanoiaLevel: 2}
-	c.PathBudgets = append(c.PathBudgets, PathBudget{ID: "exact", Host: "app.example", Method: "POST", Path: "/api/123", URLMaxFields: 2000, BodyMaxFields: 2000, OversizeAction: "reject", CreatedAt: now})
+	c.PathBudgets = append(c.PathBudgets, PathBudget{ID: "exact", Host: "app.example", Method: "POST", Path: "/api/123", URLMaxFields: 2000, BodyMaxFields: 2000, UploadOversize: "reject", CreatedAt: now})
 	if err := c.Validate(); err != nil {
 		t.Fatal(err)
 	}
@@ -72,9 +119,24 @@ func TestPathBudgetExpiry(t *testing.T) {
 	c.PathBudgets[0].NoExpiry = false
 	c.PathBudgets[0].FieldOverflow = ""
 	c.PathBudgets[0].URLFieldOverflow = ""
-	c.PathBudgets[0].OversizeAction = ""
+	c.PathBudgets[0].UploadOversize = ""
 	if e := c.EffectiveRequest("app.example", "", "POST", "/api/456", after); e.PathBudgetID != "template" {
 		t.Fatal("raised-only limits must not expire", e)
+	}
+}
+func TestAddressReviewErrorNamesTheRemedy(t *testing.T) {
+	c, now := budgetConfig()
+	c.PathBudgets[0].ExpiresAt = now.Add(-time.Hour)
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "Choose a review date after the setting was created.") {
+		t.Fatal(err)
+	}
+}
+func TestLargeFieldLimitNamesParallelCheckMaximum(t *testing.T) {
+	c := Default()
+	c.MaxConcurrent = 17
+	c.MaxFields = 10000
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "max_concurrent ≤ 16") {
+		t.Fatal(err)
 	}
 }
 func TestPathBudgetValidation(t *testing.T) {
@@ -90,17 +152,19 @@ func TestPathBudgetValidation(t *testing.T) {
 		"negative":              func(c *Config) { c.PathBudgets[0].BodyMaxFields = -1 },
 		"too high":              func(c *Config) { c.PathBudgets[0].BodyMaxFields = 10001 },
 		"different native caps": func(c *Config) { c.PathBudgets[0].URLMaxFields = 1601 },
-		"action":                func(c *Config) { c.PathBudgets[0].OversizeAction = "legacy" },
+		"action":                func(c *Config) { c.PathBudgets[0].UploadOversize = "legacy" },
 		"missing id":            func(c *Config) { c.PathBudgets[0].ID = "" },
 		"missing created":       func(c *Config) { c.PathBudgets[0].CreatedAt = time.Time{} },
 		"expiry collision": func(c *Config) {
 			c.PathBudgets[0].NoExpiry = true
 			c.PathBudgets[0].ExpiresAt = c.PathBudgets[0].CreatedAt.Add(time.Hour)
 		},
-		"expired raised limit": func(c *Config) {
+		"date without any address change": func(c *Config) {
+			c.PathBudgets[0].BodyMaxFields = 0
+			c.PathBudgets[0].URLMaxFields = 0
 			c.PathBudgets[0].FieldOverflow = ""
 			c.PathBudgets[0].URLFieldOverflow = ""
-			c.PathBudgets[0].OversizeAction = ""
+			c.PathBudgets[0].UploadOversize = ""
 			c.PathBudgets[0].ExpiresAt = c.PathBudgets[0].CreatedAt.Add(time.Hour)
 		},
 		"duplicate id": func(c *Config) { p := c.PathBudgets[0]; p.Path = "/other"; c.PathBudgets = append(c.PathBudgets, p) },
@@ -137,12 +201,15 @@ func TestPathBudgetValidation(t *testing.T) {
 		},
 		"concurrency": func(c *Config) { c.MaxConcurrent = 101 },
 	}
+	dueMsg := map[string]string{"variants": "Choose a field limit already in use", "equal specificity overlap": "Edit the existing setting", "different native caps": "URL and body field limits must be equal"}
 	for name, mutate := range tests {
 		t.Run(name, func(t *testing.T) {
 			c, _ := budgetConfig()
 			mutate(&c)
 			if err := c.Validate(); err == nil {
 				t.Fatal("invalid path policy accepted")
+			} else if want := dueMsg[name]; want != "" && !strings.Contains(err.Error(), want) {
+				t.Fatalf("missing remedy %q: %v", want, err)
 			}
 		})
 	}

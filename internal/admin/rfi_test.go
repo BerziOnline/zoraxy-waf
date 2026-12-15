@@ -21,6 +21,9 @@ func TestMattermostV3OffersV4WithoutApplying(t *testing.T) {
 	_, err := s.Apply(func(c *config.Config) error {
 		ap := config.AppliedProfile{ID: "mattermost", Version: 3}
 		for _, ex := range p.Exceptions {
+			if ex.Protocol != "" { // added in v5
+				continue
+			}
 			for _, id := range ex.Rules {
 				if id == 931120 {
 					continue
@@ -59,7 +62,7 @@ func TestMattermostV3OffersV4WithoutApplying(t *testing.T) {
 	}
 	w = call(h, "GET", "/ui/api/profiles/preview?host="+host+"&id=mattermost", "", "trusted", "")
 	var preview service.ProfilePreview
-	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &preview) != nil || preview.Profile.Version != 4 || preview.Unchanged {
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &preview) != nil || preview.Profile.Version != p.Version || preview.Unchanged {
 		t.Fatal(w.Code, w.Body)
 	}
 	added := 0
@@ -79,7 +82,7 @@ func TestMattermostV3OffersV4WithoutApplying(t *testing.T) {
 	}
 	body := fmt.Sprintf(`{"host":%q,"id":"mattermost","action":"apply","confirm_methods":true,"revision":%d}`, host, before.Revision)
 	w = call(h, "POST", "/ui/api/profiles/change", body, "trusted", "trusted")
-	if w.Code != 200 || s.Current().Hosts[host].Profiles[0].Version != 4 {
+	if w.Code != 200 || s.Current().Hosts[host].Profiles[0].Version != p.Version {
 		t.Fatal(w.Code, w.Body)
 	}
 }

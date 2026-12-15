@@ -1,22 +1,43 @@
 'use strict';
+import {hostReview} from './host-decisions.js';
+import {hostState,hostCounts,openCount,countLine} from './host-states.js';
+import {exceptionList} from './exception-list.js';
+import {inventory,expiredRule} from './exception-inventory.js';
+import {reviewGap,gapNeeded,strictDraft,limitImpact,addAddressPart,addressReview} from './large-request-decisions.js';
+import {renderProfilePicker} from './profile-picker.js';
+import {PROTOCOL_WORDS} from './learning-scope.js';
+let strictLimits;
+import {allowRequest,sourceLabel,requests,familyName} from './allow-request.js';
 import {initQoS} from './qos.js';
 const qosUI = initQoS();
-import {bars, donut, ranking, spark, fmt} from './charts.js';
+import {bars, donut, ranking, fmt} from './charts.js';
 import {DEFAULT_FIELD_LIMIT, FIELD_POLICY_LABEL, effectiveFields, fieldImpact, partialDescription} from './field-policy.js';
 import {initCommunity} from './community.js';
 import {assessFinding, findingHelp, resolveFinding, selfTestAction, exceptionActionLabel} from './rule-help.js';
+import {pageBack} from './page-back.js';
+import {replaceStable} from './stable.js';
 let ruleFacts = null;
-function findingInput(f,host) {const target=host||f.host;return {...f,host:target,mode:hostsData?.hosts?.find(h=>h.host===target)?.mode??f.mode,blocking_threshold:f.blocking_threshold??config?.coraza?.anomaly_threshold};}
+function findingInput(f,host) {const target=host||f.host;return {...f,local:f.verified_local||0,host:target,mode:hostsData?.hosts?.find(h=>h.host===target)?.mode??f.mode,blocking_threshold:f.blocking_threshold??config?.coraza?.anomaly_threshold};}
 function helpForFinding(f,host,decisionActions,exceptionRules) {const input=findingInput(f,host);return findingHelp(input,ruleFacts,{el,openOutside,decisionActions,exceptionRules,showEvents:input.host&&input.method&&input.path?()=>showFindingEvents(input):null,reviewCommunity:async c=>{tab('learning');try{await openProfile(input.host,c.service,'profile-suggest',c.token)}catch(e){notice(e.message,true)}}});}
 function showFindingEvents(f){clearFilters();$('filter-host').value=f.host;const evidence=f.evidence&&(!f.limit_kind||f.evidence.samples>0);const rules=(f.rules||[]).map(x=>x.id);findingFilter={inputs:filterValues(),method:f.method,path:f.path,limit_kind:f.limit_kind,rules,last_seen:f.last_seen};if(evidence)Object.assign(findingFilter,{first_seen:f.evidence.since||f.first_seen,last_seen:f.evidence.until||f.last_seen,stored_count:f.evidence.samples||0});$('events-scope').textContent=`${f.host} · ${f.method} ${f.path} · ${evidence?'stored evidence window':f.limit_kind?f.limit_kind+' limit':(rules.length===1?'rule ':'rules ')+rules.join(', ')}`;tab('events');refreshEvents(true).catch(e=>notice(e.message,true));}
-import {initFieldBudget} from './field-budget.js';
+import {initFieldBudget, addressID} from './field-budget.js';
 import {initLimitPolicy, isLimitFinding} from './limit-policy.js';
+import {deviceMeasurement} from './device-measurement.js';
 import {attachFieldInfo} from './field-info.js';
 import {initLimitAlerts} from './limit-alerts.js';
 const limitAlertsUI = initLimitAlerts();
 attachFieldInfo(['max-fields','field-overflow','url-field-overflow','host-max-fields','host-field-overflow','host-url-field-overflow']);
 // Path controls are created synchronously by initLimitPolicy during startup.
-queueMicrotask(() => attachFieldInfo(['budget-url-max','budget-body-max','budget-url-policy','budget-field-policy']));
+queueMicrotask(() => {
+ attachFieldInfo(['address-fields','budget-url-policy','budget-field-policy']);
+ // Both labels target the same control. Only the final word and its separate help button must stay together.
+ for(const heading of document.querySelectorAll('.setting-heading,.field-info-heading')){
+  const label=heading.querySelector('label'),info=heading.querySelector('button');if(!label||!info)continue;
+  const words=label.textContent.trim().split(/\s+/),last=words.pop(),tail=document.createElement('span');tail.className='help-tail';
+  if(words.length){const suffix=document.createElement('label');suffix.htmlFor=label.htmlFor;suffix.textContent=last;label.dataset.caption=label.textContent;label.textContent=words.join(' ');heading.append(' ',tail);tail.append(suffix,info);}
+  else{heading.append(tail);tail.append(label,info);}
+ }
+});
 const $ = id => document.getElementById(id);
 // Field-overflow rules: URL (200004), body (200005). Limits and policy are configurable.
 const FIELD_LIMIT_RULES = [200004, 200005];
@@ -43,7 +64,7 @@ function notice(message, error = false, act = null, anchor = null) {
  const ctx = actionCtx; actionCtx = null; clearTimeout(noticeTimer);
  document.querySelectorAll('.inline-notice').forEach(n => n.remove()); $('notice').hidden = true;
  const n = el('div', message, 'inline-notice ui ' + (error ? 'negative' : 'positive') + ' message'); n.setAttribute('role', error ? 'alert' : 'status');
- if (act) { n.classList.add('has-action'); n.append(' '); const b = el('button', act.label, 'linkish'); b.type = 'button'; b.addEventListener('click', () => { n.remove(); Promise.resolve().then(act.fn).catch(e => notice(e.message, true)); }); n.append(b); }
+ if (act) { n.classList.add('has-action'); n.append(' '); const b = el('button', act.label, act.label==='Undo'?'ui button':'linkish'); b.type = 'button'; b.addEventListener('click', () => { n.remove(); Promise.resolve().then(act.fn).catch(e => notice(e.message, true)); }); n.append(b); }
  if (anchor && anchor.isConnected && anchor.offsetParent !== null) { anchor.after(n); n.scrollIntoView({block: 'nearest'}); if (!error && !act) noticeTimer = setTimeout(() => n.remove(), 8000); return; }
  const shown = e => e && e.isConnected && e.offsetParent !== null;
  let section = ctx && ctx.section; while (section && !shown(section)) section = section.parentElement && section.parentElement.closest('section');
@@ -53,16 +74,19 @@ function notice(message, error = false, act = null, anchor = null) {
  n.scrollIntoView({block: 'nearest'});
  if (!error && !act) noticeTimer = setTimeout(() => n.remove(), 6000);
 }
-async function api(path, options = {}) {
+async function api(path, options = {}, onResponse) {
  const response = await fetch(path, {credentials: 'same-origin', ...options, headers: {'Content-Type':'application/json','X-CSRF-Token':csrf,'X-WAF-CSRF':csrf, ...options.headers}});
  // A Zoraxy restart or logout invalidates the session of an open page: say so instead of a raw error.
  const stale = 'Your Zoraxy session has changed (Zoraxy restarted or you were logged out). Reload the page and try again.';
  if (response.redirected && /login/.test(response.url) || response.ok && !/json/.test(response.headers.get('Content-Type') || '')) { const e = new Error(stale); e.status = 401; throw e; }
  if (!response.ok) { const text = (await response.text()).trim(); const e = new Error(response.status === 403 && /csrf/i.test(text) ? stale : text || `HTTP ${response.status}`); e.status = response.status; throw e; }
- return response.json();
+ onResponse?.(response);return response.json();
 }
 const tabNav = document.querySelector('nav[role="tablist"]');
 const tabButtons = [...tabNav.querySelectorAll('[data-tab]')];
+document.querySelectorAll('section [data-tab]').forEach(b=>b.addEventListener('click',()=>{
+ const id=b.dataset.tab;tab(id);const heading=$(id).querySelector('h2');heading.tabIndex=-1;heading.focus();
+}));
 function tabFade() { tabNav.parentElement.classList.toggle('has-more-tabs', tabNav.scrollLeft + tabNav.clientWidth < tabNav.scrollWidth - 2); tabNav.parentElement.classList.toggle('has-previous-tabs', tabNav.scrollLeft > 2); }
 function revealActiveTab() {
  const b = tabNav.querySelector('.active'); if (!b) return;
@@ -71,16 +95,20 @@ function revealActiveTab() {
  else if (r.right > n.right - 20) tabNav.scrollLeft += r.right - n.right + 20;
  tabFade();
 }
+let tabVisit=0,largeParent='overview';
 function tab(id) {
+ if($('large-requests').getAttribute('aria-busy')==='true'&&!$('large-requests').hidden)return;
+ tabVisit++;
  document.querySelectorAll('.inline-notice.has-action').forEach(n => n.remove());
  document.querySelectorAll('.tab').forEach(s => s.hidden = s.id !== id);
- tabButtons.forEach(b => { const selected = b.dataset.tab === id; b.classList.toggle('active', selected); b.setAttribute('aria-selected', String(selected)); b.tabIndex = selected ? 0 : -1; });
+ const parent={'large-requests':largeParent,'profile-page':'overview','host-page':'hosts',learning:'hosts','host-review':'hosts',alerts:'settings',community:'settings'}[id]||id;
+ tabButtons.forEach(b => { const selected = b.dataset.tab === parent; b.classList.toggle('active', selected); b.setAttribute('aria-selected', String(selected)); b.tabIndex = selected ? 0 : -1; });
  revealActiveTab();
 }
 tabButtons.forEach((b, i) => {
  b.id = 'tab-' + b.dataset.tab; b.setAttribute('role', 'tab'); b.setAttribute('aria-controls', b.dataset.tab);
  const panel = $(b.dataset.tab); panel.setAttribute('role', 'tabpanel'); panel.setAttribute('aria-labelledby', b.id);
- b.addEventListener('click', () => tab(b.dataset.tab));
+ b.addEventListener('click', async () => {if(!await leaveHostPage())return;tab(b.dataset.tab);if(b.dataset.tab==='settings')openSettings('');if(b.dataset.tab==='exceptions'&&config)listUI.view('');});
  b.addEventListener('keydown', e => {
   const next = e.key === 'ArrowRight' ? (i + 1) % tabButtons.length : e.key === 'ArrowLeft' ? (i + tabButtons.length - 1) % tabButtons.length : e.key === 'Home' ? 0 : e.key === 'End' ? tabButtons.length - 1 : -1;
   if (next < 0) return; e.preventDefault(); tabButtons[next].focus({preventScroll:true}); tabButtons[next].click();
@@ -94,11 +122,13 @@ function setCapabilities(selected = config.engine) {
  const supportsPL = same ? capabilities.paranoia_levels : selected === 'coraza';
  const supportsExceptions = same ? capabilities.rule_exclusions : selected === 'coraza';
  $('coraza-settings').hidden = !supportsPL; $('crowdsec-settings').hidden = selected !== 'crowdsec';
- $('field-policy-settings').hidden = selected !== 'coraza'; $('host-field-policy').hidden = config.engine !== 'coraza'; $('limits-card').hidden = config.engine !== 'coraza';
+ $('device-measurement').hidden=selected!=='coraza'||config.engine!=='coraza';
+ $('field-policy-settings').hidden = selected !== 'coraza'; $('host-field-policy').hidden = config.engine !== 'coraza'; $('limits-card').hidden = config.engine !== 'coraza'||!$('host-key').readOnly||/[/*]/.test(val('host-key'));
  $('max-fields').disabled = $('field-overflow').disabled = selected !== 'coraza';
  // Host/exception forms edit the active engine, not the unsaved selector.
+ $('host-structured-oversize').closest('.two.fields').hidden=config.engine!=='coraza';
  $('host-pl-field').hidden = !capabilities.paranoia_levels;
- $('exception-add').hidden = !capabilities.rule_exclusions; if (!capabilities.rule_exclusions) $('exception-editor').hidden = true;
+ $('manual-exception-box').hidden = $('exception-add').hidden = !capabilities.rule_exclusions; if (!capabilities.rule_exclusions) $('exception-editor').hidden = true;
  $('exception-unsupported').hidden = capabilities.rule_exclusions;
  $('paranoia').disabled = !supportsPL; $('threshold').disabled = !supportsPL;
  return supportsExceptions;
@@ -143,7 +173,7 @@ function fillAlerts() {
  limitAlertsUI.fill(a);
  $('smtp-host').value = m.host || ''; $('smtp-security').value = m.security || 'starttls'; $('smtp-port').value = m.port || SMTP_PORT[val('smtp-security')]; $('smtp-from').value = m.from || ''; $('smtp-user').value = m.username || ''; $('smtp-pass').value = ''; smtpPortTyped = false;
  renderSinks(); setAlertsDirty(false);
- $('alerts-enabled').checked = a.enabled; $('alerts-engine').checked = a.engine_health;
+ $('alerts-enabled').checked = a.enabled; $('alerts-engine').checked = a.engine_health; $('alerts-false-blocks').checked = a.false_blocks !== false;
  const r = a.report || {}; $('report-weekly').checked = !!r.weekly; $('report-monthly').checked = !!r.monthly; $('report-short-ips').checked = !!r.short_ips;
  for (const [id, v] of Object.entries({'alerts-burst': a.burst_count, 'alerts-window': a.burst_window_min, 'alerts-factor': a.burst_factor, 'alerts-expiry': a.exception_expiry_days, 'alerts-cooldown': a.cooldown_min})) $(id).value = v;
 }
@@ -189,7 +219,7 @@ function smtpSettings() {
 }
 onForm('alerts-form', async () => {
  if ((val('sink-format') === 'email' ? val('sink-to') : val('sink-url')).trim()) addSink(); // a filled-in receiver counts, no separate click needed
- const alerts = {...limitAlertsUI.read(), enabled: $('alerts-enabled').checked, engine_health: $('alerts-engine').checked, burst_count: num('alerts-burst'), burst_window_min: num('alerts-window'), burst_factor: num('alerts-factor'), exception_expiry_days: num('alerts-expiry'), cooldown_min: num('alerts-cooldown'), sinks: sinks.map(k => k.format === 'email' ? {id: k.id, name: k.name, format: k.format, url: '', to: k.to} : {id: k.id, name: k.name, format: k.format, url: k.url, token: k.token || '', mention: k.mention || ''}),
+ const alerts = {...limitAlertsUI.read(), enabled: $('alerts-enabled').checked, engine_health: $('alerts-engine').checked, false_blocks: $('alerts-false-blocks').checked, burst_count: num('alerts-burst'), burst_window_min: num('alerts-window'), burst_factor: num('alerts-factor'), exception_expiry_days: num('alerts-expiry'), cooldown_min: num('alerts-cooldown'), sinks: sinks.map(k => k.format === 'email' ? {id: k.id, name: k.name, format: k.format, url: '', to: k.to} : {id: k.id, name: k.name, format: k.format, url: k.url, token: k.token || '', mention: k.mention || ''}),
   report: {weekly: $('report-weekly').checked, monthly: $('report-monthly').checked, short_ips: $('report-short-ips').checked}};
  const smtp = smtpSettings(); if (smtp) alerts.smtp = smtp;
  if (alerts.enabled && !alerts.sinks.length) throw new Error('Add at least one receiver before enabling alerts.');
@@ -198,8 +228,39 @@ onForm('alerts-form', async () => {
 });
 $('alerts-test').addEventListener('click', async () => { try { const st = await api('api/alerts/test', {method: 'POST', body: '{}'}); renderAlertStats(st); notice(`Test alert sent to ${config.alerts.sinks.length} receiver${config.alerts.sinks.length === 1 ? '' : 's'}.`); } catch (e) { notice(e.message, true); } });
 $('report-send').addEventListener('click', async () => { try { const r = await api('api/report/send', {method: 'POST', body: JSON.stringify({period: '7d'})}); renderAlertStats(r.stats); notice(!r.error && r.sent === r.total ? `Report of the last 7 days accepted by ${r.total === 1 ? 'the e-mail address or webhook' : `all ${r.total} e-mail addresses or webhooks`}.` : `Report delivery incomplete: ${r.sent} of ${r.total} e-mail addresses or webhooks accepted the report. ${r.error || ''}`, !!r.error || r.sent !== r.total); } catch (e) { notice(e.message, true); } });
-function fillAll() { fillSettings(); fillAlerts(); fillFailure(); }
-function fillFailure() { $('fail-closed').value = config.fail_closed ? 'closed' : 'open'; renderFailureLabel(); $('failure-hosts').value = config.invert_failure_hosts.join('\n'); }
+function fillAll() { fillSettings(); fillAlerts(); fillFailure(); markSettingsClean(); renderSettingsMenu(); }
+// The Settings form as loaded: leaving a page asks only about a real change.
+let settingsBaseline = '';
+const settingsSnapshot = () => JSON.stringify([...$('settings-form').elements].map(e => e.type === 'checkbox' || e.type === 'radio' ? e.checked : e.value));
+function markSettingsClean() { settingsBaseline = settingsSnapshot(); }
+// Settings: one list of equal cards (title, current state, ›); each opens a page of its own with one Save.
+const SETTINGS_PAGES = {protection: 'Protection', expiry: 'Exceptions after the review date', advanced: 'Advanced', history: 'Change history'};
+function openSettings(page = '') {
+ if (!SETTINGS_PAGES[page]) page = '';
+ $('settings-menu').hidden = !!page; $('settings-back').hidden = !page; $('settings-title').textContent = SETTINGS_PAGES[page] || 'Settings';
+ $('settings-form').hidden = page !== 'protection' && page !== 'advanced';
+ $('settings-protection').hidden = page !== 'protection'; $('advanced-settings').hidden = page !== 'advanced';
+ $('expiry-policy-details').hidden = page !== 'expiry'; $('settings-history').hidden = page !== 'history';
+ if (!page) renderSettingsMenu();
+}
+function settingsStatus(key, text) { const n = document.querySelector(`#settings-menu [data-status="${key}"]`); if (n) n.textContent = text; }
+function renderSettingsMenu() {
+ if (!config) return;
+ settingsStatus('protection', `${MODE_LABEL[config.mode] || config.mode} · learning period ${config.learning.days} days`);
+ const a = config.alerts || {}, n = (a.sinks || []).length, r = a.report || {};
+ settingsStatus('alerts', [n ? `${n} receiver${n === 1 ? '' : 's'}` : 'No receiver', n && !a.enabled ? 'alerts off' : '', r.weekly ? 'weekly report' : '', r.monthly ? 'monthly report' : ''].filter(Boolean).join(' · '));
+ settingsStatus('expiry', $('expired-exceptions').querySelector(`option[value="${config.expired_exceptions}"]`)?.textContent || '');
+ settingsStatus('advanced', `${config.engine === 'crowdsec' ? 'CrowdSec AppSec' : 'Coraza'} · limits, speed, event storage`);
+}
+document.querySelectorAll('#settings-menu [data-settings]').forEach(b => b.addEventListener('click', () => { openSettings(b.dataset.settings); $('settings-title').tabIndex = -1; $('settings-title').focus(); }));
+// Back to the list: unsaved edits are asked about, like Discard changes.
+$('settings-back').addEventListener('click', async e => { e.preventDefault(); if (dirty && !$('settings-form').hidden && settingsSnapshot() !== settingsBaseline) { if (!await ask('Discard your unsaved changes in Settings?', 'Discard')) return; fillSettings(); fillFailure(); renderModeImpact(); markSettingsClean(); } openSettings(''); });
+document.querySelectorAll('.tab:not(#settings) > .settings-back').forEach(a => a.addEventListener('click', e => { e.preventDefault(); tab('settings'); openSettings(''); }));
+const removedFailures=new Set();let rootEdit=null;
+function failureDraft(stored){const list=stored.filter(h=>!removedFailures.has(h)&&(h!=='/'||rootEdit!==false));if(rootEdit===true&&!list.includes('/'))list.push('/');return list;}
+$('failure-root').addEventListener('input',()=>{rootEdit=$('failure-root').checked!==(val('fail-closed')==='closed');});
+function failureChoices(){const list=failureDraft(config.invert_failure_hosts);$('failure-root').checked=list.includes('/')!==(val('fail-closed')==='closed');$('failure-host-list').replaceChildren(...list.filter(h=>h!=='/').map(h=>stack(h,actions(button('Open host',async()=>{if(await fillHostForm(h,config.hosts[h])){$('host-search').value='';$('host-filter').value='';renderHosts();}}),button('Remove',()=>{removedFailures.add(h);dirty=true;failureChoices();})))));}
+function fillFailure() { $('fail-closed').value = config.fail_closed ? 'closed' : 'open'; renderFailureLabel();removedFailures.clear();rootEdit=null;failureChoices(); }
 function fillSettings() {
  const c = config;
  for (const [id, value] of Object.entries({'engine':c.engine,'mode':c.mode,'max-body':c.max_body_kb,'body-timeout':c.body_timeout_ms,'max-concurrent':c.max_concurrent,'paranoia':c.coraza.paranoia_level,'threshold':c.coraza.anomaly_threshold,'appsec-url':c.crowdsec.url,'appsec-timeout':c.crowdsec.timeout_ms,'ring-size':c.events.ring_size,'max-file':c.events.max_file_kb,'max-files':c.events.max_files,'learn-days':c.learning.days,'expired-exceptions':c.expired_exceptions})) $(id).value=value;
@@ -217,10 +278,13 @@ function renderSpeed(state) {
  note.textContent=gc<0?'Speed has no effect: Zoraxy runs with GOGC=off.':`Saved level ${want} is not running yet (running: ${gc}). Save again or restart the plugin.`;
  $('speed-cores').textContent=`Uses all ${state.cpu_cores} CPU cores.`;
 }
+let deviceState={};
 function renderHealth(state) {
+ strictLimits=state.strict_limits;deviceState={health:state.health,field_cost:state.field_cost};limitUI.renderEstimates();
  const clientLeft = state.stats?.ClientLeft || 0;
  $('client-left').hidden = clientLeft <= 0;
  $('client-left').textContent = clientLeft > 0 ? `${fmt(clientLeft)} ${clientLeft === 1 ? 'request was' : 'requests were'} ended by the client before the check finished; ${clientLeft === 1 ? 'it did not reach' : 'none of them reached'} the app.` : '';
+const configError=$('system-config-error');configError.textContent=[state.load_error,state.learning_error].filter(Boolean).join(' ');configError.hidden=!configError.textContent;
  if (state.load_error) notice(state.load_error,true);
  renderSpeed(state);
  renderAlertStats(state.alert_stats);
@@ -241,37 +305,108 @@ const seen = (a, b) => Math.abs(Date.parse(b) - Date.parse(a)) < 60e3 ? when(a) 
 const joined = (...parts) => parts.filter(Boolean).join(' · ');
 document.querySelectorAll('[data-period]').forEach(b => b.addEventListener('click', async () => { period = b.dataset.period; try { renderOverview(await api(summaryURL())); } catch (e) { notice(e.message, true); } }));
 $('report-open').addEventListener('click', () => openOutside('report?period=' + (period === 'today' ? '7d' : period)));
-function renderOverview(sum) {
- qosUI.render(sum.stats);
- $('dashboard').hidden = setupRequired; if (setupRequired) { communityUI.overview(false); return; }
- communityUI.overview();
- const h = sum.history, hero = $('hero');
+let decisionActivity=null, possibleOnly=false;
+function renderStatus(sum){
+ const hero=$('hero');
  // Headline and colour follow what the inspected hosts really do, not the default mode alone.
- const L = sum.learning, n = L.hosts, hs = k => `${k} host${k === 1 ? '' : 's'}`;
+ const c=hostCounts(hostsData.hosts),L={...sum.learning,blocking:c.block,learning:c.learn,held:c.waiting,report:c.report,off:c.off,open:c.open}, n = c.block+c.waiting+c.restart+c.learn+c.report+c.off, hs = k => `${k} host${k === 1 ? '' : 's'}`;
  const byMode = !n ? (sum.mode === 'block' ? 'block' : sum.mode === 'learn' ? 'learn' : sum.mode === 'report' ? 'report' : 'off') : '';
  const noHost = !n && (byMode === 'block' || byMode === 'learn'); // switched on, but no route sends requests to the WAF
- const state = !sum.health.Engine.ok ? 'bad' : n ? (L.blocking === n ? 'ok' : L.open || L.report || L.off ? 'warn' : L.learning ? 'learn' : 'off') : noHost ? 'warn' : {report: 'warn', off: 'off'}[byMode];
- hero.className = 'hero state-' + state;
+ const state = !sum.health.Engine.ok ? 'bad' : n ? (L.blocking === n ? 'ok' : c.restart || L.open || L.report || L.off ? 'warn' : L.learning ? 'learn' : 'off') : noHost ? 'warn' : {report: 'warn', off: 'off'}[byMode];
+ hero.dataset.hostState=state;hero.dataset.noHost=String(noHost);
+ // A blocking host count alone cannot establish that the review queue is clear.
+ // The status is always quiet information below the To do box; what the admin must do is a task card.
+ hero.className = 'hero state-' + (state==='ok'?'warn':state)+(hero.classList.contains('hero-quiet')?' hero-quiet':'');
  $('hero-headline').textContent = state === 'bad' ? 'Engine problem'
   : n && L.blocking === n ? (sum.uncovered?.length ? `Blocking attacks on ${n === 1 ? 'the inspected host' : `all ${n} inspected hosts`}` : `Blocking attacks on ${n === 1 ? 'the' : 'all ' + n} host${n === 1 ? '' : 's'}`)
   : n && L.blocking ? `${L.blocking} of ${hs(n)} block${L.blocking === 1 ? 's' : ''} attacks`
-  : n && L.learning ? 'Learning: nothing is blocked yet'
+  : n && c.waiting ? 'Not blocking yet: decisions open' : n && c.restart ? 'Not blocking yet · learning must restart' : n && L.learning ? 'Learning: nothing is blocked yet'
   : n && L.report ? 'Report only: nothing is blocked'
   : n ? 'Inspection is off'
   : noHost ? 'No host is inspected yet'
   : {report: 'Report only: nothing is blocked', off: 'Inspection is off'}[byMode];
  const parts = [];
- if (state === 'bad') parts.push(sum.health.Engine.detail);
- if (noHost) parts.push('Add the WAF tag to a route in Zoraxy (HTTP Proxy); hosts appear with their first request');
- const mix = [[L.blocking, 'blocking'], [L.learning, 'learning'], [L.report, 'report only'], [L.off, 'off']].filter(x => x[0]);
- if (mix.length > 1) parts.push(mix.map(([k, t]) => `${k} ${t}`).join(' · '));
- if (sum.uncovered?.length) parts.push(`${sum.uncovered.length} Zoraxy route${sum.uncovered.length === 1 ? '' : 's'} not inspected (no WAF tag)`);
- if (L.next_host) parts.push(Date.parse(L.next_at) <= Date.now() ? `${L.next_host} has learned long enough and blocks once its open findings are resolved`
-  : `${L.next_host} can block from ${when(L.next_at)} (in ${left(Date.parse(L.next_at) - Date.now())})${L.next_open ? ', once its open findings are resolved' : ''}`);
- const act = $('hero-action'); act.hidden = !L.open;
- if (!act.hidden) act.textContent = `Review ${L.open} open finding${L.open === 1 ? '' : 's'}`;
+
+ // The hint about the next host comes from the summary; show it only while that host still learns now.
+ const next=L.next_host&&hostsData.hosts.find(r=>r.host===L.next_host),nextLearns=next&&['learn','waiting'].includes(hostState(next));
+ if (nextLearns) parts.push(Date.parse(L.next_at) <= Date.now() ? `${L.next_host} has learned long enough and blocks once its open decisions are made`
+  : `${L.next_host} can block from ${when(L.next_at)} (in ${left(Date.parse(L.next_at) - Date.now())})${openCount(next) ? ', once its open decisions are made' : ''}`);
  $('hero-sub').textContent = parts.join(' · ');
- const hourly = h.hours.map(p => p.blocked + p.would_block); $('hero-spark').hidden = hourly.filter(Boolean).length < 2; spark($('hero-spark'), hourly, '#ffffff');
+}
+let lastSummary=null,renderingOverview=false,tasksShown={}; // set by renderOverview and renderTasks
+function openSystemStatus(){const s=$('protection-card');s.open=true;s.scrollIntoView({block:'start'});}
+// Each task is one card of the same make: number, title, detail line, one button:
+// every counted task gets its own clean sub-area with the same relations. Tasks that keep protection
+// from blocking carry the colour that the status block used to carry and come first.
+const capital=t=>t?t[0].toUpperCase()+t.slice(1):t,hostList=(rows,f)=>rows.length>3?`${rows.length} hosts`:rows.map(f).join(', ');
+function taskCard([title,detail,go,fn,kind]){
+ const card=el('div','','task'+(kind?' task-'+kind:'')),no=el('span','','task-no'),main=el('div','','task-main'),b=el('button',go+' ›','ui button task-go');
+ no.setAttribute('aria-hidden','true');main.append(el('strong',title,'task-title'),el('span',detail,'task-detail'));
+ b.type='button';b.onclick=()=>Promise.resolve().then(fn).catch(e=>notice(e.message,true));card.append(no,main,b);return card;
+}
+function renderTasks(){
+ if(!hostsData||!decisionActivity)return;
+ // Host counts change between summaries (a decision on another tab): redraw the status from them at once.
+ if(lastSummary&&!renderingOverview&&!setupRequired)renderStatus(lastSummary);
+ const rows=hostsData.hosts,c=hostCounts(rows),hero=$('hero');
+ $('protection-count').textContent=countLine(c);
+ const holds=[],profileRows=[],taskRows=[];
+ if(c.open)holds.push([`${c.open} decision${c.open===1?'':'s'} open`,(c.waiting?'Blocking waits for you on ':'On ')+hostList(rows.filter(r=>openCount(r)),r=>`${r.host} (${openCount(r)})`),'Make decisions',()=>{$('host-search').value='';$('host-filter').value='decisions';$('host-more').open=false;tab('hosts');renderHosts();},c.waiting?'hold':'']);
+ if(c.restart)holds.push([`Learning must restart on ${c.restart} host${c.restart===1?'':'s'}`,`${hostList(rows.filter(r=>hostState(r)==='restart'),r=>r.host)}: blocking waits until learning has started again`,c.restart===1?'Open host':'Open first host',()=>{const r=hostsData.hosts.find(r=>hostState(r)==='restart');if(r)reviewUI.open(r.host);},'hold']);
+ if(hero.dataset.noHost==='true')holds.push(['No host is inspected yet','Add the WAF tag to a route in Zoraxy (HTTP Proxy); hosts appear with their first request','Open HTTP Proxy in Zoraxy',()=>zoraxyTab('httprp'),'hold']);
+ // A newer version of an applied profile is never applied on its own: only the admin can review and apply it.
+ const updates=rows.flatMap(r=>(r.applied_profiles||[]).filter(p=>p.update_available).map(p=>({host:r.host,id:p.id,name:p.name,token:p.update_source==='community'?p.update_token:''})));
+ if(updates.length){const u=updates[0];profileRows.push([updates.length===1?`Profile update for ${u.host}`:`${updates.length} profile updates`,updates.length===1?`${u.name}${u.token?' · community update':''}: review the changes and apply them`:hostList(updates,x=>`${x.name} on ${x.host}`),'Review update',async()=>{for(const [k,e] of profileReviews)if(e.target==='profile-page')profileReviews.delete(k);profilePageMode='update';await openProfile(u.host,u.id,'profile-page',u.token);tab('profile-page');},undefined,updates.map(x=>x.host+' '+x.id+' '+x.token).join()]);} // a new catalogue token redraws the button
+ const profiles=rows.filter(r=>r.suggested_profiles?.length);
+ if(profiles.length)profileRows.push([`App profiles ready for ${profiles.length} host${profiles.length===1?'':'s'}`,hostList(profiles,r=>r.host),'Review profiles',()=>{profilePageMode='suggestions';tab('profile-page');renderProfilePage();}]);
+ const flagged=decisionActivity.possible;
+ if(flagged){const from=flagged===decisionActivity.local?'from your network':'from your network or recurring across clients',line=`${flagged} flagged request${flagged===1?'':'s'} ${from}`;taskRows.push([`${flagged} flagged request${flagged===1?'':'s'}`,capital(from),'Show requests',async()=>{clearFilters();possibleOnly=true;resultFilter='blocked';$('group-similar').checked=true;$('events-scope').textContent=line+'.';tab('events');await refreshEvents(true);}]);}
+ const reviews=inventory(config,decisionActivity), due=reviews.filter(r=>r.due).length, soon=reviews.filter(r=>r.soon&&!r.due).length;
+ if(due||soon){
+  const upcoming=soon?`${soon} ${soon===1?'expires':'expire'} within 30 days`:'',open=()=>{tab('exceptions');listUI.view(due?'due':'soon');};
+  taskRows.push(due?[`${due} exception${due===1?'':'s'} past review date`,capital(joined(expiredRule(config),upcoming)),'Review exceptions',open]
+   :[`${soon} exception${soon===1?'':'s'} ${soon===1?'expires':'expire'} within 30 days`,'Extend or remove them before they lapse','Review exceptions',open]);
+ }
+ // Rebuild only the container whose tasks changed: the live refresh must not take the keyboard focus away.
+ for(const [id,list] of [['hold-tasks',holds],['profile-task',profileRows],['review-tasks',taskRows]]){
+  const shownNow=JSON.stringify(list.map(([t,d,g,,k,key])=>[t,d,g,k,key]));if(tasksShown[id]===shownNow)continue;
+  tasksShown[id]=shownNow;$(id).replaceChildren(...list.map(taskCard));
+ }
+ updateTodo();
+}
+// The To do box is coloured by whether the admin has to act: red for a system fault,
+// amber for open tasks, green when nothing is to do. Plain information stays below it.
+function updateTodo(){
+ // Only hidden flags inside the box count: the Overview tab itself may be hidden while tasks change.
+ const box=$('todo'),shown=n=>{const h=n.closest('[hidden]');return !h||!box.contains(h);};
+ const cards=[...box.querySelectorAll('#todo-list .task')].filter(shown),n=cards.length;
+ cards.forEach((card,i)=>{const no=card.querySelector('.task-no');if(no.textContent!==String(i+1))no.textContent=String(i+1);});
+ // Until the hosts are loaded nothing is known: no colour, no tick and no "Nothing to do".
+ box.dataset.state=!hostsData||!lastSummary?'loading':$('protection-card').dataset.problem==='true'?'fault':n?'todo':'clear';
+ const count=$('todo-count');count.hidden=!n;count.textContent=`${n} task${n===1?'':'s'}`;
+ const rows=hostsData?.hosts||[],c=hostCounts(rows),empty=$('todo-empty');empty.hidden=!!n||!hostsData||!lastSummary;
+ empty.textContent=c.block&&c.block===rows.filter(r=>r.protected&&!r.disabled).length?'Nothing to do. All protected hosts are running normally.':'Nothing to do.';
+ const hero=$('hero');
+ if(hero.dataset.hostState==='ok')hero.classList.replace(n?'state-ok':'state-warn',n?'state-warn':'state-ok');
+}
+// Rows appear from several places (alerts, large requests, system faults): recount on every change.
+new MutationObserver(updateTodo).observe($('todo-list'),{subtree:true,childList:true,attributes:true,attributeFilter:['hidden']});
+$('limit-overview-warning').querySelector('.task-go').onclick=()=>tab('alerts');
+$('system-task').querySelector('.task-go').onclick=()=>openSystemStatus();
+function renderOverview(sum){lastSummary=sum;renderingOverview=true;try{renderOverviewNow(sum);}finally{renderingOverview=false;}}
+function renderOverviewNow(sum) {
+ qosUI.render(sum.stats);
+ const dashboard=$('dashboard'),system=$('protection-card'),setupFault=setupRequired&&!$('system-config-error').hidden;
+ dashboard.hidden=setupRequired;
+ // A damaged config falls back to initial setup. Keep its fault visible without
+ // showing tasks or counts from that fallback as if they were saved settings.
+ if(setupFault&&system.parentNode===dashboard)dashboard.before(system);
+ if(!setupFault&&system.parentNode!==dashboard)($('hero').parentNode===dashboard?$('hero'):$('info-heading')).after(system);
+ if(setupRequired){communityUI.overview(false);if(setupFault){if(system.dataset.problem!=='true')system.open=true;system.dataset.problem='true';system.querySelector('summary').textContent='System status: needs attention ›';}return;}
+ communityUI.overview();
+ if(hostsData)renderStatus(sum); // without hosts (first fetch failed) the live refresh retries them below
+ $('gap-task').hidden=!gapNeeded(config,strictLimits);if(!$('gap-task').hidden)updateLargeTask();renderTasks();
+ const h = sum.history;
  const attacks = c => c.blocked + c.would_block;
  $('hm-today').textContent = fmt(attacks(h.today));
  $('hm-today-note').textContent = h.usual_days ? `since midnight · usually ${h.usual_day.toFixed(1)} per day (last ${h.usual_days} full day${h.usual_days > 1 ? 's' : ''})` : 'since midnight';
@@ -283,11 +418,21 @@ function renderOverview(sum) {
  // Status checklist: each item that needs you names the action and opens its tab.
  const list = $('protection-list'), clientLeft = $('client-left'); list.replaceChildren(clientLeft);
  for (const it of sum.protection.items) {
+  if(['exceptions','learnhold','mode','blockstart','profiles'].includes(it.id))continue; // Shown in the host status, the decision queue or as a task.
   const li = document.createElement('li'); li.className = it.ok ? 'ok' : it.info ? 'info' : 'missing'; li.append(it.label);
   if (!it.ok && it.action) { const b = document.createElement('button'); b.type = 'button'; b.className = 'linkish'; b.textContent = it.action; b.addEventListener('click', () => { tab(it.tab); if (it.tab === 'learning' || it.tab === 'hosts') refreshHosts().then(() => { renderHosts(); renderLearning(); }).catch(e => notice(e.message, true)); }); li.append(' ', b); }
   if (!it.ok && it.hint) li.append(el('span', it.hint, 'hint'));
   list.append(li);
  }
+ const status=$('protection-card'),faultIds=['engine','bodies','history','feed'],problem=!sum.health.Engine.ok||!$('system-config-error').hidden||sum.protection.items.some(it=>faultIds.includes(it.id)&&!it.ok);
+ const notes=Number(!clientLeft.hidden)+sum.protection.items.filter(it=>!it.ok&&!faultIds.includes(it.id)&&!['exceptions','learnhold','mode','blockstart','profiles'].includes(it.id)).length;
+ if(problem&&status.dataset.problem!=='true')status.open=true;
+ status.dataset.problem=String(problem);status.querySelector('summary').textContent=problem?'System status: needs attention ›':notes?`System status: ${notes} note${notes===1?'':'s'} ›`:'System status: all OK ›';
+ // A system fault is a task: one red card names it (or counts several) and opens System status.
+ const faults=[...sum.protection.items.filter(it=>faultIds.includes(it.id)&&!it.ok).map(it=>[it.label,it.hint||(it.id==='engine'?sum.health.Engine.detail:'')||'Details in System status']),...($('system-config-error').hidden?[]:[['Saved data could not be loaded',$('system-config-error').textContent||'Details in System status']])],sysTask=$('system-task');
+ sysTask.hidden=!faults.length;
+ if(faults.length){sysTask.querySelector('.task-title').textContent=faults.length===1?faults[0][0]:`${faults.length} system problems`;sysTask.querySelector('.task-detail').textContent=faults.length===1?faults[0][1]:faults.map(f=>f[0]).join(' · ');}
+ updateTodo();
  const series = [{name: 'blocked', color: '#3B6FF5'}, {name: 'not blocked', color: '#FBBF0F'}, {name: 'errors', color: '#E02424'}];
  const vals = c => [c.blocked, c.would_block, c.error]; // requests over a limit are no errors: they have their own number above
  bars($('chart-hours'), h.hours.map(p => ({label: new Date(p.time).toLocaleTimeString(LOCALE, HOUR), values: vals(p)})), series, {every: narrow() ? 6 : 4, label: 'Attacks per hour, last 24 hours'});
@@ -300,7 +445,7 @@ function renderOverview(sum) {
  document.querySelectorAll('[data-period]').forEach(b => b.classList.toggle('active', b.dataset.period === sum.period));
  // A report covers closed periods; for today it shows the last 7 days and says so.
  $('report-open').textContent = sum.period === 'today' ? 'Printable report (last 7 days)' : 'Printable report';
- const since = rk.since && Date.parse(rk.since) > Date.parse(rk.from) ? `on record since ${new Date(rk.since).toLocaleDateString(LOCALE, DAY)}` : '';
+ const since = rk.since && Date.parse(rk.since) > Date.parse(rk.from) ? `on record since ${new Date(rk.since).toLocaleDateString(LOCALE, DATE)}` : '';
  $('period-sub').textContent = joined(PERIOD[sum.period], total ? `${fmt(total)} attack${total === 1 ? '' : 's'} from ${rk.more_ips ? 'more than ' : ''}${ips({ips: rk.distinct_ips})}` : '', since);
  donut($('chart-categories'), rk.categories.map(c => ({label: `${c.key} · ${ips(c)}`, value: c.count})), {label: 'Attack types', empty: none});
  ranking($('top-hosts'), rk.hosts, {total, note: ips, empty: none, rest: 'attacks on other hosts'});
@@ -308,9 +453,9 @@ function renderOverview(sum) {
  ranking($('top-ips'), rk.ips, {total, empty: none, rest: 'attacks from other IPs',
   note: r => joined(r.country, r.hosts.join(', '), r.categories.join(', '), seen(r.first, r.last)),
   action: r => {
-   const show = el('button', 'events', 'linkish rank-action'); show.type = 'button'; show.title = 'Show the events of this IP';
-   show.addEventListener('click', () => { clearFilters(); $('filter-ip').value = r.key; $('events-scope').textContent = `Stored events of ${r.key}. The rankings count longer back than events are kept, so older attacks may be missing here.`; tab('events'); refreshEvents(true).catch(e => notice(e.message, true)); });
-   const block = el('button', 'block in Zoraxy…', 'linkish rank-action'); block.type = 'button'; block.title = 'Copies the IP and opens Zoraxy Access Control, where you add it to the blacklist';
+   const show = el('a', 'Events ›', 'linkish rank-action'); show.href = '#events'; show.title = 'Show the events of this IP';
+   show.addEventListener('click', e => { e.preventDefault(); clearFilters(); $('filter-ip').value = r.key; $('events-scope').textContent = `Stored events of ${r.key}. The rankings count longer back than events are kept, so older attacks may be missing here.`; tab('events'); refreshEvents(true).catch(e => notice(e.message, true)); });
+   const block = el('button', 'Copy IP for Access Control', 'linkish rank-action'); block.type = 'button'; block.title = 'Copies the IP and opens Zoraxy Access Control, where you add it to the blacklist';
    block.addEventListener('click', () => blockInZoraxy(r.key));
    const d = el('span'); d.append(show, block); return d;
   }});
@@ -319,35 +464,30 @@ function renderOverview(sum) {
  $('decisions-sub').textContent = `Since the plugin started: ${fmt(st.Inspected)} inspected · ${fmt(st.Saturated)} waited for a free slot · ${fmt(st.Skipped)} skipped`;
 }
 function button(label, fn, disabled = false, cls = '') {const b=document.createElement('button');b.type='button';b.className='ui small button'+(cls?' '+cls:'');b.textContent=label;b.disabled=disabled;b.addEventListener('click',()=>Promise.resolve().then(fn).catch(e=>notice(e.message,true)));return b;}
-function table(id,headers,rows,empty='No entries') {
+// stable: rebuild only when the rows show something new (live refresh, stable.js).
+function table(id,headers,rows,empty='No entries',stable=false) {
  const t=document.createElement('table');t.className='ui compact celled table labeled';const head=t.createTHead().insertRow();headers.forEach(h=>{const th=document.createElement('th');th.textContent=h;head.append(th);});const body=t.createTBody();
  rows.forEach(row=>{const tr=body.insertRow();row.forEach((value,i)=>{const td=tr.insertCell();if(headers[i])td.dataset.label=headers[i];if(value instanceof Node) td.append(value);else td.textContent=String(value??'');});});
- if (!rows.length){const td=body.insertRow().insertCell();td.colSpan=headers.length;td.textContent=empty;}$(id).replaceChildren(t);
+ if (!rows.length){const td=body.insertRow().insertCell();td.colSpan=headers.length;td.textContent=empty;}if(stable)replaceStable($(id),[t],{swapHandlers:true});else $(id).replaceChildren(t);
 }
 function actions(...nodes) {const d=document.createElement('div');d.className='row-actions';d.append(...nodes);return d;}
 function renderPolicies() {
  renderHosts(); renderLearning();
- // One row per entry (a profile line has up to 38 rules), not per rule.
- // What is due comes first: expired, then expiring, each by host; the rest keeps its order.
- const due = g => { const s = expiryState(g.items); return s.expired ? 0 : s.soon ? 1 : 2; };
- table('exception-list', ['Rule', 'Host / route', 'Applies to', 'Reason', 'Expires', ''], byEntry(config.exceptions).map((g, i) => [due(g), i, g]).sort((a, b) => a[0] - b[0] || (a[0] < 2 ? (a[2].ex.host || '').localeCompare(b[2].ex.host || '') : 0) || a[1] - b[1]).map(([, , g]) => {
-  const ex = g.ex, n = g.items.length, ids = new Set(g.items.map(e => e.id));
+ listUI.render();
+}
+function ruleEditors(row){
+  const links=(...nodes)=>{const box=el('div','','exception-editor-links');box.append(...nodes);return box;};
+  if(row.address||row.method||row.profile){const open=async focus=>{if(!await fillHostForm(row.host,config.hosts[row.host]))return;if(row.profile)return openProfile(row.host,row.profile,'host-profile-review');$('host-advanced').open=true;if(row.address){limitUI.openDraft(row.items[0]);if(focus)$('budget-expiry').focus();}else $('host-methods').focus();};const edit=hostLink('Edit exception ›','#host-page',()=>open(false));return links(...(row.address?[hostLink('Change review date ›','#budget-expiry',()=>open(true))]:[]),edit);}
+  const ex=row.items[0],g={ex,items:row.items,rules:row.items.map(x=>x.rule_id)},n=g.items.length;
   const what = ex.all_rules ? `field ${ex.argument}` : n === 1 ? `rule ${ex.rule_id}` : `${n} rules`;
-  const question = ex.all_rules ? `Remove the exception for field ${ex.argument} on ${ex.host}? All rules then check this field on ${ex.path} again.`
-   : n === 1 ? `Remove the exception for rule ${ex.rule_id} on ${ex.host}? The rule then checks ${ex.path} again.`
-   : `Remove the exceptions for ${n} rules on ${ex.host}? These rules then check ${ex.path} again.`;
+
   // One rule: edit everything. A group (profile line, several rules, a field): set its expiry as a whole.
   // A single rule that is due gets the short way to a new date as well.
   const group = ex.all_rules || n > 1, state = expiryState(g.items);
-  const expiry = () => button(ex.no_expiry ? 'Set expiry…' : 'Extend…', () => openExpiry(g, n > 1 && !ex.all_rules ? `the exceptions for ${n} rules` : `the exception for ${what}`), !capabilities.rule_exclusions);
-  const extend = !group && (state.soon || state.expired) ? expiry() : null;
-  const edit = group
-   ? expiry()
-   : button('Edit', () => draft(ex, ex.id), !capabilities.rule_exclusions);
-  return [stack(el('div', ex.all_rules ? 'all' : n === 1 ? String(ex.rule_id) : ruleText(g.rules).replace(/^Rules /, ''), 'nowrap'), allRules(g.rules), communityUI.badge([...ids])), stack(ex.host, muted(ex.source ? 'Exact host (profile)' : 'Host or route, including aliases')), `${ex.method || 'any method'} ${ex.path || 'any path'} · ${ex.all_rules ? 'field ' + ex.argument + ' not inspected' : ex.argument ? 'parameter ' + ex.argument : g.rules.every(r => FIELD_LIMIT_RULES.includes(Number(r))) ? `field-overflow rejection disabled in the ${g.rules.some(r => Number(r) === 200004) ? 'URL or body' : 'body'}; other rules still apply` : 'whole request'}`, stack(ex.reason, ex.source ? el('span', ex.source.replace('profile:', ''), 'profile-label') : null), expiryCell(g.items, ex.created_at),
-   actions(...[extend, edit].filter(Boolean), button('Remove', async () => { if (!await ask(question)) return; await save(c => { c.exceptions = c.exceptions.filter(e => !ids.has(e.id)); }, `${n > 1 && !ex.all_rules ? 'Exceptions' : 'Exception'} for ${what} removed.`); communityUI.saved(); }, false, 'basic red'))];
- }), 'No exceptions. Add them from a finding on the Learning tab or from an event.');
- renderExceptionPolicy();
+  const dateLabel=ex.no_expiry?'Set review date ›':'Change review date ›';
+  const expiry=()=>capabilities.rule_exclusions?hostLink(dateLabel,'#expiry-editor',()=>openExpiry(g,n>1&&!ex.all_rules?`the exceptions for ${n} rules`:`the exception for ${what}`)):el('span','Review date cannot be changed with this engine.');
+  const edits=capabilities.rule_exclusions?row.items.map(i=>hostLink(group?`Edit exception for rule ${i.rule_id} ›`:'Edit exception ›','#exception-editor',()=>draft(i,i.id))):[el('span','Exception cannot be changed with this engine.')];
+  return links(expiry(),...edits);
 }
 // ---- expiry of exceptions ----
 const DAY_MS = 86400000, warnDays = () => (config.alerts && config.alerts.exception_expiry_days) || 14;
@@ -367,13 +507,14 @@ function expiryCell(items, created) {
  return el('div', day(s.at), 'nowrap');
 }
 // One line above the list: what is due, and what an expired exception does.
-function renderExceptionPolicy() {
- // Counted per exception, like the Overview (a row of several rules counts each).
- const rows = config.exceptions.map(e => expiryState([e])), expired = rows.filter(s => s.expired).length, soon = rows.filter(s => s.soon).length, keep = config.expired_exceptions === 'keep';
- const due = [expired ? `${expired} expired` : '', soon ? `${soon} ${soon === 1 ? 'expires' : 'expire'} within ${warnDays()} days` : ''].filter(Boolean).join(', ');
- // Only when something is due: that stands out, the rule behind it reads as a plain note.
- const out = $('exception-policy'); out.hidden = !due;
- out.replaceChildren(...(due ? [el('span', due[0].toUpperCase() + due.slice(1) + '.', expired && !keep ? 'due-text' : 'warn-text'), ' '] : []), keep ? 'Past its expiry date an exception keeps applying and is marked for review.' : 'Past its expiry date an exception stops applying: its rule checks again.', ' Change this in Settings.');
+// The counts follow the page: all hosts on the overview, one host on its page.
+function renderExceptionPolicy(host = '') {
+ const rows = inventory(config,decisionActivity||{}).filter(r=>!host||r.host===host), expired = rows.filter(r=>r.due).length, soon = rows.filter(r=>r.soon&&!r.due).length, keep = config.expired_exceptions === 'keep';
+ const due = [expired ? `${expired} expired` : '', soon ? `${soon} ${soon === 1 ? 'expires' : 'expire'} within 30 days` : ''].filter(Boolean).join(', ');
+ const out = $('exception-policy'), link=el('a','Change this behaviour in Settings ›');link.href='#expiry-policy-details';
+ link.onclick=e=>{e.preventDefault();tab('settings');openSettings('expiry');$('expired-exceptions').focus();};
+ out.replaceChildren(...(due ? [el('span', due+'.', expired && !keep ? 'due-text' : 'warn-text'), ' '] : []), `Past review date: ${expiredRule(config)}. `,link);
+
  renderExpiredNote(); // its count follows the list
 }
 let expiryGroup = null; // {ids, what} of the row whose expiry is being set
@@ -408,7 +549,7 @@ $('expiry-save').addEventListener('click', async () => {
 });
 function renderExpiredNote() {
  // Switching acts at once on exceptions that are already past their date: say how many before saving.
- const pick = val('expired-exceptions'), n = config && pick !== config.expired_exceptions ? config.exceptions.filter(e => expiryState([e]).expired).length : 0;
+ const pick = val('expired-exceptions'), n = config && pick !== config.expired_exceptions ? config.exceptions.concat(config.path_budgets||[]).filter(e=>Date.parse(e.expires_at)<=Date.now()).length : 0;
  const note = $('expired-exceptions-note'); note.classList.toggle('warn-text', !!n); note.classList.toggle('muted', !n);
  note.textContent = pick === 'keep'
   ? (n ? `Saving lets ${n} expired exception${n === 1 ? '' : 's'} apply again at once. Later ones keep applying past their expiry date and are marked for review.`
@@ -417,7 +558,8 @@ function renderExpiredNote() {
    : 'From that date its rule checks again: on a blocking host, requests the exception covered are blocked. The Overview warns beforehand, and so do the alerts while they are on.');
 }
 $('expired-exceptions').addEventListener('change', renderExpiredNote);
-async function load() {const state=await api('api/state');config=state.config;capabilities=state.capabilities;setupRequired=state.setup_required;renderSetup();fillAll();renderModeImpact();renderHealth(state);renderOverview(await api(summaryURL()));await refreshHosts();renderPolicies();await refreshChanges();await refreshEvents();$('notice').hidden=true;if(state.load_error||state.learning_error)notice(state.load_error||state.learning_error,true);}
+$('save-expiry-policy').onclick=async()=>{const v=val('expired-exceptions'),rev=config.revision;if(v===config.expired_exceptions)return;try{if(v==='keep'&&!await ask($('expired-exceptions-note').textContent,'Keep applying'))return;await saveDecision(rev,c=>{c.expired_exceptions=v;},'Expiry rule saved.',$('expiry-policy-details'));}catch(e){notice(e.message,true);}};
+async function load() {const state=await api('api/state');config=state.config;capabilities=state.capabilities;setupRequired=state.setup_required;renderSetup();fillAll();renderModeImpact();renderHealth(state);await refreshHosts();renderOverview(await api(summaryURL()));renderPolicies();await refreshChanges();await refreshEvents();$('notice').hidden=true;if(state.load_error||state.learning_error)notice(state.load_error||state.learning_error,true);}
 // Reload the saved configuration without touching what is typed in the forms.
 async function refreshConfig() {const state=await api('api/state');config=state.config;capabilities=state.capabilities;setupRequired=state.setup_required;}
 // rebase puts a change (base → mine) on a newer configuration (theirs): only
@@ -457,16 +599,27 @@ function rebase(base, mine, theirs) {
 // save applies a change to the saved configuration. When it changed
 // meanwhile (an automatic switch to blocking, another tab), the change goes
 // on top of the newest revision with only the fields it touched.
-async function save(mutate, message, strictRevision = false) {
- if (busy) throw new Error('A save is already running.');busy=true;
+function aliasRoute(host){return host&&!config.hosts[host]&&hostsData?.hosts.find(r=>r.host===host)?.route||'';}
+function confirmCopy(host,route=aliasRoute(host)){return !route||ask(`Copy settings for ${host}?\n${host} gets its own copy of the settings of ${route}. Later changes to ${route} no longer apply to ${host}.`,'Save own copy');}
+async function save(mutate, message, strictRevision = false, writingHost = '', result = {}) {
+ // A second action while the page still refreshes after a save waits for it instead of being lost.
+ for(const end=Date.now()+30000;busy;){if(Date.now()>end)throw new Error('A save is already running.');await new Promise(r=>setTimeout(r,50));}
+ busy=true;
  document.querySelectorAll('button[type="submit"]').forEach(b=>b.disabled=true);
- const base=clone(), mine=clone();
- const put=async c=>{const retention=JSON.stringify(config.events)!==JSON.stringify(c.events);config=await api('api/config',{method:'PUT',body:JSON.stringify(c)});return retention;};
- try {await mutate(mine);let retention;try{retention=await put(mine);}catch(e){if(strictRevision||e.status!==409||!/configuration changed/.test(e.message))throw e;await refreshConfig();const r=rebase(base,mine,config);if(r.conflict){await refreshHosts().catch(()=>{});throw new Error(`Not saved: ${r.conflict} was changed meanwhile (an automatic switch or another tab). Your input is still here; saving again applies it over that change.`);}retention=await put(r.config);}
-  const done=(message||`Saved (revision ${config.revision}).`)+(retention?' Event storage changes apply after a plugin restart.':'');
+ const base=clone(), mine=clone();let undo=null;
+ const put=async c=>{const retention=JSON.stringify(config.events)!==JSON.stringify(c.events),revision=c.revision;config=await api('api/config',{method:'PUT',body:JSON.stringify(c)},r=>{result.restorable=r.headers.get('X-WAF-Undo-Available')==='true';});const saved=result.revision=config.revision;
+  if(!result.cardReceipt&&result.restorable&&saved===revision+1)undo={label:'Undo',fn:async()=>{await api('api/changes/revert',{method:'POST',body:JSON.stringify({revision,undo_revision:saved})});closeHostEditor();await load();notice('Settings restored.');}};
+  return retention;};
+ try {
+  const route=aliasRoute(writingHost);
+  if(route){if(!await confirmCopy(writingHost,route))return false;const {profiles,dismissed_profiles,...settings}=mine.hosts[route]||{};mine.hosts[writingHost]={mode:'inherit',...settings};strictRevision=true;}
+  await mutate(mine);let retention;try{retention=await put(mine);}catch(e){if(strictRevision||e.status!==409||!/configuration changed/.test(e.message))throw e;await refreshConfig();const r=rebase(base,mine,config);if(r.conflict){await refreshHosts().catch(()=>{});throw new Error(`Not saved: ${r.conflict} was changed meanwhile (an automatic switch or another tab). Your input is still here; saving again applies it over that change.`);}retention=await put(r.config);}
+  result.onSaved?.(); // the server holds the change now, before the page refresh below
+  limitUI.renderList(); // address rows carry the new revision before anyone can click them again
+  const done=(result.restorable?(message||`Saved (revision ${config.revision}).`):'Saved. Undo is not available because the change history could not be written.')+(retention?' Event storage changes apply after a plugin restart.':'');
   try{const state=await api('api/state');capabilities=state.capabilities;setupRequired=state.setup_required;renderSetup();setCapabilities(val('engine'));await refreshHosts();renderPolicies();renderHealth(state);renderModeImpact();renderOverview(await api(summaryURL()));await refreshChanges();}
-  catch(e){notice(done+' The page could not refresh: reload it to see the current state.',true);return false;}
-  notice(done);limitUI.renderList();limitUI.renderEstimates();return true;}
+  catch(e){notice(done+' The page could not refresh: reload it to see the current state.',true,undo);return false;}
+  if(!result.cardReceipt)notice(done,false,undo);else{actionCtx=null;$('host-review').querySelector('.inline-notice')?.remove();}limitUI.renderList();limitUI.renderEstimates();return true;}
  finally {busy=false;document.querySelectorAll('button[type="submit"]').forEach(b=>b.disabled=false);}
 }
 // Zoraxy shows plugins in an iframe sandboxed with only allow-scripts and
@@ -478,7 +631,7 @@ function onForm(id, fn) {
  const run = b => {
   actionCtx = {button: b, form, section: form.closest('section')};
   if (!form.checkValidity()) { // show the first problem, also inside a collapsed section
-   const bad = form.querySelector(':invalid:not(fieldset)'); for (let d = bad && bad.closest('details'); d; d = d.parentElement.closest('details')) d.open = true;
+   const bad = Array.from(form.elements).find(n=>n.matches(':invalid:not(fieldset)')); for (let d = bad && bad.closest('details'); d; d = d.parentElement.closest('details')) d.open = true;
    form.reportValidity(); return;
   }
   Promise.resolve().then(fn).catch(err => notice(err.message, true));
@@ -488,13 +641,15 @@ function onForm(id, fn) {
  form.addEventListener('submit', e => e.preventDefault());
 }
 // confirm() returns false at once in that sandbox (no allow-modals): ask in the page instead.
-function ask(text, ok = 'Confirm', danger = false) {
+function ask(text, ok = 'Confirm', danger = false, single = false) {
  return new Promise(resolve => {
   const d = $('ask'), yes = $('ask-ok'), no = $('ask-cancel'), ctx = actionCtx;
-  $('ask-text').textContent = text; yes.textContent = ok; yes.className = 'ui button ' + (danger ? 'red' : 'primary');
+  const [first,...lines]=text.split('\n'),question=first.indexOf('? '),title=question<0?first:first.slice(0,question+1),body=$('ask-text');if(question>=0)lines.unshift(first.slice(question+2),'');body.replaceChildren(el('h3',title));body.firstChild.id='ask-title';
+  for(const group of lines.join('\n').trim().split(/\n\s*\n/).filter(Boolean)){const items=group.split('\n');if(items.length===1&&!group.startsWith('• ')){body.append(el('p',group));continue;}const ul=el('ul');for(const line of items)ul.append(el('li',line.replace(/^• /,'')));body.append(ul);}
+  no.hidden=single;yes.textContent = ok; yes.className = 'ui button ' + (danger ? 'red' : 'primary');
   const done = v => { yes.onclick = no.onclick = d.oncancel = null; if (d.open) d.close(); actionCtx = ctx; resolve(v); };
   yes.onclick = () => done(true); no.onclick = () => done(false); d.oncancel = e => { e.preventDefault(); done(false); };
-  d.showModal(); no.focus();
+  d.showModal(); (single?yes:no).focus();
  });
 }
 // New windows and downloads are blocked in the sandbox, too; the Zoraxy page
@@ -513,10 +668,18 @@ async function copyText(text) {
 }
 $('settings-form').addEventListener('input',()=>dirty=true);$('engine').addEventListener('change',()=>setCapabilities(val('engine')));
 const MODE_IMPACT = {off: 'Hosts with the default mode are not inspected and nothing is recorded.',
- learn: 'Each host learns for the learning period, then blocks on its own once its open findings are resolved. New hosts learn first, too.',
+ learn: 'Each host learns for the learning period, then blocks on its own once its open decisions are made. New hosts learn first, too.',
  report: 'Hosts with the default mode record attacks but never block.',
  block: 'Hosts with the default mode block attacks right away (403), new hosts too, without learning.'};
 const RANK = {off: 0, report: 1, learn: 2, block: 3};
+function defaultReach() {
+ if (!hostsData) throw Error('Wait for the host list before changing default protection.');
+ const count = hostsData.hosts.filter(({host,route})=>{
+  const mode = (config.hosts[host] || config.hosts[route])?.mode;
+  return !mode || mode === 'inherit';
+ }).length;
+ return `Applies to ${count} ${count===1?'host':'hosts'} without their own setting, and to new hosts.`;
+}
 function renderModeImpact() {
  const m = val('mode'), saved = config && config.mode; let t = MODE_IMPACT[m] || '';
  if (setupRequired) { $('mode-impact').textContent = 'Turn protection on from the Overview first.'; $('mode-impact').classList.remove('loss'); return; }
@@ -531,6 +694,14 @@ const unset = v => v === undefined || v === '' || v === 'undefined' || v === 'nu
 const modeName = v => MODE_LABEL[String(v).replace(/"/g, '')] || (String(v) === 'inherit' || String(v) === '"inherit"' ? 'default mode' : String(v));
 function describe(c) {
  const f = c.field, from = c.from, to = c.to; let m;
+ if(f==='path_budgets'){
+  const entries=v=>new Map((!v||v==='[]'?[]:JSON.parse('['+v+']')).map(p=>[p.id,p]));
+  try{const a=entries(from),b=entries(to),lines=[];for(const id of new Set([...a.keys(),...b.keys()])){const old=a.get(id),next=b.get(id);if(JSON.stringify(old)===JSON.stringify(next))continue;const p=next||old,effects=[];
+   for(const [key,name] of [['upload_oversize','large uploads'],['structured_oversize','large form and app data']])if(p[key])effects.push(name+(p[key]==='prefix'?' let through':' rejected'));
+   if(p.body_max_fields||p.url_max_fields)effects.push(`field limit ${p.body_max_fields||p.url_max_fields}`);if(p.url_field_overflow)effects.push(`extra URL fields: ${p.url_field_overflow==='block'?'reject':'check the first fields'}`);if(p.field_overflow)effects.push(`extra form and app fields: ${p.field_overflow==='block_notify'?'reject and report':'check first fields, report'}`);
+   lines.push(`Address setting ${!old?'added':!next?'removed':'changed'} on ${p.host}: ${p.method} ${p.path.replaceAll('{id}','<any ID>')}${effects.length?' — '+effects.join(', '):''}`);
+  }return lines.join('\n');}catch{return 'Address settings changed.';}
+ }
  if (['learning.activated_at', 'revision', 'schema_version', 'hosts', 'alerts'].includes(f)) return '';
  if (f === 'mode') return `Default mode: ${modeName(from)} → ${modeName(to)}`;
  if (f === 'learning.days') return `Learning period: ${from} → ${to} days`;
@@ -545,26 +716,24 @@ function describe(c) {
  if (f === 'expired_exceptions') return `Expired exceptions: ${String(to).replace(/"/g, '') === 'keep' ? 'keep applying, marked for review' : 'stop applying'}`;
  if (f.startsWith('alerts.report')) return 'Scheduled reports changed';
  if (f === 'alerts.engine_health') return to === 'true' ? 'Engine problem alerts turned on' : 'Engine problem alerts turned off';
+ if (f === 'alerts.false_blocks') return to === 'true' ? 'False-block alerts turned on' : 'False-block alerts turned off';
  if (f.startsWith('alerts.')) return 'Alert thresholds changed';
  if (f.startsWith('exceptions')) return 'Exceptions changed';
- if ((m = /^hosts\.(.+)\.(mode|methods|max_body_kb|body_timeout_ms|paranoia_level|max_fields|field_overflow)$/.exec(f))) {
-  const host = m[1];
-  if (m[2] === 'max_fields') return `${host}: fields per source ${Number(to) > 0 ? to : 'as globally set'}`;
-  if (m[2] === 'field_overflow') return `${host}: ${FIELD_POLICY_LABEL[String(to).replace(/"/g, '')] || 'global field policy'}`;
-  if (unset(to)) return m[2] === 'mode' ? `${host}: own settings removed` : m[2] === 'methods' ? `${host}: methods Website` : '';
-  if (m[2] === 'mode') return String(to).replace(/"/g, '') === 'inherit' ? `${host}: follows the default mode` : `${host}: mode ${modeName(to)}`;
-  if (m[2] === 'methods') { const list = String(to).replace(/[\[\]"]/g, '').split(/,\s*/).filter(Boolean); return `${host}: methods ${!list.length ? 'Website' : hostsData && same(list, hostsData.app_methods) ? 'App / API' : 'Website + ' + list.join(', ')}`; }
-  return `${host}: ${m[2] === 'max_body_kb' ? 'body limit' : m[2] === 'body_timeout_ms' ? 'timeout' : 'paranoia level'} ${to}`;
+ if ((m = /^hosts\.(.+)\.([^.]+)$/.exec(f))) {
+  const key=m[2],id=Object.keys(hostFields).find(k=>hostFields[k]===key),caption=document.querySelector(`label[for="${id}"]`),label=key==='methods'?'Extra methods':caption?.dataset.caption||caption?.textContent||key;
+  const show=v=>{if(unset(v)||v==='inherit')return 'Default';if(key==='mode')return modeName(v);if(key==='methods')return String(v).replace(/[\[\]"]/g,'').replaceAll(',',' ')||'Default';if(key==='max_body_kb')return v+' KiB';if(key==='body_timeout_ms')return v+' ms';if(key==='profiles'||key==='dismissed_profiles')return 'recorded';if(key.endsWith('_oversize')&&String(v).replaceAll('"','')==='legacy')return config.reject_oversize?'Reject (old setting)':'Let through, check start (old)';return $(id)?.querySelector('option[value="'+CSS.escape(v)+'"]')?.textContent||v;};return `${m[1]}: ${label} ${show(from)} → ${show(to)}`;
  }
  return `${f}: ${unset(from) ? 'not set' : from} → ${unset(to) ? 'not set' : to}`.slice(0, 120);
 }
 async function refreshChanges() {
  const list = await api('api/changes');
+ const last = list.reduce((a, b) => !a || b.revision > a.revision ? b : a, null);
+ settingsStatus('history', last ? `Last change ${new Date(last.time).toLocaleString(LOCALE, FULL)}` : 'No changes saved yet');
  if (!list.length) { $('changes').textContent = 'No changes saved yet.'; return; }
  const rows = list.map(e => {
   const changes = document.createElement('ul'); changes.className = 'changes';
   if (e.note) changes.append(el('li', e.note, 'note'));
-  for (const c of e.changes || []) { const t = describe(c); if (!t || [...changes.children].some(li => li.textContent === t)) continue; const li = el('li', t); li.title = `${c.field}: ${c.from || 'not set'} → ${c.to || 'not set'}`; changes.append(li); }
+  for (const c of e.changes || []) for(const t of describe(c).split('\n')){if(!t||[...changes.children].some(li=>li.textContent===t))continue;changes.append(el('li',t));}
   if (!changes.children.length) changes.append(el('li', 'no visible change', 'muted'));
   const act = e.revision === config.revision ? 'current' : button('Restore', async () => {
    // Restoring undoes every revision after this one: list those changes.
@@ -572,50 +741,129 @@ async function refreshChanges() {
    const lines = undo.slice(0, 10).map(t => '• ' + t).join('\n') + (undo.length > 10 ? `\n• and ${undo.length - 10} more` : '');
    if (!await ask(`Go back to revision ${e.revision}? This undoes the later changes:\n${lines || '• no visible change'}\n\nUnsaved edits on this page are lost. The current state stays in the history.`, 'Restore')) return;
    await api('api/changes/revert', {method: 'POST', body: JSON.stringify({revision: e.revision})}); await load();
-   notice(`Settings from revision ${e.revision} restored (now revision ${config.revision}).`, false, null, $('history-title'));
+   notice(`Settings from revision ${e.revision} restored (now revision ${config.revision}).`, false, null, $('settings-title'));
   });
-  return [new Date(e.time).toLocaleString(LOCALE, {day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'}), String(e.revision), changes, act];
+  return [new Date(e.time).toLocaleString(LOCALE, FULL), String(e.revision), changes, act];
  });
  table('changes', ['When', 'Revision', 'Change', ''], rows);
 }
 
+function stricterChanges(old,c){
+ const reasons=[];
+ for(const [key,name,reject] of [['structured_oversize','large form and app data','reject'],['upload_oversize','large uploads','reject'],['field_overflow','extra form and app fields','block_notify'],['url_field_overflow','extra URL fields','block']]){
+  if(c[key]!==old[key]&&(c[key]===reject||c[key]==='legacy'&&c.reject_oversize))reasons.push(`Reject ${name} (${key})`);
+ }
+ if(!old.reject_oversize&&c.reject_oversize&&[c,...Object.values(c.hosts||{})].some(h=>h.upload_oversize==='legacy'||h.structured_oversize==='legacy'))reasons.push('Reject large requests (reject_oversize)');
+ if(c.max_body_kb<old.max_body_kb)reasons.push('Lower the check limit (max_body_kb)');
+ if(c.max_fields<old.max_fields)reasons.push('Lower the field limit (max_fields)');
+ if(c.mode==='block'&&old.mode!==c.mode)reasons.push('Block attacks (mode)');
+ return reasons;
+}
+async function reloadConflict(){if(await ask('Settings changed in another tab or by learning. Reload the page, then save again.','Reload',false,true))location.reload();return false;}
+let largeSnapshot;
+function overviewImpact(){
+ if(!largeSnapshot||largeSnapshot.rev!==config.revision||Date.now()-largeSnapshot.at>30000){
+  const snap={rev:config.revision,at:Date.now(),data:limitImpact(api,strictDraft(config,strictLimits))};largeSnapshot=snap;
+  snap.data.catch(()=>{if(largeSnapshot===snap)largeSnapshot=null;});
+ }
+ return largeSnapshot.data;
+}
+async function updateLargeTask(){
+ const rev=config.revision,detail=$('gap-detail'),size=gapNeeded(config,{upload_oversize:strictLimits.upload_oversize,structured_oversize:strictLimits.structured_oversize});
+ $('gap-title').textContent=size?'Large requests pass partly unchecked':'Extra fields pass partly unchecked';if(!detail.textContent)detail.textContent='Counting the addresses';
+ try{const data=await overviewImpact();if(config.revision!==rev||data.revision!==rev)return;const n=data.addresses.length;detail.textContent=`${n} ${n===1?'address':'addresses'} affected`;}catch{if(config.revision===rev)detail.textContent='Address count unavailable';}
+}
+async function openGap(draft,anchor){
+ const before=config,visit=tabVisit,settings=anchor===$('settings-form'),page=$('large-requests');
+ page.dataset.parent=settings?'settings':'overview';
+ const back=()=>{page.removeAttribute('aria-busy');tab(settings?'settings':'overview');};
+ try {await reviewGap({before,draft,defaults:strictLimits,api,el,button,dataPromise:settings?null:overviewImpact(),show:()=>{if(tabVisit!==visit)return null;largeParent=settings?'settings':'overview';tab('large-requests');return page;},cancel:back,commit:async next=>{await saveDecision(before.revision,c=>Object.assign(c,next),'Oversized requests are now blocked',anchor,back);if(settings){dirty=false;fillSettings();fillFailure();}}});}
+ catch(e){if(e.status===409&&e.message.startsWith('Settings changed'))return reloadConflict();throw e;}
+}
+$('close-gap').addEventListener('click',e=>{e.preventDefault();openGap(clone(),$('todo')).catch(e=>notice(e.message,true,null,$('todo')));});
+let reviewingSettings=false;
 onForm('settings-form',async()=>{
- await save(c=>{c.engine=val('engine');c.mode=val('mode');c.fail_closed=val('fail-closed')==='closed';c.invert_failure_hosts=val('failure-hosts').split(/\r?\n/).map(x=>x.trim()).filter(Boolean);c.max_body_kb=num('max-body');c.body_timeout_ms=num('body-timeout');c.max_concurrent=num('max-concurrent');c.reject_oversize=$('reject-oversize').checked;c.expired_exceptions=val('expired-exceptions');
+ if(reviewingSettings)return;
+ const c=clone();c.engine=val('engine');c.mode=val('mode');c.fail_closed=val('fail-closed')==='closed';if(rootEdit!==null||removedFailures.size)c.invert_failure_hosts=failureDraft(c.invert_failure_hosts);c.max_body_kb=num('max-body');c.body_timeout_ms=num('body-timeout');c.max_concurrent=num('max-concurrent');c.reject_oversize=$('reject-oversize').checked;
  if(c.engine==='coraza') { c.coraza={paranoia_level:num('paranoia'),anomaly_threshold:num('threshold')};c.max_fields=num('max-fields');c.field_overflow=val('field-overflow');c.url_field_overflow=val('url-field-overflow');c.structured_oversize=val('structured-oversize');c.upload_oversize=val('upload-oversize'); }
  if(c.engine==='crowdsec') c.crowdsec={url:val('appsec-url'),api_key:val('appsec-key'),timeout_ms:num('appsec-timeout')};
- c.events={ring_size:num('ring-size'),max_file_kb:num('max-file'),max_files:num('max-files')};c.learning={...c.learning,days:num('learn-days')};c.gc_target=Number((document.querySelector('input[name="gc-target"]:checked')||{value:config.gc_target}).value);});$('appsec-key').value='';dirty=false;renderExpiredNote();
+ c.events={ring_size:num('ring-size'),max_file_kb:num('max-file'),max_files:num('max-files')};c.learning={...c.learning,days:num('learn-days')};c.gc_target=Number((document.querySelector('input[name="gc-target"]:checked')||{value:config.gc_target}).value);
+ const lower=RANK[c.mode]<RANK[config.mode];
+ const reasons=stricterChanges(config,c);
+ const gap=c.engine==='coraza'&&reasons.some(r=>!r.endsWith('(mode)'));
+ if(lower && gap)throw Error('Save stricter inspection limits separately from lowering default protection.');
+ if(lower && !await ask(`Lower default protection to ${MODE_LABEL[c.mode]}?\n${defaultReach()}\n${MODE_IMPACT[c.mode]}`,'Lower protection',true))return;
+ if(gap){const submit=$('settings-form').querySelector('button[type="submit"]');reviewingSettings=submit.disabled=true;try{await openGap(c,$('settings-form'));return;}finally{reviewingSettings=submit.disabled=false;}}
+ if(config.revision!==c.revision)return reloadConflict();
+ const saved=await save(next=>Object.assign(next,c),undefined,lower||!!reasons.length);if(saved){$('appsec-key').value='';dirty=false;fillFailure();renderExpiredNote();}
 });
-$('reload').addEventListener('click',async()=>{if(dirty&&!await ask('Discard your unsaved changes in Settings?','Discard'))return;fillSettings();fillFailure();renderModeImpact();});
-function renderFailureLabel() { $('failure-hosts-label').textContent = val('fail-closed') === 'closed' ? 'Let the request through instead for these hosts (one per line)' : 'Reject instead for these hosts (one per line)'; }
+$('reload').addEventListener('click',async()=>{if(dirty&&!await ask('Discard your unsaved changes in Settings?','Discard'))return;fillSettings();fillFailure();renderModeImpact();markSettingsClean();});
+function renderFailureLabel() { $('failure-hosts-label').textContent = (val('fail-closed') === 'closed' ? 'Let the request through instead for these hosts' : 'Reject instead for these hosts')+' (invert_failure_hosts)'; }
 // The list names the exceptions to the default; flipping the default would
 // silently flip every listed host, so the list is cleared on request only.
 $('fail-closed').addEventListener('change', async () => {
- const listed = val('failure-hosts').split(/\r?\n/).filter(x => x.trim()).length;
+ const list=failureDraft(config.invert_failure_hosts),listed=list.length;
  if (listed && !await ask(`The ${listed} host${listed === 1 ? '' : 's'} in the list would then do the opposite of now. Clear the list?`, 'Clear list')) {
   $('fail-closed').value = $('fail-closed').value === 'closed' ? 'open' : 'closed'; return;
  }
- if (listed) $('failure-hosts').value = '';
+ if(listed){list.filter(h=>h!=='/').forEach(h=>removedFailures.add(h));rootEdit=false;}failureChoices();
  renderFailureLabel();
 });
 
 // ---- host editor ----
-const HOST_IMPACT = {inherit: () => `Follows the default mode (${MODE_LABEL[config.mode] || config.mode}).`, off: h => `Requests to ${h} are not inspected.`, learn: h => `${h} learns first and blocks on its own once its open findings are resolved.`, report: h => `${h} records attacks but never blocks.`, block: h => `${h} blocks attacks right away, including mistakes of the rules.`};
-function renderHostImpact() { const h = val('host-key').trim() || 'This host'; $('host-impact').textContent = (HOST_IMPACT[val('host-mode')] || (() => ''))(h); renderFieldsImpact(); }
+const HOST_IMPACT = {inherit: () => `Follows the default mode (${MODE_LABEL[config.mode] || config.mode}).`, off: h => `Requests to ${h} are not inspected.`, learn: h => `${h} learns first and blocks on its own once its open decisions are made.`, report: h => `${h} records attacks but never blocks.`, block: h => `${h} blocks attacks right away. A rule can also block a normal request by mistake; it then shows up under Events.`};
+function parentSettings(h){return config.hosts[aliasRoute(h)]||{};}
+function defaultMode(h){const m=parentSettings(h).mode;return m&&m!=='inherit'?m:config.mode;}
+function renderHostImpact() { const h = val('host-key').trim() || 'This host'; $('host-impact').textContent = val('host-mode')==='inherit'?`Follows the default mode (${MODE_LABEL[defaultMode(h)]}).`:(HOST_IMPACT[val('host-mode')] || (() => ''))(h); renderFieldsImpact(); }
 function renderFieldsImpact() {
  if (!config) return; const ready = !!(config.alerts?.enabled && config.alerts?.sinks?.length);
  $('fields-impact').textContent = fieldImpact(num('max-fields') || DEFAULT_FIELD_LIMIT, val('field-overflow'), val('mode'), ready);
- const mode = val('host-mode') === 'inherit' ? config.mode : val('host-mode');
- $('host-fields-impact').textContent = fieldImpact(num('host-max-fields') || config.max_fields || DEFAULT_FIELD_LIMIT, val('host-field-overflow') || config.field_overflow || 'prefix_notify', mode, ready);
+ const h=val('host-key'),parent=parentSettings(h),mode=val('host-mode')==='inherit'?defaultMode(h):val('host-mode');
+ $('host-fields-impact').textContent = fieldImpact(num('host-max-fields') || parent.max_fields || config.max_fields || DEFAULT_FIELD_LIMIT, val('host-field-overflow') || parent.field_overflow || config.field_overflow || 'prefix_notify', mode, ready);
 }
 for (const id of ['max-fields','field-overflow','host-max-fields','host-field-overflow','mode']) $(id).addEventListener('input', renderFieldsImpact);
-$('host-mode').addEventListener('change', renderHostImpact); $('host-key').addEventListener('input', renderHostImpact);
-function closeHostEditor() { $('host-editor').hidden = true; $('host-add').hidden = false; $('host-key').readOnly = false; placeHostEditor(); }
-$('host-cancel').addEventListener('click', closeHostEditor);
+$('host-mode').addEventListener('input', renderHostImpact); $('host-key').addEventListener('input', renderHostImpact);
+for(const [id,key] of Object.entries({'max-concurrent':'max_concurrent',paranoia:'coraza.paranoia_level',threshold:'coraza.anomaly_threshold','appsec-url':'crowdsec.url','appsec-key':'crowdsec.api_key','appsec-timeout':'crowdsec.timeout_ms','ring-size':'events.ring_size','max-file':'events.max_file_kb','max-files':'events.max_files'}))document.querySelector(`label[for="${id}"]`).append(` (${key})`);
+function hostActions(){
+ const host=val('host-key'),r=hostsData?.hosts.find(h=>h.host===host),own=$('host-key').readOnly;
+ const n=openCount(r);
+ $('host-status').hidden=!r;if(r)$('host-status').textContent=hostStatus(r);
+ $('host-decisions').hidden=!r; $('host-decisions').textContent=`Decisions (${n} open) ›`;
+
+ $('host-exceptions').hidden=!own;$('host-add-exception').hidden=!own||!capabilities.rule_exclusions;
+ if(own)$('host-exceptions').textContent=`Exceptions for this host (${inventory(config,decisionActivity||{}).filter(x=>x.host===host).length}) ›`;
+ updateHostSave();
+}
+function updateHostSave(){const advanced=$('host-advanced').open,b=$('host-form').querySelector('[type=submit]'),changed=Object.keys(changedHostValues(hostValues())).length>0;b.hidden=!advanced&&!changed;b.textContent=advanced?'Save host':'Save';}
+// Advanced host controls belong to the same host save, never to the independent address form.
+for(const n of document.querySelectorAll('#host-advanced input[id^=host-],#host-advanced select[id^=host-]'))n.setAttribute('form','host-form');
+$('host-advanced').addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.isComposing&&e.target instanceof HTMLInputElement&&e.target.form===$('host-form')){e.preventDefault();$('host-form').querySelector('[type=submit]').click();}});
+$('host-editor').addEventListener('input',updateHostSave);$('host-advanced').addEventListener('toggle',updateHostSave);
+async function leaveHostPage(){
+ if($('host-page').hidden||$('host-editor').hidden)return true;
+ if(!Object.keys(changedHostValues(hostValues())).length&&!limitUI.hasDraft?.())return true;
+ if(!await ask('Discard the changes on the open host page?','Discard changes',true))return false;
+ closeHostEditor();return true;
+}
+$('host-decisions').onclick=async e=>{e.preventDefault();if(await leaveHostPage())openFindings(val('host-key'),true);};
+$('host-exceptions').onclick=async e=>{e.preventDefault();if(await leaveHostPage()){tab('exceptions');listUI.view('',val('host-key'));}};
+// The list under the editor shows only this host's exceptions, like "Exceptions for this host".
+$('host-add-exception').onclick=async e=>{e.preventDefault();const host=val('host-key').trim().toLowerCase();if(await leaveHostPage()){draft({host});listUI.view('',host);}};
+function closeHostEditor() { $('host-advanced').open=false; $('host-editor').hidden = true; $('host-add').hidden = !!hostsData?.routes.loaded; $('host-key').readOnly = false; if(!$('host-page').hidden)tab('hosts'); }
+$('host-cancel').onclick=async e=>{e.preventDefault();if((Object.keys(changedHostValues(hostValues())).length||limitUI.hasDraft?.())&&!await ask('Discard the changes on the open host page?','Discard changes',true))return;closeHostEditor();};
 $('host-add').addEventListener('click', () => fillHostForm('', null));
-onForm('host-form',()=>{const key=val('host-key').trim().toLowerCase();const h={mode:val('host-mode'),max_body_kb:num('host-body'),body_timeout_ms:num('host-timeout'),paranoia_level:capabilities.paranoia_levels?num('host-pl'):0,max_fields:num('host-max-fields'),field_overflow:val('host-field-overflow'),url_field_overflow:val('host-url-field-overflow'),structured_oversize:val('host-structured-oversize'),upload_oversize:val('host-upload-oversize')};const m=formMethods();if(m.length)h.methods=m;
- return save(c=>{c.hosts[key]={...c.hosts[key],...h,methods:m};},`Saved ${key}: ${h.mode==='inherit'?'default mode':MODE_LABEL[h.mode]}, ${methodsLabel(m)}.`).then(fresh=>{if(!fresh)return;$('host-form-title').textContent=`Settings for ${key}`;$('host-key').readOnly=true;$('host-cancel').textContent='Close';
-  // A chosen profile is applied only after its review: open the review instead of dropping the choice.
-  if(val('host-profile'))return openProfile(key,val('host-profile'),'host-profile-review').then(()=>notice(`Saved ${key}. Check the profile review above and apply it.`,false,null,$('host-profile-review')));});});
+let hostBaseline = {};
+function hostValues() {
+ return {failure:val('host-failure')==='invert'?'invert':'',mode:val('host-mode'),max_body_kb:num('host-body'),body_timeout_ms:num('host-timeout'),paranoia_level:num('host-pl'),max_fields:num('host-max-fields'),field_overflow:val('host-field-overflow'),url_field_overflow:val('host-url-field-overflow'),structured_oversize:val('host-structured-oversize'),upload_oversize:val('host-upload-oversize'),methods:formMethods()};
+}
+function changedHostValues(values) {return Object.fromEntries(Object.entries(values).filter(([k,v])=>JSON.stringify(v)!==JSON.stringify(hostBaseline[k])));}
+onForm('host-form',async()=>{const key=val('host-key').trim().toLowerCase(), h=hostValues(), changes=changedHostValues(h);
+ if(!Object.keys(changes).length){notice('No settings changed.');return;}
+ return save(c=>{
+  const {failure,...fields}=changes;
+  if(failure!==undefined){c.invert_failure_hosts=c.invert_failure_hosts.filter(x=>x!==key);if(failure==='invert')c.invert_failure_hosts.push(key);}
+  if(Object.keys(fields).length){const next={mode:'inherit',...c.hosts[key],...fields};if(Object.entries(next).some(([k,v])=>k==='mode'?v&&v!=='inherit':Array.isArray(v)?v.length:!!v))c.hosts[key]=next;else delete c.hosts[key];}
+ },aliasRoute(key)?`Saved settings for ${key}.`:`Saved ${key}: ${h.mode==='inherit'?'default mode':MODE_LABEL[h.mode]}, ${methodsLabel(h.methods)}.`,false,Object.keys(changes).some(k=>k!=='failure')?key:'',{onSaved:()=>{hostBaseline={...hostBaseline,...h};}}).then(async fresh=>{if(!fresh)return;await refreshHostFields(key);$('host-form-title').textContent=key;$('host-key').readOnly=true;fillProfileSelect();});});
 $('host-methods').addEventListener('change',()=>{$('host-methods-custom-field').hidden=val('host-methods')!=='custom';});
 // ---- exception editor ----
 let draftFinding = null, draftRules = [], draftFrom = ''; // finding {host, key}; rules when several flag the request; tab the draft came from
@@ -623,7 +871,8 @@ function draft(ex, id = '', rules = [], evidence = '', finding = null) {
  const from = document.querySelector('.tab:not([hidden])')?.id || '';
  closeExpiry(); exceptionID = id; draftFinding = finding; draftRules = rules.length >= 2 ? rules : []; draftFrom = from === 'exceptions' ? '' : from; tab('exceptions');
  $('exception-editor').hidden = false; $('exception-add').hidden = true;
- $('exception-cancel').textContent = finding ? 'Cancel, back to the finding' : draftFrom === 'events' ? 'Cancel, back to the events' : 'Cancel';
+ $('exception-community').replaceChildren(...(id?[communityUI.badge([id])]:[]));
+ $('exception-cancel').textContent = finding ? 'Cancel, back to the decision' : draftFrom === 'events' ? 'Cancel, back to the events' : 'Cancel';
  for (const [input, field] of Object.entries({'exception-rule': 'rule_id', 'exception-host': 'host', 'exception-method': 'method', 'exception-path': 'path', 'exception-argument': 'argument', 'exception-reason': 'reason'})) $(input).value = ex[field] || '';
  // Several rules: one checkbox each, all ticked; each exception keeps its rule's parameter.
  const multi = draftRules.length > 0, list = $('exception-rule-list'); list.replaceChildren();
@@ -655,7 +904,7 @@ function renderExceptionScope() {
   groups = [...by].map(([a, ids]) => `${a ? 'in parameter ' + a : 'on the whole request'}: ${ids.join(', ')}`);
   if (draftRules.some(r => picked.has(r) && !r.argument && Number(r.id)===920420)) groups.push('any content-type label; the content itself must be empty, JSON or form data and is still checked');
   const kept = draftRules.filter(r => !picked.has(r)).map(r => r.id);
-  if (kept.length) groups.push(`still checked: ${kept.join(', ')}${draftFinding ? ' (the finding stays open)' : ''}`);
+  if (kept.length) groups.push(`still checked: ${kept.join(', ')}${draftFinding ? ' (the decision stays open)' : ''}`);
   if (picked.size === 0) groups = [];
  } else groups = val('exception-rule') ? [`${val('exception-argument').trim() ? 'in parameter ' + val('exception-argument').trim() : 'on the whole request'}: ${val('exception-rule')}`] : [];
  const one = draftRules.length ? $('exception-rule-list').querySelectorAll('input:checked').length === 1 : true;
@@ -666,7 +915,9 @@ function renderExceptionScope() {
  const pickedIds = draftRules.length ? [...$('exception-rule-list').querySelectorAll('input:checked')].map(c => Number(draftRules[Number(c.value)].id)) : val('exception-rule') ? [Number(val('exception-rule'))] : [];
  if (pickedIds.length && pickedIds.every(i => FIELD_LIMIT_RULES.includes(i)))
   out.textContent = `Saving disables field-overflow rejection ${pickedIds.includes(200004) ? 'in the URL or body' : 'in the body'} on ${where}${until}. It does not raise the inspection budget (${effectiveFields(config, val('exception-host').trim()).limit} fields per source); other rules and body limits still apply.` + (never || isNaN(exp) ? '' : keeps ? ' Past that date the exception keeps applying and is marked for review.' : ' After expiry the selected field-overflow policy applies again.');
- if (!config.exceptions.find(e => e.id === exceptionID)?.source) out.textContent += ' Manual scope also matches the Zoraxy route ID and its aliases; profile exceptions stay exact-host.';
+ const savedScope=config.exceptions.find(e=>e.id===exceptionID);
+ if(savedScope?.exact_host)out.textContent+=' This exception applies only to the named host.';
+ else if (!savedScope?.source) out.textContent += ' Manual scope also matches the Zoraxy route ID and its aliases; profile exceptions stay exact-host.';
 }
 $('exception-form').addEventListener('input', renderExceptionScope); $('exception-form').addEventListener('change', renderExceptionScope);
 function closeExceptionEditor() { exceptionID = ''; draftFinding = null; draftRules = []; draftFrom = ''; $('exception-form').reset(); $('exception-editor').hidden = true; $('exception-add').hidden = !capabilities.rule_exclusions; }
@@ -675,13 +926,14 @@ $('exception-cancel').addEventListener('click', () => {
  const f = draftFinding, from = draftFrom; closeExceptionEditor();
  if (f) { findingsHost = f.host; tab('learning'); renderLearning(); } else if (from === 'events') tab('events');
 });
-$('exception-add').addEventListener('click', () => draft({}));
+$('exception-add').addEventListener('click',e=>{e.preventDefault();draft({});});
+$('manual-exception').addEventListener('click',()=>draft({}));
 
 const newID = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
 onForm('exception-form',async()=>{
  const previous=config.exceptions.find(e=>e.id===exceptionID);const now=new Date();
  if(!$('exception-never').checked&&isNaN(new Date(val('exception-expiry'))))throw new Error('Choose an expiry date, or tick "Never expires".');
- const base={...(previous?.protocol ? {protocol:previous.protocol} : {}),...(previous?.source ? {source:previous.source} : {}),host:val('exception-host').trim(),method:val('exception-method'),path:val('exception-path'),reason:val('exception-reason'),created_at:previous?.created_at||now.toISOString(),...($('exception-never').checked?{no_expiry:true}:{expires_at:new Date(val('exception-expiry')).toISOString()})};
+ const base={...(previous?.exact_host ? {exact_host:true,path_syntax:2} : {}),...(previous?.protocol ? {protocol:previous.protocol} : {}),...(previous?.source ? {source:previous.source} : {}),host:val('exception-host').trim(),method:val('exception-method'),path:val('exception-path'),reason:val('exception-reason'),created_at:previous?.created_at||now.toISOString(),...($('exception-never').checked?{no_expiry:true}:{expires_at:new Date(val('exception-expiry')).toISOString()})};
  if(!base.no_expiry&&new Date(base.expires_at)<=now)throw new Error('The expiry must be in the future. Choose a later date, or tick "Never expires".');if(!base.path||(!(base.path.endsWith('*')&&base.path.indexOf('*')===base.path.lastIndexOf('*'))&&base.path.split('/').some(s=>s.includes('*')&&s!=='*')))throw new Error('Use * for one path segment; a final * keeps prefix matching.');
  let list;
  if (draftRules.length) {
@@ -692,9 +944,9 @@ onForm('exception-form',async()=>{
  const finding = draftFinding;
  const done = list.length === 1 ? `Exception for rule ${list[0].rule_id} on ${base.host} saved.` : `${list.length} exceptions for ${base.host} ${base.path} saved.`;
  const fresh = await save(c=>{const ids=new Set(list.map(e=>e.id));c.exceptions=c.exceptions.filter(e=>!ids.has(e.id));c.exceptions.push(...list);}, done);
- closeExceptionEditor();
+ closeExceptionEditor(); if (!finding) listUI.reveal(base.host);
  // Saved, but the page could not reload: say so where it stays visible, and claim nothing about the finding.
- if (!fresh) { notice(`${done} The page could not refresh: reload it to see the current state${finding ? ' of the finding' : ''}.`, true, null, document.querySelector('#exceptions > h2')); return; }
+ if (!fresh) { notice(`${done} The page could not refresh: reload it to see the current state${finding ? ' of the decision' : ''}.`, true, null, document.querySelector('#exceptions > h2')); return; }
  const sharing = await communityUI.saved(list.map(e => e.id));
  const viewSharing = {label:'View', fn:async () => { tab('community'); await communityUI.refresh(); }};
  if (!finding) { notice(done + ' ' + sharing, false, viewSharing, document.querySelector('#exceptions > h2')); return; }
@@ -702,17 +954,35 @@ onForm('exception-form',async()=>{
  const f = ((hostsData.hosts.find(r => r.host === finding.host) || {findings: []}).findings).find(x => x.key === finding.key);
  const still = f ? [...new Set(f.rules.filter((x, i) => !f.rule_resolved[i]).map(x => x.id))] : [];
  findingsHost = finding.host; tab('learning'); renderLearning(); // the filter stays as the admin set it
- notice((!f || f.status === 'resolved' || !still.length ? `${done} The finding on ${finding.host} is resolved.` : `${done} The finding stays open: ${still.join(', ')} still flag${still.length === 1 ? 's' : ''} it.`) + ' ' + sharing, false, viewSharing, $('learn-intro'));
+ notice((!f || f.status === 'resolved' || !still.length ? `${done} The decision on ${finding.host} is complete.` : `${done} The decision stays open: ${still.join(', ')} still flag${still.length === 1 ? 's' : ''} it.`) + ' ' + sharing, false, viewSharing, $('learn-intro'));
 });
-// Filters apply on "Apply filters" (or a chip / drill-down); the live refresh keeps the applied set.
-let appliedQuery = 'limit=200', resultFilter = '', findingFilter = null;
+// Apply a changed filter immediately; polls retain the applied query.
+let appliedQuery = 'limit=200&action=blocked', resultFilter = 'blocked', findingFilter = null;
 function query() {const q=new URLSearchParams({limit:'200'});if(resultFilter)q.set('action',resultFilter);for(const [id,key] of Object.entries({'filter-host':'host','filter-rule':'rule_id','filter-ip':'client_ip','filter-text':'text'}))if(val(id))q.set(key,val(id));if(val('filter-since'))q.set('since',new Date(val('filter-since')).toISOString());if(findingFilter){if(findingFilter.stored_count>0){q.set('limit',String(Math.min(10000,findingFilter.stored_count)));q.set('since',findingFilter.first_seen);q.set('until',findingFilter.last_seen);}q.set('method',findingFilter.method);q.set('path_pattern',findingFilter.path);if(findingFilter.limit_kind)q.set('limit_kind',findingFilter.limit_kind);else q.set('rule_ids',findingFilter.rules.join(','));}return q.toString();}
-function clearFilters() { resultFilter = ''; findingFilter = null; for (const id of ['filter-host', 'filter-rule', 'filter-ip', 'filter-text', 'filter-since']) $(id).value = ''; $('events-scope').textContent = ''; scopeFor = ''; }
-async function suggestions(ev) {
- const rows = await api(`api/events/${encodeURIComponent(ev.id)}/suggestions`);
- if (!rows.length) { notice('This event has no rule an exception could cover.'); return; }
- const s0 = rows[0], msg = Object.fromEntries((ev.matches || []).map(m => [m.rule_id, m.message]));
- draft({...s0, reason: ''}, '', rows.map(r => ({id: r.rule_id, message: msg[r.rule_id] || '', argument: r.argument})), `From the event ${ev.method} ${ev.path} on ${ev.host || ev.route_id} (${new Date(ev.time).toLocaleString(LOCALE, FULL)}).`);
+function clearFilters() { possibleOnly=false; resultFilter = ''; findingFilter = null; for (const id of ['filter-host', 'filter-rule', 'filter-ip', 'filter-text', 'filter-since']) $(id).value = ''; $('events-scope').textContent = ''; scopeFor = ''; }
+async function suggestions(ev,card,technical) {
+ const revision=config.revision;
+ const kind=addressKind(ev),n=ev.field_budget?.n;
+ const address=kind?{kind,host:ev.host,method:ev.method,path:ev.path,n:kind==='fields'?n:0}:null;
+ if(kind==='fields'&&(!n||ev.field_budget.observed_max_incomplete||ev.field_budget.byte_limit||n<Math.max(ev.body_fields||0,ev.url_fields||0)))throw Error('The recorded request needs more fields than can be checked safely. Ask the sender to split it.');
+ const all=await api(`api/events/${encodeURIComponent(ev.id)}/suggestions`),rows=(all||[]).filter(r=>kind!=='fields'||!FIELD_LIMIT_RULES.includes(r.rule_id));
+ const evidence=!address&&rows.length?await api('api/hosts'):null;
+ const legitimate=!!evidence&&!ev.unconfirmed&&rows.every(r=>{const f=resolveFinding(evidence.hosts,r);return !!f?.app_context&&!f.dismissed&&f.status!=='dismissed'&&assessFinding(findingInput({...f,local:f.verified_local||0},r.host),ruleFacts).primary==='exception';});
+ if(!card.isConnected)return;
+ const anchor=$('events').querySelector('h2'),review=address&&addressReview(config,address);
+ if(kind==='fields'&&review.row&&!review.replace)address.n=Math.max(n,review.row.body_max_fields||0,review.row.url_max_fields||0);
+ if(rows.some(r=>FIELD_LIMIT_RULES.includes(r.rule_id)||r.rule_id===911100&&['TRACE','CONNECT'].includes(r.method)))throw Error('This request needs a separate address or protocol decision. No exception was saved.');
+ return allowRequest({card,technical,ev,rows,address,review,revision,legitimate,api,el,button,expiryPolicy:config.expired_exceptions,commit:async(parts,a)=>{
+  const count=parts.length+Number(!!a),message=`Saved ${count===1?'one exception':count+' exceptions'} for ${ev.method} ${a?.host||parts[0].host}${a?.path||parts[0].path}.`;
+  await saveDecision(revision,c=>{const now=new Date();if(a)addAddressPart(c,a,a.kind,a.n,now);for(const p of parts)c.exceptions.push({...p,id:newID(),created_at:now.toISOString(),expires_at:new Date(+now+365*DAY_MS).toISOString(),reason:'Reviewed request on '+ev.method+' '+ev.path.slice(0,400)});},message,anchor);
+  if(openDetailID===ev.id)toggleDetail(ev);
+ }});
+}
+async function saveDecision(revision,mutate,message,anchor,beforeNotice){
+ if(config.revision!==revision)throw Error('Settings changed. Reopen this decision before saving.');
+ const result={},fresh=await save(mutate,message,true,'',result),saved=result.revision;beforeNotice?.();
+ if(!result.restorable||saved!==revision+1){notice('Saved. Undo is not available because the change history could not be written.',false,null,anchor);return;}
+ notice(message+(fresh?'':' Reload to refresh this page.'),false,{label:'Undo',fn:async()=>{await api('api/changes/revert',{method:'POST',body:JSON.stringify({revision,undo_revision:saved})});await load();notice('Decision undone.',false,null,anchor);}},anchor);
 }
 function ago(iso) { const s = Math.max(0, (Date.now() - new Date(iso)) / 1000); const t = document.createElement('time'); t.dateTime = iso; t.title = new Date(iso).toLocaleString(LOCALE, FULL); t.textContent = s < 60 ? `${Math.round(s)} s ago` : s < 3600 ? `${Math.round(s / 60)} min ago` : s < 86400 ? `${Math.round(s / 3600)} h ago` : new Date(iso).toLocaleString(LOCALE, FULL); return t; }
 function hostCell(ev) { const d = document.createElement('div'); d.append(ev.host || ev.route_id || '–'); if (ev.route_id && ev.route_id !== ev.host) { const s = document.createElement('span'); s.className = 'muted'; s.textContent = ev.route_id === '/' ? ' · default site' : ' · route ' + ev.route_id; d.append(s); } return d; }
@@ -725,13 +995,14 @@ function ipCell(ip) {
  const d = document.createElement('div'); d.className = 'ip-cell'; d.append(ip || '–'); if (!ip) return d;
  const only = el('button', 'filter', 'linkish'); only.type = 'button'; only.title = 'Show only this IP'; only.addEventListener('click', () => { $('filter-ip').value = ip; refreshEvents(true).catch(e => notice(e.message, true)); });
  const whoURL = 'https://www.whois.com/whois/' + encodeURIComponent(ip), who = document.createElement('a'); who.href = whoURL; who.target = '_blank'; who.rel = 'noopener'; who.textContent = 'whois'; who.addEventListener('click', e => { e.preventDefault(); openOutside(whoURL); });
- const block = el('button', 'block in Zoraxy…', 'linkish'); block.type = 'button'; block.title = 'Copies the IP and opens Zoraxy Access Control, where you add it to the blacklist';
+ const block = el('button', 'Copy IP for Access Control', 'linkish'); block.type = 'button'; block.title = 'Copies the IP and opens Zoraxy Access Control, where you add it to the blacklist';
  block.addEventListener('click', () => blockInZoraxy(ip));
  d.append(' ', only, ' ', who, ' ', block); return d;
 }
 // "SQL injection in field comment" first, method, path and rule below; never a value.
 function requestCell(ev) {
  const req = `${ev.method} ${ev.path}`;
+ if(ev.count)return stack(el('div',familyName(ev.category)+(ev.where?' in '+ev.where.replace(/^Field /,'field '):'')),muted(`${req} · ${requests(ev.count)} · ${sourceLabel(ev)}`));
  if (!ev.rule) return stack(req, (ev.matches || []).length ? muted(ev.category) : null);
  return stack(el('div', ev.where ? `${ev.category} in ${ev.where}` : ev.category), muted(`${req} · rule ${ev.rule}`));
 }
@@ -749,37 +1020,46 @@ function resultCell(ev) {
  const explanation=(ev.limit_text||ev.error||'').replace(t==='Not checked — outcome unknown'?/\s*Not checked — outcome unknown\.$/:/$^/,'');
  return stack(el('div', t, unchecked ? (rejected ? 'bad-text' : 'warn-text') : ''), ev.coverage === 'partial' ? muted(partialText(ev)) : null, explanation ? el('p', explanation, 'event-explanation') : null, ev.severity==='log' ? el('p','Logged only — no alert sent','muted') : null);
 }
-let openDetailID = '', techOpen = false; // the open event and whether its technical details are unfolded
-function toggleDetail(ev) { openDetailID = openDetailID === ev.id ? '' : ev.id; techOpen = false; renderEvents(); }
-function insertDetailRow() {
+let openDetailID = '', techOpen = false, budgetOpen = false;
+function toggleDetail(ev) { openDetailID = openDetailID === ev.id ? '' : ev.id; techOpen = budgetOpen = false; renderEvents(); }
+function insertDetailRow(previous,changed=false) {
  if (!openDetailID) return;
  const i = eventRows.findIndex(e => e.id === openDetailID); if (i < 0) { openDetailID = ''; return; }
- const ev = eventRows[i], tr = $('event-list').querySelector('tbody').rows[i]; const row = document.createElement('tr'); row.className = 'detail-row'; const td = row.insertCell(); td.colSpan = tr.cells.length;
+ const ev = eventRows[i], tr = $('event-list').querySelector('tbody').rows[i];
+ if(previous&&!changed){tr.after(previous);return;}
+ const row = document.createElement('tr'); row.className = 'detail-row';row.dataset.revision=config.revision; const td = row.insertCell(); td.colSpan = tr.cells.length;
  const ul = el('ul', '', 'changes'); for (const m of ev.matches || []) ul.append(el('li', `${m.rule_id} ${m.message || ''}${(m.targets || []).length ? ' · in ' + m.targets.join(', ') : ''}`));
  if (!ul.children.length && !notChecked(ev)) ul.append(el('li', 'No rule details (engine without rule names).', 'muted'));
- const tech = el('details'); tech.open = techOpen; tech.addEventListener('toggle', () => { techOpen = tech.open; }); tech.append(el('summary', 'Technical details')); const pre = el('pre', JSON.stringify(ev, null, 2)); tech.append(pre);
+ const tech = el('details','','decision-disclosure'); tech.open = techOpen; tech.addEventListener('toggle', () => { techOpen = tech.open; }); tech.append(el('summary', 'Technical details')); const pre = el('pre', JSON.stringify(ev, null, 2)); tech.append(pre);
  // CRS reports the score only when it reaches the blocking threshold.
  const score = ev.anomaly_score ? `Anomaly score ${ev.anomaly_score}` : (ev.matches || []).length ? 'Below the blocking score' : 'No rule matched';
- if (!notChecked(ev)) td.append(el('div', `${score} · inspected in ${Number(ev.duration_ms || 0).toFixed(1)} ms${ev.coverage === 'partial' ? ' · ' + partialText(ev) : ''}`, 'muted'), ul);
- td.append(tech); tr.after(row);
+ const card=el('article','','event-card');card.id='event-card';
+ if (!notChecked(ev)) tech.append(el('div', `${score} · inspected in ${Number(ev.duration_ms || 0).toFixed(1)} ms${ev.coverage === 'partial' ? ' · ' + partialText(ev) : ''}`, 'muted'), ul);
+ tech.append(ipCell(ev.client_ip));
+ if(addressKind(ev)==='fields'&&ev.field_budget){const budget=el('details');budget.open=budgetOpen;budget.ontoggle=()=>{if(budget.isConnected)budgetOpen=budget.open;};budget.append(el('summary','Field limit for this address'),fieldBudgetUI(occurrenceBudget(ev)));td.append(budget);}
+ const back=pageBack(hostLink('','#event-list',()=>{toggleDetail(ev);$('event-list').querySelectorAll('tbody tr:not(.detail-row) .event-link')[i]?.focus();}),'Events');
+ const content=el('div');content.append(tech);card.append(back,content);td.prepend(card);tr.after(row);
+ if(changed)content.prepend(el('p','The request or its settings changed. Reopen this request before allowing it.'));
+ else if(capabilities.rule_exclusions&&(addressKind(ev)||ev.matches?.length))suggestions(ev,content,tech).catch(e=>content.prepend(el('p',e.message)));
+ else content.prepend(el('p',ev.matches?.length?'Exceptions are not available with the selected engine.':'No rule was recorded — nothing to except'));
 }
-function eventExceptionButton(ev) {
- const b=button('Exception…',()=>suggestions(ev),!capabilities.rule_exclusions||!(ev.matches||[]).length);
- if(!(ev.matches||[]).length)return stack(b,muted('No rule was recorded — nothing to except'));
- return b;
-}
-function renderEvents() {
+function addressKind(ev){const k=ev.inspection_limit||ev.partial||(ev.action==='oversize'?'body':'');return k==='fields'&&ev.content_class==='structured'?'fields':k==='body'&&['structured','upload'].includes(ev.content_class)?ev.content_class:'';}
+function eventLink(ev){const a=el('a','Request details ›','event-link');a.href='#event-card';a.setAttribute('aria-expanded',String(openDetailID===ev.id));return a;}
+function renderEvents(previous,changed=false) {
+ const focus=previous?.contains(document.activeElement)?document.activeElement:null;
  const aq = new URLSearchParams(appliedQuery);
  document.querySelectorAll('#chips [data-chip]').forEach(x => { const active = x.dataset.chip === (aq.get('action') || ''); x.classList.toggle('active', active); x.setAttribute('aria-pressed', String(active)); });
- const hidden = ['rule_id', 'since'].filter(k => aq.get(k)).length;
+ const hidden = ['rule_id', 'since', 'client_ip', 'text'].filter(k => aq.get(k)).length;
  $('more-filters').querySelector('summary').textContent = hidden ? `More filters (${hidden} active)` : 'More filters';
- table('event-list', ['When', 'Host', 'Client', 'Request', 'Result', ''], eventRows.map(ev => [ago(ev.time), hostCell(ev), ipCell(ev.client_ip), stack(requestCell(ev), ev.content_class==='structured' && (ev.inspection_limit==='fields'||ev.partial==='fields') ? fieldBudgetUI(occurrenceBudget(ev)) : null), resultCell(ev), actions(button(openDetailID === ev.id ? 'Close' : 'Details', () => toggleDetail(ev)), eventExceptionButton(ev))]), findingFilter && appliedQuery === scopeFor ? `No stored events for this finding: last seen ${new Date(findingFilter.last_seen).toLocaleString(LOCALE, FULL)}${oldestKept && Date.parse(findingFilter.last_seen) < Date.parse(oldestKept) ? ', before the oldest kept event' : ''}.` : 'No events match the filters.');
- insertDetailRow();
+ table('event-list', ['When', 'Host', 'Client', 'Request', 'Result', ''], eventRows.map(ev => [ago(ev.time), hostCell(ev), ev.client_ip||'–', requestCell(ev),resultCell(ev),eventLink(ev)]), findingFilter && appliedQuery === scopeFor ? `No stored events for this decision: last seen ${new Date(findingFilter.last_seen).toLocaleString(LOCALE, FULL)}${oldestKept && Date.parse(findingFilter.last_seen) < Date.parse(oldestKept) ? ', before the oldest kept event' : ''}.` : 'No events match the filters.');
+ $('event-list').querySelectorAll('tbody tr').forEach((row,i)=>{if(eventRows[i])row.onclick=e=>{e.preventDefault();toggleDetail(eventRows[i]);const target=$('event-card')||$('event-list').querySelectorAll('.event-link')[i];target.tabIndex=target.matches('article')?-1:0;target.focus();};});
+ insertDetailRow(previous,changed);if(focus?.isConnected)focus.focus({preventScroll:true});
 }
 // The live refresh redraws only when something changed, so an open detail,
 // the scroll position and the keyboard focus stay.
-let eventsSeen = '', scopeFor = '', oldestKept = null;
+let eventsSeen = '', scopeFor = '', oldestKept = null, filterGeneration=0;
 async function refreshEvents(apply = false, chip = false) {
+ const generation=apply?++filterGeneration:filterGeneration;
  const dropScope = apply && !chip && findingFilter && findingFilter.inputs !== filterValues();
  const savedFinding = findingFilter;
  if (dropScope) findingFilter = null;
@@ -788,7 +1068,12 @@ async function refreshEvents(apply = false, chip = false) {
   nextQuery = apply ? query() : appliedQuery;
   if (chip) { const q = new URLSearchParams(appliedQuery); if (resultFilter) q.set('action', resultFilter); else q.delete('action'); nextQuery = q.toString(); }
  } finally { findingFilter = savedFinding; }
- const rows = await api('api/events?' + nextQuery);
+ const q=new URLSearchParams(nextQuery),grouped=$('group-similar').checked&&[...q.keys()].every(k=>['limit','action','host'].includes(k))&&!findingFilter;
+ if(possibleOnly&&grouped)q.set('possible','1');else if(possibleOnly){possibleOnly=false;$('events-scope').textContent='';}
+ if($('hide-scanners').checked)q.set('hide_scanners','1');
+ const rows = await api((grouped?'api/event-groups?':'api/events?') + q);
+ const retention=savedFinding&&!dropScope&&!rows.length?(await api('api/events-retention')).oldest_kept:null;
+ if(generation!==filterGeneration||!apply&&nextQuery!==appliedQuery)return;
  if (dropScope) dropFindingScope();
  if (apply) {
   appliedQuery = nextQuery;
@@ -796,14 +1081,18 @@ async function refreshEvents(apply = false, chip = false) {
   if ($('events-scope').textContent && (!scopeFor || findingFilter)) scopeFor = appliedQuery;
   else if (appliedQuery !== scopeFor && !findingFilter) { $('events-scope').textContent = ''; scopeFor = ''; }
  }
- oldestKept = findingFilter && !rows.length ? (await api('api/events-retention')).oldest_kept : null;
+ oldestKept = retention;
  const seen = appliedQuery + JSON.stringify(rows) + oldestKept;
+ $('export').hidden=possibleOnly;
  $('export').href = 'api/export?' + appliedQuery;
- if (!apply && seen === eventsSeen) return;
- eventsSeen = seen; eventRows = rows; renderEvents();
+ const previous=openDetailID&&$('event-list').querySelector('.detail-row')||null;
+ const revised=previous&&Number(previous.dataset.revision)!==config.revision;
+ if (!apply && seen === eventsSeen&&!revised) return;
+ const changed=previous&&(revised||JSON.stringify(eventRows.find(e=>e.id===openDetailID))!==JSON.stringify(rows.find(e=>e.id===openDetailID)));
+ eventsSeen = seen; eventRows = rows; renderEvents(previous,changed);
 }
 onForm('selftest-form', async () => {
- const target = $('selftest-result'); target.textContent = 'Checking…';
+ const target = $('selftest-result'); target.textContent = 'Checking the host.';
  try {
   const result = await api('api/selftest', {method: 'POST', body: JSON.stringify({host: val('selftest-host')})});
   const passed = result.checks.filter(c => c.pass).length, allPassed = passed === result.checks.length;
@@ -818,10 +1107,13 @@ onForm('selftest-form', async () => {
 });
 function filterValues() { return JSON.stringify(['filter-host', 'filter-ip', 'filter-text', 'filter-rule', 'filter-since'].map(val)); }
 function dropFindingScope() { findingFilter = null; $('events-scope').textContent = ''; scopeFor = ''; }
-onForm('filter-form', () => refreshEvents(true));
+for(const id of ['group-similar','hide-scanners'])$(id).addEventListener('change',()=>{filterGeneration++;refreshEvents().catch(e=>notice(e.message,true));});
+$('filter-form').addEventListener('change',e=>{if(['filter-host','filter-ip','filter-text','filter-rule','filter-since'].includes(e.target.id))refreshEvents(true).catch(e=>notice(e.message,true));});
+$('filter-form').addEventListener('submit',e=>e.preventDefault());
+$('filter-form').addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target.matches('input:not([type=checkbox])')){e.preventDefault();e.target.blur();}});
 $('export').addEventListener('click', e => { e.preventDefault(); openOutside($('export').getAttribute('href'), 'waf-events.jsonl'); });
-$('filter-clear').addEventListener('click', () => { clearFilters(); refreshEvents(true).catch(e => notice(e.message, true)); });
-document.querySelectorAll('#chips [data-chip]').forEach(b => b.addEventListener('click', () => { resultFilter = b.dataset.chip; refreshEvents(true, true).catch(e => notice(e.message, true)); }));
+$('filter-clear').addEventListener('click', () => { $('hide-scanners').checked=false;clearFilters(); refreshEvents(true).catch(e => notice(e.message, true)); });
+document.querySelectorAll('#chips [data-chip]').forEach(b => b.addEventListener('click', () => { if(possibleOnly){possibleOnly=false;$('events-scope').textContent='';}resultFilter = b.dataset.chip; refreshEvents(true, true).catch(e => notice(e.message, true)); }));
 // Live refresh every 3 s: health and events; overview, hosts and findings
 // every third time. Views redraw only when their data changed.
 let refreshing = false, ticks = 0, overviewSeen = '', hostsSeen = '', liveFailed = false;
@@ -829,11 +1121,14 @@ setInterval(async () => {
  if (refreshing || busy || !config) return;
  refreshing = true; ticks++;
  try {
-  renderHealth(await api('api/state'));
+  const live=await api('api/state');renderHealth(live);
+  // The host can graduate between cards. Re-read its revision before the next preview,
+  // without resetting forms or claiming the host blocks from a client-side timer.
+  if(!$('host-review').hidden&&!busy&&config.revision!==live.config.revision){config=live.config;capabilities=live.capabilities;await refreshHosts();}
   if (!$('overview').hidden && ticks % 3 === 0) { const sum = await api(summaryURL()), seen = JSON.stringify(sum); if (seen !== overviewSeen) { overviewSeen = seen; renderOverview(sum); } }
-  if ((!$('hosts').hidden || !$('learning').hidden) && ticks % 3 === 0) {
+  if ((!$('hosts').hidden || !$('host-page').hidden || !$('learning').hidden || !$('host-review').hidden || !$('overview').hidden) && ticks % 3 === 0) {
    await refreshHosts(); const seen = JSON.stringify(hostsData);
-   if (seen !== hostsSeen) { hostsSeen = seen; if (!$('learning').hidden) renderLearning(); if (!$('hosts').hidden && $('host-editor').hidden) renderHosts(); } // unchanged: open details and focus stay
+   if (seen !== hostsSeen) { hostsSeen = seen; if (!$('learning').hidden) renderLearning(); if (!$('hosts').hidden) renderHosts();if(!$('host-page').hidden)hostActions(); } // unchanged: open details and focus stay
   }
   if (!$('events').hidden && $('live').checked) await refreshEvents(); // the checkbox pauses the event list only
   if (liveFailed) { liveFailed = false; $('notice').hidden = true; }
@@ -844,10 +1139,10 @@ setInterval(async () => {
 // ---- activation, hosts, learning ----
 function renderSetup() {
  $('setup').hidden = !setupRequired; $('dashboard').hidden = setupRequired;
- if (config) $('setup-days').value = config.learning.days || 7;
+ if (config) $('setup-text').textContent = `Each host learns for ${config.learning.days} days from its first request. During learning, requests are checked but not blocked.`;
 }
 async function activate(mode) {
- const days = num('setup-days');
+ const days = config.learning.days;
  if (mode === 'learn' && !(days >= 1 && days <= 90)) throw new Error('Learning period must be 1–90 days.');
  if (mode === 'block' && !await ask('Block every request the rules flag from now on, without learning? Mistakes of the rules then block real users.', 'Block now', true)) return;
  await api('api/activate', {method: 'POST', body: JSON.stringify({mode, days, accept_risk: mode === 'block' && $('setup-risk').checked})});
@@ -857,45 +1152,52 @@ async function activate(mode) {
 onForm('setup-form', () => activate('learn'));
 $('setup-risk').addEventListener('change', () => { $('setup-block').disabled = !$('setup-risk').checked; });
 $('setup-block').addEventListener('click', () => activate('block').catch(e => notice(e.message, true)));
-async function refreshHosts() { [hostsData, profileCatalogue,ruleFacts] = await Promise.all([api('api/hosts'), api('api/profiles'),ruleFacts ? Promise.resolve(ruleFacts) : api('api/rule-facts').catch(()=>null)]); fillProfileSelect(); }
+async function refreshHosts() { [hostsData, profileCatalogue,ruleFacts,decisionActivity] = await Promise.all([api('api/hosts'), api('api/profiles'),ruleFacts ? Promise.resolve(ruleFacts) : api('api/rule-facts').catch(()=>null),api('api/decision-activity')]); fillProfileSelect();renderTasks();reviewUI.render(); }
 const same = (a, b) => a.length === b.length && a.every(x => b.includes(x));
 function methodsLabel(m) { if (!m || !m.length) return 'Website'; if (hostsData && same(m, hostsData.app_methods)) return 'App / API'; return 'Website + ' + m.join(', '); }
 function formMethods() {
  const v = val('host-methods'); if (v === 'website') return []; if (v === 'app') return [...hostsData.app_methods];
  return [...new Set(val('host-methods-custom').toUpperCase().split(/[\s,]+/).filter(Boolean))];
 }
-function fillHostForm(host, o) {
- o = o || {mode: 'inherit'}; const m = o.methods || [];
+const hostFields={'host-mode':'mode','host-body':'max_body_kb','host-timeout':'body_timeout_ms','host-max-fields':'max_fields','host-pl':'paranoia_level','host-field-overflow':'field_overflow','host-url-field-overflow':'url_field_overflow','host-upload-oversize':'upload_oversize','host-structured-oversize':'structured_oversize'};
+function hostInheritance(host){
+ const record=hostsData.hosts.find(r=>r.host===host),route=record?.route,parent=!config.hosts[host]&&config.hosts[route];$('host-defaults').textContent=parent?`Defaults: settings of ${route} (this host is an alias)`:'Defaults: global settings';$('unknown-route').hidden=!host||!!(record?.in_zoraxy||route);
+ for(const [id,key] of Object.entries(hostFields)){
+  const n=$(id),v=(parent?.[key]!=='inherit'&&parent?.[key])||config[key]||(key==='paranoia_level'?config.coraza.paranoia_level:'');
+  const shown=key==='mode'?MODE_LABEL[v]:key==='max_body_kb'?`${v} KiB`:v==='legacy'?(config.reject_oversize?'Reject':'Let through, check start'):n.tagName==='SELECT'?(Array.from(n.options).find(o=>o.value===v)?.text.replace(' (recommended)','')||v):v;
+  const label=`Default: ${shown}${key==='body_timeout_ms'?' ms':''}`;
+  if(n.tagName==='SELECT')n.options[0].text=label;else n.placeholder=label;
+  let reset=$(id+'-reset');if(!reset){reset=button('Reset',()=>{n.value=key==='mode'?'inherit':'';n.dispatchEvent(new Event('input',{bubbles:true}));});reset.id=id+'-reset';(key==='mode'?$('host-impact'):n).after(reset);n.addEventListener('input',()=>reset.hidden=!n.value||n.value==='inherit');}if(key==='mode')reset.textContent=`Use default (${shown})`;reset.hidden=!n.value||n.value==='inherit';
+ }
+ const failure=$('host-failure'),routeInvert=route&&config.invert_failure_hosts.includes(route),closed=!!config.fail_closed!==!!routeInvert;
+ failure.replaceChildren(new Option(`Default: ${closed?'Reject':'Let through'}`,''),new Option('Let through',closed?'invert':'same'),new Option('Reject',closed?'same':'invert'));failure.disabled=!!routeInvert;failure.value=!routeInvert&&config.invert_failure_hosts.includes(host)?'invert':'';
+}
+async function refreshHostFields(host){
+ if(val('host-key')!==host||$('host-editor').hidden)return;
+ const o=config.hosts[host]||{};
+ for(const [id,k] of Object.entries(hostFields))$(id).value=o[k]||(k==='mode'?'inherit':'');
+ limitUI.fillHost(o);syncHostEditor(host);hostInheritance(host);hostBaseline=hostValues();hostActions();renderHostImpact();limitUI.keepAddressRevision();await limitUI.loadHost(host,true);
+}
+async function fillHostForm(host, o) {
+ if(!$('host-editor').hidden && (Object.keys(changedHostValues(hostValues())).length || limitUI.hasDraft?.()) && !await ask('Discard the changes on the open host page?','Discard changes',true)){tab('host-page');return false;}
+ $('host-advanced').open=false;const route=hostsData.hosts.find(r=>r.host===host)?.route;if(route)expandedRoutes.add(route);
+ o = o || {mode: 'inherit'}; const m = config.hosts[host]?.methods || parentSettings(host).methods || [];
  $('host-max-fields').value = o.max_fields || ''; $('host-max-fields').placeholder = `global: ${config.max_fields || DEFAULT_FIELD_LIMIT}`; $('host-field-overflow').value = o.field_overflow || '';
  $('host-key').value = host; $('host-key').readOnly = !!host; $('host-mode').value = o.mode || 'inherit'; $('host-body').value = o.max_body_kb || ''; $('host-timeout').value = o.body_timeout_ms || ''; $('host-pl').value = o.paranoia_level || '';
  // Empty = the global value, shown as the placeholder.
  $('host-body').placeholder = `global: ${config.max_body_kb}`; $('host-timeout').placeholder = `global: ${config.body_timeout_ms}`; $('host-pl').placeholder = `global: ${config.coraza?.paranoia_level || 1}`;
  $('host-methods').value = !m.length ? 'website' : same(m, hostsData.app_methods) ? 'app' : 'custom'; $('host-methods-custom').value = m.join(' '); $('host-methods-custom-field').hidden = val('host-methods') !== 'custom';
- $('host-profile').value = ''; $('host-profile-review').replaceChildren();
- const applied = (hostsData.hosts.find(r => r.host === host)?.applied_profiles || []).map(p => `${p.name} v${p.version}`);
- $('host-profile-applied').textContent = host ? (applied.length ? `Applied: ${applied.join(', ')}` : 'No profile applied.') : '';
- $('host-form-title').textContent = host ? `Settings for ${host}` : 'Settings for a host'; $('host-cancel').textContent = 'Cancel';
+ $('host-profile-review').replaceChildren();fillProfileSelect();
+ $('host-form-title').textContent=host||'Add host';
  document.querySelectorAll('#host-form .inline-notice').forEach(n => n.remove());
- tab('hosts'); $('host-editor').hidden = false; $('host-add').hidden = true; limitUI.fillHost(o); renderHostImpact(); placeHostEditor();
- $('host-editor').scrollIntoView({block: 'nearest'}); (host ? $('host-mode') : $('host-key')).focus();
-}
-// The editor opens directly under the row it edits; a new host is edited below the list.
-function placeHostEditor() {
- const ed = $('host-editor'), key = !ed.hidden && $('host-key').readOnly ? val('host-key') : '';
- document.querySelectorAll('#host-list tr.editing').forEach(r => r.classList.remove('editing'));
- document.querySelectorAll('#host-list tr.editor-row').forEach(r => { if (!r.contains(ed)) r.remove(); });
- const tr = key && [...document.querySelectorAll('#host-list tbody tr')].find(r => r.cells[0] && r.cells[0].textContent === key && !r.classList.contains('editor-row'));
- if (!tr) { if (ed.parentElement.tagName === 'TD') ed.closest('tr').remove(); $('host-add').before(ed); return; }
- tr.classList.add('editing');
- let row = ed.closest('tr.editor-row');
- if (!row) { row = document.createElement('tr'); row.className = 'editor-row'; row.insertCell(); }
- row.cells[0].colSpan = tr.cells.length; row.cells[0].append(ed); tr.after(row);
+ tab('host-page'); $('host-editor').hidden = false; limitUI.fillHost(o); hostInheritance(host); hostBaseline=hostValues();hostActions(); renderHostImpact();
+ renderHosts();(host ? $('host-form-title') : $('host-key')).focus(); await limitUI.loadHost(host);return true;
 }
 function el(tag, text, cls) { const e = document.createElement(tag); if (text !== undefined) e.textContent = text; if (cls) e.className = cls; return e; }
 function stack(...lines) { const d = document.createElement('div'); for (const l of lines) if (l) d.append(l instanceof Node ? l : el('div', l)); return d; }
 const MODE_LABEL = {off: 'Off', learn: 'Learn, then block', report: 'Report only', block: 'Block'};
 const muted = t => el('div', t, 'muted');
-const when = iso => new Date(iso).toLocaleString(LOCALE, {weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'});
+const when = iso => new Date(iso).toLocaleString(LOCALE, {weekday: 'short', ...FULL});
 function left(ms) {
  if (ms <= 0) return 'less than a minute';
  const m = Math.ceil(ms / 60000), d = Math.floor(m / 1440), h = Math.floor(m % 1440 / 60);
@@ -914,10 +1216,10 @@ function updateLearnBar(wrap) {
  const bar = wrap.firstChild, label = wrap.lastChild, s = Date.parse(bar.dataset.since), u = Date.parse(bar.dataset.until), now = Date.now();
  const p = bar.classList.contains('learning') && u > s ? Math.max(0, Math.min(1, (now - s) / (u - s))) : 1, pct = Math.round(p * 100);
  bar.firstChild.style.width = (p * 100).toFixed(2) + '%'; bar.setAttribute('aria-valuenow', String(pct));
- const open = +bar.dataset.open, cond = open ? ` if the ${open} open finding${open === 1 ? ' is' : 's are'} resolved` : '';
+ const open = +bar.dataset.open, cond = open ? ` if the ${open} open decision${open === 1 ? ' is' : 's are'} made` : '';
  let t;
  if (bar.classList.contains('learning')) t = now < u ? `blocks ${when(bar.dataset.until)} · in ${left(u - now)}${cond}` : `period over, blocks at the next check${cond}`;
- else if (bar.classList.contains('held')) t = `period over since ${when(bar.dataset.until)} · blocks once the ${open} open finding${open === 1 ? ' is' : 's are'} resolved`;
+ else if (bar.classList.contains('held')) t = `period over since ${when(bar.dataset.until)} · blocks once the ${open} open decision${open === 1 ? ' is' : 's are'} made`;
  else t = 'blocks at the next check (within a minute)';
  label.textContent = t; bar.setAttribute('aria-valuetext', `${pct}% of the learning period · ${t}`);
 }
@@ -925,8 +1227,8 @@ setInterval(() => document.querySelectorAll('.learn-wrap').forEach(updateLearnBa
 function learnText(r) {
  const l = r.learning; if (!l) return stack(r.mode === 'block' ? 'blocking' : r.mode === 'off' ? 'not inspected' : r.mode === 'report' ? 'records only, never blocks' : '–');
  if (l.state === 'waiting') return stack('waiting for the first request', muted(`then ${l.days} days`));
- const open = l.open ? el('div', `${l.open} open finding${l.open === 1 ? '' : 's'}`, 'warn-text') : null;
- const lost = r.dropped_login ? el('div', `${r.dropped_login} finding(s) with a login not kept (storage limit): restart learning once the others are resolved`, 'warn-text') : null;
+ const open = l.open ? el('div', `${l.open} open decision${l.open === 1 ? '' : 's'}`, 'warn-text') : null;
+ const lost = r.dropped_login ? el('div', `Storage limit reached: ${r.dropped_login} login-related decision${r.dropped_login===1?' was':'s were'} not kept. Restart learning after making the other decisions.`, 'warn-text') : null;
  if (l.state === 'learning') return stack(`day ${l.day} of ${l.days} · ${fmt(l.requests)} requests`, learnBar(l, 'learning' + (l.open ? ' open' : '')), open, lost);
  if (l.state === 'held') return stack(`period over · ${fmt(l.requests)} requests`, learnBar(l, 'held'), open, lost, muted('keeps learning until resolved'));
  return stack('ready', learnBar(l, 'ready'));
@@ -936,26 +1238,45 @@ function zoraxyCell(r) {
  const tags = hostsData.routes.tags || [];
  if (r.in_zoraxy) {
   if (r.disabled) return stack('route disabled in Zoraxy');
-  if (r.protected) return stack('inspected', muted('tag ' + r.tags.filter(t => tags.includes(t)).join(', ') + (r.route ? ' · alias of ' + r.route + ', own settings' : '')));
-  const go = el('button', tags.length ? `add tag ${tags.join(' / ')} in Zoraxy` : 'assign the plugin to a tag in Zoraxy', 'linkish'); go.type = 'button'; go.addEventListener('click', () => zoraxyTab(tags.length ? 'httprp' : 'plugins'));
-  return stack(el('div', 'not inspected', 'warn-text'), go);
+  if (r.protected) return null;
+  const go = el('button', tags.length ? `Not inspected — add the tag ${tags.join(' / ')} to this route in Zoraxy` : 'Not inspected — assign the plugin to a tag in Zoraxy', 'linkish'); go.type = 'button'; go.addEventListener('click', () => zoraxyTab(tags.length ? 'httprp' : 'plugins'));return go;
  }
- if (r.seen_only) return stack('inspected', muted('seen in traffic' + (hostsData.routes.loaded ? ', not a Zoraxy route' : '')));
+ if (r.seen_only) return null;
  return stack('only configured here', muted(hostsData.routes.loaded ? 'not a Zoraxy route, no traffic' : 'Zoraxy route list unavailable'));
 }
 async function allowMethods(host, methods, findingKey = '') {
  const done = `${methods.join(', ')} allowed on ${host} only.`;
- const fresh = await save(c => { const h = c.hosts[host] ? {...c.hosts[host]} : {mode: 'inherit'}; h.methods = [...new Set([...(h.methods || []), ...methods])]; c.hosts[host] = h; }, done);
+ const fresh = await save(c => { const h = c.hosts[host] ? {...c.hosts[host]} : {mode: 'inherit'}; h.methods = [...new Set([...(h.methods || []), ...methods])]; c.hosts[host] = h; }, done,false,host);
  if (!fresh || !findingKey) return;
  const f = (hostsData.hosts.find(r => r.host === host)?.findings || []).find(x => x.key === findingKey);
  const still = f ? [...new Set(f.rules.filter((x, i) => !f.rule_resolved[i]).map(x => x.id))] : [];
- notice(!f || f.status === 'resolved' || !still.length ? `${done} The finding is resolved.` : `${done} The finding stays open: ${still.join(', ')} still flag${still.length === 1 ? 's' : ''} it.`, false, null, $('learn-intro'));
+ notice(!f || f.status === 'resolved' || !still.length ? `${done} The decision is complete.` : `${done} The decision stays open: ${still.join(', ')} still flag${still.length === 1 ? 's' : ''} it.`, false, null, $('learn-intro'));
 }
 async function setHostMode(host, mode, question) {
  if (question && !await ask(question, MODE_LABEL[mode] || mode, mode === 'block')) return;
- await save(c => { const h = c.hosts[host] ? {...c.hosts[host]} : {}; h.mode = mode; c.hosts[host] = h; }, `${host}: ${MODE_LABEL[mode] || mode}.`);
+ await save(c => { const h = c.hosts[host] ? {...c.hosts[host]} : {}; h.mode = mode; c.hosts[host] = h; }, `${host}: ${MODE_LABEL[mode] || mode}.`,false,host);
 }
-function openFindings(host, open) { findingsHost = host; $('findings-all').checked = !open; tab('learning'); renderLearning(); }
+// Undo only this decision's records. Reverting an old configuration revision here
+// would also revert later decisions, or a host's automatic switch to blocking.
+async function saveLearningDecision(revision,parts,address){
+ if(config.revision!==revision)throw Error('Settings changed. Reload before saving.');
+ const result={cardReceipt:true},ids=[],before=address&&(config.path_budgets||[]).find(p=>p.host===address.host&&p.method===address.method&&p.path===address.path);
+ let addressID,until;await save(c=>{
+  const now=new Date(),expiry=new Date(+now+365*DAY_MS).toISOString();until=expiry;
+  if(address){addAddressPart(c,{...address,findingPattern:true},address.kind,address.n,now);const row=c.path_budgets.find(p=>p.host===address.host&&p.method===address.method&&p.path===address.path);addressID=row.id;if(Date.parse(row.expires_at)<Date.parse(until))until=row.expires_at;}
+  for(const p of parts){const id=newID();ids.push(id);c.exceptions.push({...p,id,created_at:now.toISOString(),expires_at:expiry,reason:'Reviewed request on '+p.method+' '+p.path.slice(0,400)});}
+ },'Decision saved.',true,'',result);
+ const changes=[...ids.map(id=>({list:'exceptions',id})),...(address?[{list:'path_budgets',id:addressID,before}]:[])];
+ const row=(c,x)=>c[x.list]?.find(p=>p.id===x.id);for(const x of changes)x.saved=structuredClone(row(config,x));
+ const matches=(c=config)=>changes.every(x=>x.saved&&JSON.stringify(row(c,x))===JSON.stringify(x.saved));
+ const undo=result.restorable?async()=>{
+  await refreshConfig();if(!matches())throw Error('This exception has changed. Review it in Exceptions instead.');
+  await save(c=>{if(!matches(c))throw Error('This exception has changed. Review it in Exceptions instead.');for(const x of changes)c[x.list]=c[x.list].flatMap(p=>p.id!==x.id?[p]:x.before?[x.before]:[]);},'Decision undone.',true,'',{cardReceipt:true});
+ }:null;
+ return {until,matches,undo};
+}
+const reviewUI=hostReview({getHosts:()=>hostsData,el,button,api,enabled:()=>capabilities.rule_exclusions,revision:()=>config.revision,expiryPolicy:()=>config.expired_exceptions,addressReview:a=>addressReview(config,a),save:saveLearningDecision,openHost:h=>fillHostForm(h,config.hosts[h]),events:showFindingEvents,notice,tab,flip:async(host,key,dismissed)=>{try{await api('api/findings/dismiss',{method:'POST',body:JSON.stringify({host,key,dismissed})});}finally{await refreshHosts();renderHosts();renderLearning();}}});
+function openFindings(host, open) { if(open)return reviewUI.open(host);findingsHost = host; $('findings-all').checked = true; tab('learning'); renderLearning(); }
 // Rare or risky row actions sit behind "More" so Edit and the open findings stay in front.
 function more(...buttons) { const b = buttons.filter(Boolean); if (!b.length) return null; const d = el('details', '', 'more'); d.append(el('summary', 'More')); const box = el('div', '', 'more-menu'); box.append(...b); d.append(box); return d; }
 // Requests of the last 24 hours that reached the host partly inspected.
@@ -964,32 +1285,84 @@ function partialNote(r) {
  const parts = [p.fields ? `${fmt(p.fields)} beyond the field limit active at the time` : '', p.body ? `${fmt(p.body)} JSON or form bod${p.body === 1 ? 'y' : 'ies'} over the size limit` : '', p.upload ? `${fmt(p.upload)} upload${p.upload === 1 ? '' : 's'} over the size limit` : ''].filter(Boolean);
  return parts.length ? stack(muted(`Passed partly inspected, 24 h: ${parts.join(', ')}`),...(p.fields ? (hostsData.field_budgets||[]).filter(v=>v.host===r.host).map(v=>stack(el('div',`${v.method} ${v.path}`),fieldBudgetUI(v))) : [])) : null;
 }
+function hostView(r) {
+ const addresses=(config.path_budgets||[]).filter(p=>p.host===r.host), due=addresses.filter(p=>Date.parse(p.expires_at)<=Date.now()).length;
+ const own=config.hosts[r.host], from=own||config.hosts[r.route], inverted=config.invert_failure_hosts.includes(r.host);
+ const markers=[];
+ if(!own)markers.push(from?`Uses settings from ${r.route}`:'Uses global settings');
+ if(own&&r.route)markers.push(`Own settings (no longer follows ${r.route})`);
+ if(own?.max_body_kb)markers.push(`Check limit ${own.max_body_kb} KiB`);
+ if(inverted)markers.push('Own failure setting');if(addresses.length)markers.push(`${addresses.length} address setting${addresses.length===1?'':'s'}`);if(due)markers.push(`${due} needs review`);if(own&&!markers.length)markers.push('Own settings');
+ const origin=r.route?`Alias of ${r.route}`:r.in_zoraxy?'Zoraxy route':r.seen_only?'Seen in traffic':'Configured only';
+ const n=openCount(r), reasons=[];
+ if(due)reasons.push(`${due} address setting${due===1?' needs':'s need'} review`);
+ if(n)reasons.push(`${n} decision${n===1?'':'s'} waiting`);
+ if(r.dropped_login)reasons.push('Not all decisions could be stored: restart learning');
+ if(r.suggested_profiles?.length)reasons.push('App profile ready to review');
+ return {r,origin,markers,reasons,decisions:n>0,attention:reasons.length>0||r.in_zoraxy&&!r.protected&&!r.disabled,learning:hostState(r)==='learn'};
+}
+const expandedRoutes=new Set();
+function hostStatus(r){
+ const state=hostState(r);
+ if(state==='uninspected')return r.in_zoraxy?`Not inspected – add tag ${hostsData.routes.tags?.join(' / ')||'waf'} in Zoraxy`:'Not inspected';
+ if(state==='restart')return 'Not blocking yet · learning must restart';
+ if(state==='waiting'){const n=openCount(r);return `Not blocking yet · ${n} decision${n===1?'':'s'} open`;}
+ if(state==='learn'){
+  if(r.learning?.state==='ready')return 'Learning · waiting for the next check';
+  return r.learning?.until?`Learning · ends ${new Date(r.learning.until).toLocaleDateString('en-GB',{day:'numeric',month:'short'})}`:'Learning · starts on first request';
+ }
+ return {off:'Off',report:'Report only',block:'Blocking'}[state]||'Not inspected';
+}
+function hostLink(text,href,action,cls){const a=el('a',text,cls);a.href=href;a.onclick=e=>{e.preventDefault();Promise.resolve().then(action).catch(e=>notice(e.message,true));};return a;}
+for(const chip of $('host-chips').querySelectorAll('[data-filter]'))chip.onclick=()=>{$('host-more').open=false;$('host-filter').value=chip.dataset.filter;renderHosts();};
+for(const id of ['host-search','host-filter'])$(id).addEventListener('input',renderHosts);
+const differingControls={'host-mode':'mode','host-body':'max-body','host-timeout':'body-timeout','host-pl':'paranoia','host-max-fields':'max-fields','host-url-field-overflow':'url-field-overflow','host-field-overflow':'field-overflow','host-structured-oversize':'structured-oversize','host-upload-oversize':'upload-oversize','host-failure':'fail-closed'};
+function differs(host,key){if(key==='invert_failure_hosts')return config.invert_failure_hosts.includes(host);const own=config.hosts[host]?.[key],base=key==='paranoia_level'?config.coraza.paranoia_level:config[key];return !!own&&own!=='inherit'&&own!==base;}
+function showDifferences(){for(const [local,id] of Object.entries(differingControls)){const key=hostFields[local]||'invert_failure_hosts',n=$('diff-'+id)||document.createElement('a');n.id='diff-'+id;n.href='#hosts';const count=hostsData.hosts.filter(r=>differs(r.host,key)).length;n.hidden=!count;n.textContent=`${count} ${count===1?'host differs':'hosts differ'}`;const field=$(id).closest('.field'),hint=$(id+'-hint')||field.querySelector('p.muted');(hint||$(id)).after(n);n.onclick=e=>{e.preventDefault();const select=$('host-filter');select.querySelector('[data-setting]')?.remove();const opt=new Option(`Own settings: ${key}`,`own:${key}`);opt.dataset.setting=key;select.add(opt);select.value=opt.value;$('host-more').open=true;$('host-search').value='';tab('hosts');renderHosts();};}}
 function renderHosts() {
  if (!hostsData || !config) return;
+ $('mode-reach').textContent=defaultReach();
+ showDifferences();
  const ri = hostsData.routes, tags = (ri.tags || []).join(' / ');
- $('routes-note').textContent = !ri.available ? 'Zoraxy has not given this plugin access to its route list yet. Restart Zoraxy once after installing or updating the plugin; until then the list shows hosts from traffic.' : ri.error ? `Zoraxy route list: ${ri.error}${ri.loaded ? ' (showing the last list read)' : ''}.` : ri.loaded ? (tags ? `Only Zoraxy routes with the tag ${tags} are inspected.` : 'No Zoraxy tag sends traffic to this plugin yet: assign the plugin to a tag in Zoraxy → Plugins.') : 'Reading the route list from Zoraxy…';
- const ed = $('host-editor'); if (ed.closest('#host-list')) $('host-add').before(ed); // keep the editor (and what is typed) across the rebuild
- table('host-list', ['Host', 'Zoraxy', 'Mode', 'Methods', 'Service profiles', 'Learning', ''], hostsData.hosts.map(r => {
-  const acts = [];
-  if (r.open) acts.push(button(`Review ${r.open} finding${r.open === 1 ? '' : 's'}`, () => openFindings(r.host, true), false, 'primary'));
-  acts.push(button('Edit', () => fillHostForm(r.host, r.override)));
+ $('routes-note').textContent = !ri.available ? 'Zoraxy has not given this plugin access to its route list yet. Restart Zoraxy once after installing or updating the plugin; until then the list shows hosts from traffic.' : ri.error ? `Zoraxy route list: ${ri.error}${ri.loaded ? ' (showing the last list read)' : ''}.` : ri.loaded ? (tags ? `Only Zoraxy routes with the tag ${tags} are inspected.` : 'No Zoraxy tag sends traffic to this plugin yet: assign the plugin to a tag in Zoraxy → Plugins.') : 'Reading the route list from Zoraxy.';
+ const ed = $('host-editor');
+ const search=val('host-search').trim().toLowerCase(),filter=val('host-filter');
+ const views=hostsData.hosts.map(hostView),dueGroups=new Set(views.filter(x=>x.attention).map(({r})=>r.route||r.host));
+ const visible=views.filter(v=>(filter.startsWith('own:')?differs(v.r.host,filter.slice(4)):!filter||v[filter])&&v.r.host.includes(search)).sort(({r:a},{r:b})=>{const x=a.route||a.host,y=b.route||b.host;return Number(dueGroups.has(y))-Number(dueGroups.has(x))||x.localeCompare(y)||Number(!!a.route)-Number(!!b.route)||a.host.localeCompare(b.host);});
+ $('host-add').hidden=ri.loaded;
+ $('known-hosts').replaceChildren(...views.map(({r})=>new Option(r.host,r.host)));
+ failureChoices();
+ const selectedHost=val('filter-host');$('filter-host').replaceChildren(new Option('All hosts',''),...views.map(({r})=>new Option(r.host,r.host)));$('filter-host').value=selectedHost;
+ for(const id of ['selftest-host','exception-host'])$(id).setAttribute('list','known-hosts');
+ const aliases=new Map();for(const {r} of views)if(r.route)aliases.set(r.route,(aliases.get(r.route)||0)+1);
+ $('host-count').hidden=!filter&&!search;$('host-count').textContent=`${visible.length} of ${views.length} hosts`;
+ table('host-list',['Host','Protection'],visible.map(({r,reasons})=>{
+  const status=hostStatus(r),s=el('span',status,'host-state state-'+(r.protected&&!r.disabled?r.mode:'off'));
+  const box=actions(s),n=openCount(r);if(n)box.append(hostLink(`Review ${n} decision${n===1?'':'s'} ›`,'#host-review',()=>openFindings(r.host,true),'review-host'));
+  if(aliases.has(r.host)&&!search&&!filter){const b=button(`Aliases (${aliases.get(r.host)})`,()=>{if(expandedRoutes.has(r.host))expandedRoutes.delete(r.host);else expandedRoutes.add(r.host);renderHosts();});b.setAttribute('aria-expanded',String(expandedRoutes.has(r.host)));box.append(b);}
+  if(filter==='attention'&&reasons.length)box.append(muted(reasons.join(' · ')));
+  const name=hostLink('','#host-page',()=>fillHostForm(r.host,r.override),'host-labels host-link');for(const [i,label] of r.host.split('.').entries()){if(i){name.append('.',el('wbr'));}name.append(el('span',label));}return [name,box];
+ }), 'No matching hosts.', true);
+ const listed=new Set(visible.map(({r})=>r.host));
+ document.querySelectorAll('#host-list tbody tr').forEach((row,i)=>{const r=visible[i]?.r;if(!r)return;row.dataset.host=r.host;row.onclick=e=>{if(!e.target.closest('a,button'))row.querySelector('.host-link').click();};row.hidden=!!(r.route&&listed.has(r.route)&&!filter&&!search&&!expandedRoutes.has(r.route));});
+ const v=views.find(v=>v.r.host===val('host-key'));
+ if(ed.hidden||!v)replaceStable($('host-context'),[]);
+ if(!ed.hidden&&v){hostActions();const {r,origin,markers}=v;
   const restartable = r.protected && !r.disabled && r.mode !== 'off' && (!r.learning || r.learning.state !== 'waiting');
   const rare = [
-   r.findings.length && !r.open ? button(`Findings (${r.findings.length})`, () => openFindings(r.host, false)) : null,
-   r.learning ? button('Block now', () => setHostMode(r.host, 'block', `Block attacks on ${r.host} now, before its learning period is over?` + (r.open ? ` Its ${r.open} open finding${r.open === 1 ? '' : 's'} may then block real users.` : '')), false, 'basic red') : null,
-   restartable ? button(!r.learning && r.mode === 'report' ? 'Start learning' : 'Restart learning', async () => { if (!await ask(`Let ${r.host} learn for ${config.learning.days} days from its next request, then block on its own?` + (r.findings.length ? ` Its ${r.findings.length} finding${r.findings.length === 1 ? ' is' : 's are'} cleared.` : ''))) return; await api('api/hosts/restart', {method: 'POST', body: JSON.stringify({host: r.host})}); await refreshConfig(); await refreshHosts(); renderPolicies(); await refreshChanges(); notice(`${r.host} learns again from its next request.`); }) : null,
-   r.override ? button('Remove own settings', async () => { if (!await ask(`Remove the settings for ${r.host}? It then follows the default mode with website methods.`)) return; await save(c => { delete c.hosts[r.host]; }, `${r.host} follows the default settings again.`); if (val('host-key') === r.host) closeHostEditor(); }, false, 'basic red') : null];
-  const m = more(...rare); if (m) acts.push(m);
-  return [r.host, zoraxyCell(r), stack(MODE_LABEL[r.mode] || r.mode, r.inherited ? muted('default mode') : muted('set for this host'), partialNote(r)), methodsCell(r.methods), appliedProfilesCell(r), learnText(r), actions(...acts)];
- }), 'No hosts yet.');
- placeHostEditor();
- const open = hostsData.learning.open; const lt = document.querySelector('[data-tab="learning"]'); lt.textContent = open ? `Learning · ${open} open` : 'Learning'; lt.title = open ? `${open} open finding${open === 1 ? '' : 's'}` : '';
+   r.findings.length && !r.open ? button(`Decisions (${r.findings.length})`, () => openFindings(r.host, false)) : null,
+   r.learning ? button('Block now', () => setHostMode(r.host, 'block', `Block attacks on ${r.host} now, before its learning period is over?` + (r.open ? ` Its ${r.open} open decision${r.open === 1 ? '' : 's'} may then block real users.` : '')), false, 'basic red') : null,
+   restartable ? button(!r.learning && r.mode === 'report' ? 'Start learning' : 'Restart learning', async () => { if (!await ask(`Let ${r.host} learn for ${config.learning.days} days from its next request, then block on its own?` + (r.findings.length ? ` Its ${r.findings.length} decision${r.findings.length === 1 ? ' is' : 's are'} cleared.` : '')) || !await confirmCopy(r.host)) return; await api('api/hosts/restart', {method: 'POST', body: JSON.stringify({host: r.host})}); await refreshConfig(); await refreshHosts(); renderPolicies(); await refreshChanges(); notice(`${r.host} learns again from its next request.`); }) : null,
+   r.override ? button('Remove own settings', async () => { if (!await ask(`Remove the settings for ${r.host}? This removes its mode, extra methods, check limit, inspection time and strictness, field limits, actions for large requests and records of applied or dismissed profiles. Address settings, saved exceptions and failure behaviour stay.`)) return; await save(c => { delete c.hosts[r.host]; }, `${r.host} follows the default settings again.`); if (val('host-key') === r.host) closeHostEditor(); }, false, 'basic red') : null];
+  replaceStable($('host-context'),[stack(origin,...markers.map(m=>m.endsWith('needs review')?button(m,()=>$('budget-list').scrollIntoView()):muted(m)),partialNote(r),methodsCell(parentSettings(r.host).methods||r.methods),appliedProfilesCell(r),learnText(r),actions(...rare.filter(Boolean)))],{swapHandlers:true});
+ }
+ for(const chip of $('host-chips').querySelectorAll('[data-filter]')){const k=chip.dataset.filter;chip.textContent=`${{decisions:'Decisions open',learning:'Learning','':'All'}[k]} (${views.filter(v=>!k||v[k]).length})`;chip.setAttribute('aria-pressed',String(filter===k));}
 }
 const STATUS = {open: 'Open: holds the host', scanner: 'No login, from the internet: does not hold the host', dismissed: 'Marked as attack', resolved: 'Resolved'};
 function renderLearning() {
  if (!hostsData || !config) return;
  const L = hostsData.learning;
- $('learn-intro').textContent = setupRequired ? 'Protection is not on yet. Start learning on the Overview.' : config.mode === 'learn' || L.learning ? `${L.learning} host${L.learning === 1 ? '' : 's'} learning${L.held ? ` (${L.held} past the period, held by open findings)` : ''} · ${L.blocking} host${L.blocking === 1 ? '' : 's'} blocking.${!hostsData.hosts.some(r => r.protected) ? ' Hosts appear here with their first inspected request.' : ''}` : 'No host is learning. Set the default mode to Learn, then block (Settings) or restart learning on a host (Hosts).';
+ $('learn-intro').textContent = setupRequired ? 'Protection is not on yet. Start learning on the Overview.' : config.mode === 'learn' || L.learning ? `${countLine(hostCounts(hostsData.hosts))}.${!hostsData.hosts.some(r => r.protected) ? ' Hosts appear here with their first inspected request.' : ''}` : 'No host is learning. Set the default mode to Learn, then block (Settings) or restart learning on a host (Hosts).';
  renderProfileSuggestions();
  const sug = $('learn-suggest'); sug.replaceChildren();
  for (const r of hostsData.hosts) for (const sg of r.suggest_methods) {
@@ -1015,25 +1388,21 @@ function renderLearning() {
    const limitFinding = isLimitFinding(f);
    const exRules = open.filter(x => x.id !== 911100 && x.id !== 0 && !FIELD_LIMIT_RULES.includes(Number(x.id))).map(x => ({...x, argument:f.exception_arguments?.[f.rules.indexOf(x)] ?? x.argument}));
    if (limitFinding && f.status !== 'resolved') {
-    if (f.limit_kind === 'body') acts.push(button('Review host body size…', () => {
-     fillHostForm(r.host, config.hosts[r.host]); const d = $('host-body').closest('details'); d.open = true; $('host-body').focus(); $('host-body').scrollIntoView({block:'nearest'});
-    }));
-    else {
-     const v=(hostsData.field_budgets||[]).find(v=>v.host===r.host&&v.method===f.method&&v.path===(f.example||f.path));
-     if(v)acts.push(fieldBudgetUI(v));
-     else acts.push(button('Raise limit for this path…', () => { tab('hosts'); return limitUI.openFinding(r.host, f); }));
-    }
-    acts.push(button('Inspect first part on this path…', () => { tab('hosts'); return limitUI.openFinding(r.host, f, true); }));
+    const open=async()=>{if(!await fillHostForm(r.host,config.hosts[r.host]))return false;if(val('host-key')!==r.host)return false;
+     if(!document.querySelector(`#host-list tr[data-host="${CSS.escape(r.host)}"]`)){$('host-search').value='';$('host-filter').value='';renderHosts();}return true;};
+    const address=async()=>{if(await open())limitUI.openFinding(r.host,f,true);};
+    if(f.limit_kind==='body')acts.push(hostLink('Large request settings for this address ›','#budget-form',address),hostLink('Check limit for this host ›','#host-page',async()=>{if(await open())$('host-body').focus();}));
+    else {const v=(hostsData.field_budgets||[]).find(v=>v.host===r.host&&v.method===f.method&&v.path===(f.example||f.path));if(v)acts.push(fieldBudgetUI(v));acts.push(hostLink('Partial field checks for this address ›','#budget-form',address));}
    }
    if (open.some(x => x.id === 911100)) acts.push(button(`Allow ${f.method} on ${r.host}`, () => allowMethods(r.host, [f.method], f.key), false, f.status === 'open' ? 'primary' : ''));
-   if (exRules.length) acts.push(button(exceptionActionLabel(exRules), () => draft({rule_id: exRules[0].id, host: r.host, method: f.method, path: f.exception_path, argument: exRules[0].argument}, '', exRules, `Lifetime finding: ${fmt(f.count)} requests, ${fmt(f.with_login)} had a login header (not verified), from ${fmt(f.client_count)}${f.client_count>=32?'+':''} client${f.client_count === 1 ? '' : 's'}. Latest: ${f.example}`, {host: r.host, key: f.key}), !capabilities.rule_exclusions));
-   if (f.status !== 'resolved') acts.push(button(f.dismissed ? 'Reopen' : limitFinding ? 'Accept rejection' : 'Mark as attack', async () => {
-    if (limitFinding && !f.dismissed && !await ask(`Accept rejection for ${r.host}: ${f.method} ${f.path}? This resolves its learning hold; once the learning period and other holds end, requests over the saved limits can be rejected. This does not raise a limit or permit partial inspection.`, 'Accept rejection', true)) return;
+   if (exRules.length) acts.push(!capabilities.rule_exclusions?el('span','Exceptions are not available with the selected engine.'):hostLink(exceptionActionLabel(exRules),'#exception-editor', () => draft({rule_id: exRules[0].id, host: r.host, method: f.method, path: f.exception_path, argument: exRules[0].argument}, '', exRules, `Lifetime totals for this decision: ${fmt(f.count)} requests, ${fmt(f.with_login)} had a login header (not verified), from ${fmt(f.client_count)}${f.client_count>=32?'+':''} client${f.client_count === 1 ? '' : 's'}. Latest: ${f.example}`, {host: r.host, key: f.key})));
+   if (f.status !== 'resolved') acts.push(button(f.dismissed ? 'Reopen' : limitFinding ? 'Reject these requests' : 'Mark as attack', async () => {
+    if (limitFinding && !f.dismissed && !await ask(`Reject these requests for ${r.host}: ${f.method} ${f.path}? This resolves its learning hold; once the learning period and other holds end, requests over the saved limits can be rejected. This does not raise a limit or permit partial inspection.`, 'Reject these requests', true)) return;
     const flip = d => api('api/findings/dismiss', {method: 'POST', body: JSON.stringify({host: r.host, key: f.key, dismissed: d})}).then(refreshHosts).then(() => { renderHosts(); renderLearning(); });
     await flip(!f.dismissed);
     const now = hostsData.hosts.find(x => x.host === r.host)?.learning, over = now && ['held', 'ready'].includes(now.state);
-    const then = !over ? `after the learning period ${r.host} blocks such requests.` : now.open ? `${now.open} open finding${now.open === 1 ? '' : 's'} still hold${now.open === 1 ? 's' : ''} ${r.host}.` : `${r.host} has no open findings left and starts blocking within a minute.`;
-    notice(f.dismissed ? 'Finding reopened.' : `${f.method} ${f.path} ${limitFinding ? 'rejection accepted' : 'marked as attack'}: ${then}`, false, f.dismissed ? null : {label: 'Undo', fn: () => flip(false)}, document.querySelector('#learning .findings-filter'));
+    const then = !over ? `after the learning period ${r.host} blocks such requests.` : now.open ? `${now.open} open decision${now.open === 1 ? '' : 's'} still hold${now.open === 1 ? 's' : ''} ${r.host}.` : `${r.host} has no open decisions left and starts blocking within a minute.`;
+    notice(f.dismissed ? 'Decision reopened.' : `${f.method} ${f.path} ${limitFinding ? 'Rejection kept' : 'marked as attack'}: ${then}`, false, f.dismissed ? null : {label: 'Undo', fn: () => flip(false)}, document.querySelector('#learning .findings-filter'));
    }));
    if (!f.dismissed && f.status !== 'resolved') acts[acts.length - 1].title = `No longer holds ${r.host} back; after the learning period such requests are blocked.`;
    const ev = el('button', 'events', 'linkish'); ev.type = 'button'; ev.title = 'Show the events of this request'; ev.addEventListener('click', () => showFindingEvents(f));
@@ -1046,18 +1415,18 @@ function renderLearning() {
    rows.push([r.host, req, rules, st, helpForFinding(f,r.host,actions(...acts),exRules)]);
   }
  }
- table('findings', ['Host', 'Request', 'Rules', 'Status', 'Decision'], rows, all ? 'No findings.' : 'No open findings.');
+ table('findings', ['Host', 'Request', 'Rules', 'Status', 'Decision'], rows, all ? 'No decisions.' : 'No open decisions.');
  const lostOn = hostsData.hosts.filter(r => r.dropped_login && (!findingsHost || r.host === findingsHost));
- if (lostOn.length) $('findings').append(el('p', `Not kept (storage limit): ${lostOn.map(r => `${r.dropped_login} finding${r.dropped_login === 1 ? '' : 's'} with a login on ${r.host}`).join(', ')}. Resolve the others, then restart learning on the host so they are seen again.`, 'warn-text'));
+ if (lostOn.length) $('findings').append(el('p', `Not kept (storage limit): ${lostOn.map(r => `${r.dropped_login} login-related decision${r.dropped_login === 1 ? '' : 's'} on ${r.host}`).join(', ')}. Resolve the others, then restart learning on the host so they are seen again.`, 'warn-text'));
  const proxied = hostsData.hosts.filter(r => r.local_ignored && (!findingsHost || r.host === findingsHost)).map(r => r.host);
- if (proxied.length) $('findings').append(el('p', `Many findings on ${proxied.join(', ')} come from private addresses. Zoraxy probably sits behind another proxy and does not see the real client addresses, so these findings do not hold the host.`, 'muted'));
+ if (proxied.length) $('findings').append(el('p', `Many requests on ${proxied.join(', ')} come from private addresses. Zoraxy may be behind another proxy and unable to see the real clients. Those addresses alone do not keep a decision open.`, 'muted'));
  const note = $('findings-host-note'); note.replaceChildren();
  if (findingsHost) { note.append(`Only ${findingsHost} · `); const b = el('button', 'all hosts', 'linkish'); b.type = 'button'; b.addEventListener('click', () => { findingsHost = ''; renderLearning(); }); note.append(b); }
 }
 $('findings-all').addEventListener('change', renderLearning);
 for (const [t, render] of [['learning', renderLearning], ['hosts', renderHosts]]) document.querySelector(`[data-tab="${t}"]`).addEventListener('click', () => { if (t === 'learning') findingsHost = ''; refreshHosts().then(render).catch(e => notice(e.message, true)); });
-$('hero-action').addEventListener('click', () => { findingsHost = ''; $('findings-all').checked = false; tab('learning'); refreshHosts().then(() => { renderHosts(); renderLearning(); }).catch(e => notice(e.message, true)); });
-$('setup-days').addEventListener('input', () => { const d = num('setup-days'); $('setup-text').textContent = `Each host learns ${d >= 1 ? d : 7} day${d === 1 ? '' : 's'} from its first request and blocks nothing. Then it starts blocking on its own, once you have decided on the suspicious requests it found (open findings).`; });
+
+
 
 // ---- service profile review (no policy changes until explicit Apply) ----
 let profileCatalogue = [], profileReviews = new Map(), profileMessages = new Map();
@@ -1066,8 +1435,19 @@ async function openProfile(host, id, target = 'profile-suggest', catalogueToken 
  const preview = await api('api/profiles/preview?host=' + encodeURIComponent(host) + '&id=' + encodeURIComponent(id) + (catalogueToken ? '&source=community&catalogue_token=' + encodeURIComponent(catalogueToken) : ''));
  profileReviews.set(profileKey(host, id), {preview, target});
  if (target === 'community-profile-review') renderCommunityReview();
+ else if (target === 'profile-page') renderProfilePage();
  else if (target === 'profile-suggest') renderLearning(); else renderManualProfile();
 }
+// App profile tasks from To do open on a page of their own: the update review, or the
+// suggestions with their reviews, and nothing of Learning around them.
+let profilePageMode = 'update';
+function renderProfilePage() {
+ const wrap = $('profile-page-review');
+ if (profilePageMode === 'suggestions') return renderProfileSuggestions(wrap, 'profile-page', '');
+ wrap.replaceChildren();
+ for (const entry of profileReviews.values()) if (entry.target === 'profile-page') wrap.append(profileReviewCard(entry));
+}
+$('profile-back').onclick = e => { e.preventDefault(); tab('overview'); };
 function renderCommunityReview() {
  const wrap = $('community-profile-review'); wrap.replaceChildren();
  for (const entry of profileReviews.values()) if (entry.target === 'community-profile-review') wrap.append(profileReviewCard(entry));
@@ -1087,15 +1467,22 @@ const ruleText = r => r.length === 1 ? 'Rule ' + r[0] : r.length > 5 ? `${r.leng
 // Long rule lists stay one click away.
 function allRules(r) {
  if (r.length <= 5) return null;
- const d = document.createElement('details'), s = document.createElement('summary'); s.textContent = `All ${r.length} rules`; d.append(s, el('div', r.join(', ')));
+ const d = document.createElement('details'), s = document.createElement('summary'); s.textContent = 'Rule numbers'; d.append(s, el('div', r.join(', ')));
  return d;
 }
 // One entry per method + path + field: the rules it stops, where, and why (reason without the profile prefix).
-function profileEntries(list, expiry) {
- const ul = el('ul');
+// Long field names (json.props.attachments.0.actions.0.integration.url) wrap after a dot, never inside a word.
+function breakAfterDots(node) {
+ const text = node.textContent; if (!/\S{24,}/.test(text)) return;
+ node.replaceChildren(...text.split(/(?<=\.)/).flatMap((part, i) => i ? [document.createElement('wbr'), part] : [part]));
+}
+function profileEntries(list, expiry, cls = '') {
+ const ul = el('ul', '', cls);
  for (const g of byEntry(list)) {
   const why = String(g.ex.reason || '').replace(/^.+? v\d+: /, '');
-  const head = el('strong', g.ex.all_rules ? `Field ${g.ex.argument} is not inspected` : `${ruleText(g.rules)} stop checking ${g.ex.argument ? 'field ' + g.ex.argument : 'this request'}`);
+  // A safe protocol variant still checks the content; say what it accepts instead of "stop checking".
+  const head = el('strong', g.ex.all_rules ? `Field ${g.ex.argument} is not inspected` : g.ex.protocol && PROTOCOL_WORDS[g.ex.protocol] ? `${ruleText(g.rules)}: ${PROTOCOL_WORDS[g.ex.protocol]}` : `${ruleText(g.rules)} ${g.rules.length === 1 ? 'stops' : 'stop'} checking ${g.ex.argument ? 'field ' + g.ex.argument : 'this request'}`);
+  breakAfterDots(head);
   const until = !expiry ? null : muted(g.ex.no_expiry ? 'never expires' : `expires ${new Date(g.ex.expires_at).toLocaleDateString(LOCALE, DATE)}`);
   const li = el('li'); li.append(stack(head, el('div', `${g.ex.method} ${g.ex.path}`), muted(why), until, allRules(g.rules)));
   ul.append(li);
@@ -1105,62 +1492,68 @@ function profileEntries(list, expiry) {
 function profileReviewCard(entry) {
  const pr = entry.preview, p = pr.profile, key = profileKey(pr.host, p.id), box = el('div', '', 'profile-review');
  box.dataset.profile = p.id; box.dataset.host = pr.host;
- box.append(el('h3', `${p.name} profile v${p.version} · ${pr.host}`));
- if (pr.open && !pr.unchanged) box.append(el('p', pr.covers === pr.open ? `Resolves all ${pr.open} open finding${pr.open === 1 ? '' : 's'} on this host.` : `Resolves ${pr.covers} of ${pr.open} open findings on this host; the others need their own decision.`, pr.covers === pr.open ? '' : 'warn-text'));
+ const known = profileCatalogue.find(x => x.id === p.id), current = hostsData?.hosts.find(h => h.host === pr.host)?.applied_profiles?.find(x => x.id === p.id);
+ const update = !!current && current.version < p.version, owned = !pr.unchanged && pr.removed.length > 0, entries = list => byEntry(list).length;
+ box.append(el('h3', `${p.name} profile${update ? ' update' : ''} · ${pr.host}`));
+ // One line says what changes; the lists below show only that, no list twice.
+ if (owned) box.append(el('p', [[pr.new, 'new exception', 'new exceptions'], [pr.dropped, 'removed', 'removed'], [pr.kept, 'unchanged', 'unchanged']].filter(([l]) => l.length).map(([l, one, many]) => `${entries(l)} ${entries(l) === 1 ? one : many}`).join(' · '), 'profile-summary'));
+ if (pr.open && !pr.unchanged) box.append(el('p', pr.covers === pr.open ? `Resolves all ${pr.open} open decision${pr.open === 1 ? '' : 's'} on this host.` : `Resolves ${pr.covers} of ${pr.open} open decisions on this host; review the others individually.`, pr.covers === pr.open ? '' : 'warn-text'));
  const short = c => String(c || '').slice(0, 7);
  if (p.crs_plugin) {
-  box.append(el('p', `Official CRS package ${p.crs_plugin}, for this host only.`));
+  box.append(el('p', `${known?.origin === 'crs-community' ? 'CRS community package' : 'Official OWASP CRS package'} ${p.crs_plugin}, for this host only.`));
   if (pr.plugin_before && pr.plugin_before !== pr.plugin_after) {
    box.append(el('p', `Package update ${short(pr.plugin_before)} → ${short(pr.plugin_after)}`));
-   box.append(button('View rule diff', () => openOutside('https://github.com/coreruleset/' + p.crs_plugin + '-plugin/compare/' + pr.plugin_before + '...' + pr.plugin_after)));
+   box.append(button('View rule diff', () => openOutside((known?.repository || 'https://github.com/coreruleset/' + p.crs_plugin + '-plugin') + '/compare/' + pr.plugin_before + '...' + pr.plugin_after)));
   }
  }
- if (pr.removed.length) { box.append(el('h4', 'Remove these exceptions — resume checking')); box.append(profileEntries(pr.removed)); }
- if (pr.added.length) {
-  // Lines this host already has keep the expiry set for them; then every line names its own.
-  const kept = pr.added.some(ex => ex.no_expiry || Math.abs(Date.parse(ex.expires_at) - Date.now() - 365 * DAY_MS) > DAY_MS);
-  box.append(el('h4', kept ? 'Exceptions after Apply · existing ones keep their expiry, new ones expire in 1 year' : 'Exceptions after Apply · expire in 1 year')); box.append(profileEntries(pr.added, kept));
- }
+ if (owned) {
+  // New lines (and lines that stopped applying) get one year; unchanged ones keep their date.
+  if (pr.new.length) box.append(el('h4', update ? 'New in this update · expires in 1 year' : 'Applies again · expires in 1 year'), profileEntries(pr.new, false, 'profile-new'));
+  if (pr.dropped.length) box.append(el('h4', 'No longer in the profile · checked again after Apply'), profileEntries(pr.dropped, false, 'profile-dropped'));
+  if (pr.kept.length) { const d = document.createElement('details'), s = document.createElement('summary'); d.className = 'profile-kept'; s.textContent = `Unchanged (${entries(pr.kept)})`; d.append(s, profileEntries(pr.kept, true)); box.append(d); }
+ } else if (!pr.unchanged && pr.new.length) box.append(el('h4', 'Exceptions after Apply · expire in 1 year'), profileEntries(pr.new, false, 'profile-new'));
  if (!pr.added.length && !p.crs_plugin && !pr.unchanged) box.append(muted('No rule exceptions.'));
  let consent = null;
  const extra = pr.methods_after.filter(m => !pr.methods_before.includes(m));
  if (extra.length && !pr.unchanged) { const l = el('label', '', 'profile-consent'); consent = document.createElement('input'); consent.type = 'checkbox'; consent.checked = !!entry.confirmMethods; l.append(consent, ` Also allow ${extra.join(', ')} on this host (needed to apply the profile)`); box.append(l); }
- const apply = button(pr.unchanged ? 'Applied' : 'Apply profile', async () => {
+ const apply = button(pr.unchanged ? 'Applied' : update ? 'Apply update' : 'Apply profile', async () => {
   if (busy) return; busy = true; apply.disabled = true;
   let saved = false;
   try {
+   if(!await confirmCopy(pr.host))return;
    const result = await api('api/profiles/change', {method:'POST', body:JSON.stringify({host:pr.host, id:p.id, action:'apply', confirm_methods:!!consent?.checked, revision:pr.revision, source:pr.source || '', catalogue_token:pr.catalogue_token || ''})});
    saved = true; config = result.config;
    await refreshHosts();
    const host = hostsData.hosts.find(h => h.host === pr.host);
    const resolved = (host?.findings || []).filter(f => f.status === 'resolved' && result.resolved_keys.includes(f.key)).length;
-   profileMessages.set(key, {text:`${p.name} v${p.version} applied. ${resolved} finding${resolved === 1 ? '' : 's'} resolved.`, error:false});
+   profileMessages.set(key, {text:`${p.name} profile applied. ${resolved} decision${resolved === 1 ? '' : 's'} made.`, error:false});
    entry.preview = {...pr, unchanged:true}; renderPolicies(); await refreshChanges();
    syncHostEditor(pr.host);
   } catch (e) {
-   profileMessages.set(key, {text:saved ? 'Profile saved. Refresh failed; reload to see the findings.' : e.message, error:true});
+   profileMessages.set(key, {text:saved ? 'Profile saved. Refresh failed; reload to see the decisions.' : e.message, error:true});
    if (saved) entry.preview = {...pr, unchanged:true};
-  } finally { busy = false; renderLearning(); renderManualProfile(); renderCommunityReview(); }
+  } finally { busy = false; renderLearning(); renderManualProfile(); renderCommunityReview(); renderProfilePage(); }
  }, pr.unchanged || (!!consent && !consent.checked), 'primary');
  if (consent) consent.addEventListener('change', () => { entry.confirmMethods = consent.checked; apply.disabled = !consent.checked || busy; });
  box.append(apply);
  const msg = profileMessages.get(key); if (msg) { const n = el('div', msg.text, 'inline-notice ui message ' + (msg.error ? 'negative' : 'positive')); n.setAttribute('role', msg.error ? 'alert' : 'status'); box.append(n); }
- box.append(button(pr.source === 'community' ? 'Keep current policy' : 'Close review', () => { profileReviews.delete(key); profileMessages.delete(key); renderLearning(); renderManualProfile(); renderCommunityReview(); }));
+ box.append(button(update && !pr.unchanged ? 'Not now' : pr.source === 'community' ? 'Keep current policy' : 'Close review', () => { profileReviews.delete(key); profileMessages.delete(key); renderLearning(); renderManualProfile(); renderCommunityReview(); if (entry.target === 'profile-page') tab('overview'); }));
  return box;
 }
-function renderProfileSuggestions() {
- const wrap = $('profile-suggest'); wrap.replaceChildren(); const shown = new Set();
+function renderProfileSuggestions(wrap = $('profile-suggest'), target = 'profile-suggest', onlyHost = findingsHost) {
+ wrap.replaceChildren(); const shown = new Set();
  for (const r of hostsData.hosts) {
-  if (findingsHost && findingsHost !== r.host) continue;
+  if (onlyHost && onlyHost !== r.host) continue;
   for (const p of r.suggested_profiles || []) {
    const key = profileKey(r.host,p.id), line = el('div', '', 'profile-suggestion card'); line.dataset.profile = p.id; line.dataset.host = r.host;
-   line.append(el('p', `${r.host} · Looks like ${p.name} (${p.evidence}).`), button('Review profile', () => openProfile(r.host,p.id), false, 'primary'), button('Not ' + p.name, async () => {
-    const result = await api('api/profiles/change', {method:'POST',body:JSON.stringify({host:r.host,id:p.id,action:'dismiss',confirm_methods:false,revision:config.revision})});config=result.config;profileReviews.delete(key);await refreshHosts();renderPolicies();await refreshChanges();notice(`${p.name} suggestion dismissed for ${r.host}.`,false,null,$('learn-intro'));
+   line.append(el('p', `${r.host} · Looks like ${p.name} (${p.evidence}).`), button('Review profile', () => openProfile(r.host,p.id,target), false, 'primary'), button('Not ' + p.name, async () => {
+    if(!await confirmCopy(r.host))return;
+    const result = await api('api/profiles/change', {method:'POST',body:JSON.stringify({host:r.host,id:p.id,action:'dismiss',confirm_methods:false,revision:config.revision})});config=result.config;profileReviews.delete(key);await refreshHosts();renderPolicies();await refreshChanges();notice(`${p.name} suggestion dismissed for ${r.host}.`,false,null,target==='profile-page'?$('profile-page-title'):$('learn-intro'));
    }));
-   const entry = profileReviews.get(key); if (entry?.target === 'profile-suggest') { line.append(profileReviewCard(entry)); shown.add(key); } wrap.append(line);
+   const entry = profileReviews.get(key); if (entry?.target === target) { line.append(profileReviewCard(entry)); shown.add(key); } wrap.append(line);
   }
  }
- for (const [key, entry] of profileReviews) if (entry.target === 'profile-suggest' && !shown.has(key) && (!findingsHost || findingsHost === entry.preview.host)) wrap.append(profileReviewCard(entry));
+ for (const [key, entry] of profileReviews) if (entry.target === target && !shown.has(key) && (!onlyHost || onlyHost === entry.preview.host)) wrap.append(profileReviewCard(entry));
 }
 function renderManualProfile() {
  const wrap = $('host-profile-review'); wrap.replaceChildren();
@@ -1170,18 +1563,26 @@ function renderManualProfile() {
 // the open form shows them, so a later "Save host" keeps them.
 function syncHostEditor(host) {
  if ($('host-editor').hidden || val('host-key').trim().toLowerCase() !== host) return;
- const m = config.hosts[host]?.methods || [];
+ const m = config.hosts[host]?.methods || parentSettings(host).methods || [];
  $('host-methods').value = !m.length ? 'website' : same(m, hostsData.app_methods) ? 'app' : 'custom'; $('host-methods-custom').value = m.join(' '); $('host-methods-custom-field').hidden = val('host-methods') !== 'custom';
- const applied = (hostsData.hosts.find(r => r.host === host)?.applied_profiles || []).map(p => `${p.name} v${p.version}`);
- $('host-profile-applied').textContent = applied.length ? `Applied: ${applied.join(', ')}` : 'No profile applied.';
+ fillProfileSelect();
+}
+// No version number: it reads like the app's own version.
+function appliedProfileLabel(p){
+ return `${p.name}${p.modified?' · modified':''}${p.inactive?' · inactive':''}`;
 }
 function fillProfileSelect() {
- const select = $('host-profile'), keep = select.value; select.replaceChildren(new Option('Choose a profile…', ''));
- for (const p of profileCatalogue) select.add(new Option(`${p.name} v${p.version}${p.crs_plugin ? ' · Coraza' : ''}`,p.id)); select.value = keep;
+ const host=val('host-key').trim().toLowerCase(),r=hostsData?.hosts.find(h=>h.host===host);
+ renderProfilePicker({summary:$('host-profile'),options:$('host-profile-options'),catalogue:profileCatalogue,applied:r?.applied_profiles||[],suggested:r?.suggested_profiles||[],el,onPick:id=>{
+  $('host-profile-picker').open=false;
+  if(!host){notice('Enter the host first.',true,null,$('host-profile-review'));return;}
+  openProfile(host,id,'host-profile-review').catch(e=>notice(e.message,true));
+ }});
+ $('host-suggested-profiles').replaceChildren(...(r?.suggested_profiles||[]).map(p=>hostLink(`Suggested: ${p.name}${p.evidence?' — '+(p.evidence.includes(', backend port ')?'path and port match':'paths match'):''} ›`,'#host-profile-review',()=>openProfile(host,p.id,'host-profile-review'))));
 }
 function appliedProfilesCell(r) {
- return stack(...(r.applied_profiles || []).map(p => stack(el('span', `${p.name} v${p.version}${p.modified ? ' · modified' : ''}${p.inactive ? ' · inactive' : ''}`, 'profile-label'),
-  p.update_available ? button('Update available · review', () => { findingsHost = r.host; tab('learning'); return openProfile(r.host,p.id); }) : p.modified ? button('Restore profile · review', () => { findingsHost = r.host; tab('learning'); return openProfile(r.host,p.id); }) : null,
+ return stack(...(r.applied_profiles || []).map(p => stack(el('span', appliedProfileLabel(p), 'profile-label'),
+  p.update_available ? button('Profile update · review', async () => { for (const [k, e] of profileReviews) if (e.target === 'profile-page') profileReviews.delete(k); profilePageMode = 'update'; await openProfile(r.host, p.id, 'profile-page', p.update_source === 'community' ? p.update_token : ''); tab('profile-page'); }) : p.modified ? button('Restore profile · review', () => { findingsHost = r.host; tab('learning'); return openProfile(r.host,p.id); }) : null,
   button('Remove profile', async () => {
    const count = config.exceptions.filter(ex => ex.host === r.host && ex.source?.startsWith('profile:' + p.id + '@')).length;
    if (!await ask(`Remove ${p.name} from ${r.host}? Its ${count} profile exceptions are removed. Method changes stay.`, 'Remove profile', true)) return;
@@ -1189,16 +1590,15 @@ function appliedProfilesCell(r) {
   },false,'basic')
  )));
 }
-$('host-profile-review-button').addEventListener('click', () => {
- if (!val('host-key').trim() || !val('host-profile')) { notice(!val('host-key').trim() ? 'Enter the host first.' : 'Choose a profile first.', true, null, $('host-profile-review')); return; }
- openProfile(val('host-key').trim().toLowerCase(), val('host-profile'), 'host-profile-review').catch(e => notice(e.message,true));
-});
 
-const communityUI = initCommunity({api, getConfig: () => config, getSuggestions: host => hostsData?.hosts?.find(h=>h.host===host)?.suggested_profiles || [], reviewProfile: (host, id, token) => openProfile(host, id, 'community-profile-review', token), invalidateReviews: token => {
+const communityUI = initCommunity({api, getConfig: () => config, profileName: id => profileCatalogue.find(p => p.id === id)?.name || id, isBundled: id => profileCatalogue.some(p => p.id === id), getSuggestions: host => hostsData?.hosts?.find(h=>h.host===host)?.suggested_profiles || [], reviewProfile: (host, id, token) => openProfile(host, id, 'community-profile-review', token), invalidateReviews: token => {
  for (const [key, entry] of profileReviews) if (entry.target === 'community-profile-review' && entry.preview.catalogue_token !== token) { profileReviews.delete(key); profileMessages.delete(key); }
  renderCommunityReview();
 }});
+const listUI=exceptionList({routeFor:aliasRoute,ask,policy:renderExceptionPolicy,getConfig:()=>config,getActivity:()=>decisionActivity,el,button,editor:ruleEditors,details:items=>profileEntries(items,true),commit:(rev,fn,msg)=>saveDecision(rev,fn,msg,$('exceptions').querySelector('h2')),afterRemove:()=>communityUI.saved()});
 const fieldBudgetUI = initFieldBudget({api,getConfig:()=>config,save,ask,notice,refresh:async()=>{await refreshHosts();await refreshEvents();}});
 const occurrenceBudget = ev => ev.field_budget || (hostsData?.field_budgets || []).find(v=>v.host===ev.host&&v.method===ev.method&&v.path===ev.path);
-const limitUI = initLimitPolicy({api, getConfig: () => config, getHosts: () => hostsData, save, ask, notice, onForm});
+const limitUI = initLimitPolicy({api, addressID, getDevice:()=>deviceState,getConfig: () => config, getHosts: () => hostsData, save, refreshHostFields, ask, notice, onForm});
+deviceMeasurement({api,notice});
+for(const id of ['body-timeout','host-timeout']){const field=$(id).closest('.field'),note=field.querySelector('p:not(.setting-help)')||el('p','','muted');note.textContent='Longest time a request may wait for and spend in the check. If it takes longer, “If inspection fails” decides.';field.append(note);}
 load().catch(e=>notice(e.message,true));

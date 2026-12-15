@@ -3,6 +3,7 @@ package community
 import (
 	"crypto/ed25519"
 	"errors"
+	"slices"
 	"sync"
 	"time"
 
@@ -154,4 +155,51 @@ func validCatalogueProfile(p profiles.Profile) bool {
 		}
 	}
 	return true
+}
+
+// OfferedProfile is what a catalogue entry offers to this plugin build. For an
+// app the plugin bundles, the entry carries only reviewed additions: the offer is
+// the bundled profile plus those lines, with the plugin's own methods, detection
+// and CRS package, at the entry's version. An entry at or below the bundled
+// version is already part of this build and offers nothing. A service the plugin
+// does not bundle is offered as published.
+func OfferedProfile(p profiles.Profile) (profiles.Profile, bool) {
+	bundled, ok := profiles.Get(p.ID)
+	if !ok {
+		return p, true
+	}
+	if p.Version <= bundled.Version {
+		return profiles.Profile{}, false
+	}
+	out := bundled
+	out.Version = p.Version
+	out.Exceptions = slices.Clone(bundled.Exceptions)
+	for _, e := range p.Exceptions {
+		if rest := uncovered(bundled, e); len(rest.Rules) > 0 {
+			out.Exceptions = append(out.Exceptions, rest)
+		}
+	}
+	// Offer only what Apply accepts: the merged profile carries the bundled name,
+	// which the stored reasons include.
+	if out.Validate() != nil {
+		return profiles.Profile{}, false
+	}
+	return out, true
+}
+
+// uncovered returns e without the rules a bundled line already switches off for
+// the same method, path, field and protocol variant (a secret field: all rules).
+func uncovered(bundled profiles.Profile, e profiles.Exception) profiles.Exception {
+	e.Rules = slices.Clone(e.Rules)
+	for _, b := range bundled.Exceptions {
+		if b.Method != e.Method || b.Path != e.Path || b.Argument != e.Argument || b.Protocol != e.Protocol {
+			continue
+		}
+		if b.TargetClass == profiles.ClassSecret {
+			e.Rules = nil
+			break
+		}
+		e.Rules = slices.DeleteFunc(e.Rules, func(r int) bool { return slices.Contains(b.Rules, r) })
+	}
+	return e
 }

@@ -1,181 +1,102 @@
 'use strict';
-// Calibration: p95 cost per body field, CRS PL1, measured 2026-11-14.
-// This estimate is not a latency bound: byte size, payload complexity and contention matter.
-export const MEASURED_CALIBRATION = {ms_per_field: 0.477, machine: 'a 4-core Intel N100'};
-export const POLICY_HINTS = {
- block: 'On blocking hosts, closes the URL inspection gap: values beyond the limit do not reach the app unchecked. Legitimate bulk requests fail until you raise their path limit; learning/report records instead.',
- prefix: 'Avoids rejecting large requests for this limit. Anything beyond the inspected prefix reaches the app unchecked; other rules can still block it.',
- block_notify: 'Closes the body field gap and records a notice. Legitimate bulk requests fail on blocking hosts until you raise their path limit; learning records instead.',
- prefix_notify: 'Avoids rejection for this field limit and records a notice. Body values after the limit reach the app unchecked; other rules can still block it.',
- reject: 'On blocking hosts, closes the body size gap: oversized bodies do not reach the app unchecked. Legitimate bulk requests/uploads fail until policy changes; learning/report records instead.',
- legacy: 'Keeps upgrade behaviour controlled by reject_oversize, including its existing learning/report semantics. Does not adopt the new content-class defaults.',
- inherit: 'Follows the next broader saved setting, avoiding duplicate configuration. Later changes to that setting also change the effective policy here.'
-};
-export function proposedLimit(observed) {
- if (!Number.isFinite(observed) || observed < 0) throw new Error('Invalid observed maximum.');
- return Math.min(10000, Math.ceil(Math.ceil(observed * 1.5) / 100) * 100);
-}
-export function effectiveLimits(config, host = '', path = {}, route = '') {
- const own = config.hosts?.[host] || config.hosts?.[route] || {}, max = own.max_fields || config.max_fields || 1000;
- const field = own.field_overflow || config.field_overflow || 'prefix_notify';
- const size = key => { const v = own[key] || config[key] || 'legacy'; return v === 'legacy' ? (config.reject_oversize ? 'reject' : 'prefix') : v; };
- return {url_max_fields: path.url_max_fields || max, body_max_fields: path.body_max_fields || max,
-  url_field_overflow: path.url_field_overflow || own.url_field_overflow || config.url_field_overflow || (field === 'block_notify' ? 'block' : 'prefix'),
-  field_overflow: path.field_overflow || field, structured_oversize: path.oversize_action || size('structured_oversize'), upload_oversize: path.oversize_action || size('upload_oversize'),
-  body_timeout_ms: own.body_timeout_ms || config.body_timeout_ms};
-}
-export function timeEstimate(max, calibration, timeout) {
- if (!calibration || !(calibration.ms_per_field > 0) || !Number.isFinite(calibration.ms_per_field)) return null;
- const ms = max * calibration.ms_per_field; return {ms, warn: ms > timeout, machine: calibration.machine || 'unnamed machine'};
-}
-export function pathError(path) {
- if (!path.startsWith('/') || path.startsWith('//') || /[?\s#*\\\u0000-\u001f\u007f]/.test(path) || new TextEncoder().encode(path).length > 1024 || path.split('/').some(s=>s==='.' || s==='..') || /%(?![0-9a-f]{2})/i.test(path)) return 'Use an exact path starting with /, without a query, fragment or wildcards.';
- if (path.split('/').some(s => /[{}]/.test(s) && s !== '{id}')) return 'Only a whole {id} segment is supported.';
- return '';
-}
-export function countError(value) { return Number.isInteger(value) && value >= 0 && value <= 10000 ? '' : 'Use a whole number from 0 (inherit) to 10000.'; }
-export function needsExpiry(p) { return p.url_field_overflow === 'prefix' || p.field_overflow === 'prefix_notify' || p.oversize_action === 'prefix'; }
-export function defaultExpiry(now = new Date()) { return new Date(new Date(now).getTime() + 365 * 86400000).toISOString(); }
-export function expiryText(p, policy, now = new Date()) {
- if (!needsExpiry(p)) return 'Raised field limits do not expire. Full inspection costs more CPU and RAM.';
- if (p.no_expiry) return 'This prefix exception never expires: later values or bytes remain unchecked until you remove it. A date prompts a review.';
- if (!p.expires_at) return 'Choose an expiry date (default 365 days) or explicitly choose no expiry. Prefix inspection leaves later values or bytes unchecked.';
- const left = new Date(p.expires_at) - new Date(now), end = policy === 'disable' ? 'inherit the broader saved policy' : 'keep applying and require review';
- return left <= 0 ? `Prefix exception expired: ${end}.` : `Prefix exception expires ${new Date(p.expires_at).toLocaleString()}: ${end}.` + (left <= 14 * 86400000 ? ' Expiry is within 14 days; review it now.' : ' Review the unchecked portion before expiry.');
-}
-export function applyRecommended(config, host) {
- config.hosts ||= {}; config.hosts[host] = {...config.hosts[host], url_field_overflow: 'block', field_overflow: 'block_notify', structured_oversize: 'reject', upload_oversize: 'reject'};
-}
-export function recommendationText(config, host, r) {
- const o = config.hosts?.[host] || {};
- const changes = Object.entries({url_field_overflow:'block', field_overflow:'block_notify', structured_oversize:'reject', upload_oversize:'reject'}).map(([k,v]) => `${k}: ${o[k] || 'inherit'} → ${v}`).join('\n');
- const paths = (r.paths || []).map(p => `${p.method} ${p.path} (${p.count} recorded)`).join('\n') || 'No rejected paths found in retained records; this is not proof of no impact.';
- return `Switch ${host} to recommended?\nExactly these host settings are saved:\n${changes}\n\nBody size, field count, mode and learning stay unchanged. Existing path overrides stay unchanged.\nObserved paths that would have been rejected in the last 7 days:\n${paths}\nOverflow: ${r.overflow_count || 0}; oversize: ${r.oversize_count || 0}.\nLast 7-day evidence begins ${r.since || 'at an unknown retained-log boundary'}. ${r.omitted_paths ? `${r.omitted_paths} additional paths omitted from the bounded view. ` : ''}Retained logs are incomplete; older or evicted requests may be missing. This is not a complete impact prediction. Nothing is applied until you confirm.`;
-}
-export function observationText(o) { return `${o.samples} samples · max URL ${o.url_fields}, body ${o.body_fields} fields · max body ${o.body_bytes} bytes · ${o.content_class || 'unknown content'} · last seen ${o.last_seen || 'unknown'}`; }
-export function isLimitFinding(f) { return ['fields','body'].includes(f.limit_kind) || (f.rules || []).some(r=>[200004,200005].includes(Number(r.id))); }
-export function findingBudget(f, prefix = false) {
- const body = f.limit_kind === 'body';
- return {method:f.method, path:f.path, url_max_fields:prefix ? 0 : proposedLimit(f.max_url_fields || 0), body_max_fields:prefix ? 0 : proposedLimit(f.max_body_fields || 0), url_field_overflow:prefix && !body ? 'prefix' : '', field_overflow:prefix && !body ? 'prefix_notify' : '', oversize_action:prefix && body ? 'prefix' : ''};
-}
 
-// All strings, including attacker-controlled observed paths, enter through textContent.
-// Dependencies are the existing app's audited save/rebase flow and in-page dialog.
-export function initLimitPolicy({api, getConfig, getHosts = () => null, save, ask, notice, onForm}) {
- const routeFor = h => getHosts()?.hosts?.find(r=>r.host===h)?.route || '';
- const effectiveFor = (c,h,p = {}) => effectiveLimits(c,h,p,routeFor(h));
- const $ = id => document.getElementById(id), value = id => $(id).value;
- const element = (tag, text, cls) => { const n = document.createElement(tag); if (text !== undefined) n.textContent = text; if (cls) n.className = cls; return n; };
- const act = (text, fn, id) => { const b = element('button', text, 'ui small button'); b.type = 'button'; if (id) b.id = id; b.addEventListener('click', () => Promise.resolve().then(fn).catch(e => notice(e.message, true))); return b; };
- const local = iso => { const d = new Date(iso); return new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0,16); };
- const field = (parent, label, id, type = 'text') => { const box = element('div', undefined, 'field'); const l = element('label', label); l.htmlFor = id; const n = element('input'); n.id = id; n.type = type; box.append(l,n); parent.append(box); return n; };
- const select = (parent, label, id, options) => { const box = element('div', undefined, 'field'); const l = element('label', label); l.htmlFor = id; const n = element('select'); n.id = id; for (const [v,t] of options) n.add(new Option(t,v)); const hint = element('p', '', 'muted'); hint.id = id + '-hint'; box.append(l,n,hint); parent.append(box); n.addEventListener('input', () => { hint.textContent = POLICY_HINTS[n.value || 'inherit']; }); n.dispatchEvent(new Event('input')); return n; };
- let calibration = MEASURED_CALIBRATION, loaded = null, selectedHost = '', request = 0, editID = '', createdAt = '', draftEvidence = '';
- const card = element('div', undefined, 'card limits-card ui form'); card.id = 'limits-card'; card.append(element('h3','Path inspection budgets (path_budgets)'));
- card.append(element('p','Exact host + method + path only. {id} matches numeric, UUID, hex (16+ characters) or base62 (20+ characters) ID segments, not ordinary names. No other wildcards.'));
- const host = field(card, 'Host (host)', 'limits-host'); host.maxLength = 253;
- card.append(act('Load limits', () => loadHost(value('limits-host')), 'limits-refresh'));
- const status = element('p','','muted'); status.id = 'limits-status'; card.append(status);
- const evictions = element('p','','warn-text'); evictions.id = 'limits-evictions'; card.append(evictions);
- const list = element('div'); list.id = 'budget-list'; card.append(list);
- const add = act('Add path budget', () => openDraft(), 'budget-add'); add.disabled = true; card.append(add);
- const editor = element('div',undefined,'card'); editor.id = 'budget-editor'; editor.hidden = true; editor.append(element('h4','Review path budget'));
- const form = element('form',undefined,'ui form'); form.id = 'budget-form';
- const evidence = element('p','','muted'); evidence.id = 'budget-evidence'; form.append(evidence);
- const method = field(form,'HTTP method (method)','budget-method'); method.required = true; method.maxLength = 16; method.pattern = '[A-Z][A-Z\\-]{0,15}';
- const path = field(form,'Exact or ID-template path (path)','budget-path'); path.required = true; path.maxLength = 1024;
- form.append(element('p','Exact paths take precedence over matching ID templates. Coraza currently requires equal effective URL/body field maxima. Set both to the same larger value when needed; the server rejects unsupported combinations. Requests are never split or rewritten.','muted'));
- for (const [label,id] of [['URL field maximum (url_max_fields; 0 = inherit)','budget-url-max'],['Body field maximum (body_max_fields; 0 = inherit)','budget-body-max']]) { const n = field(form,label,id,'number'); n.min = '0'; n.max = '10000'; n.step = '1'; n.required = true; }
- // Field definitions are attached by the shared accessible disclosure below.
- select(form,'URL overflow (url_field_overflow)','budget-url-policy',[['','Inherit host/global'],['block','Reject overflow'],['prefix','Inspect first part']]);
- select(form,'Body field overflow (field_overflow)','budget-field-policy',[['','Inherit host/global'],['block_notify','Reject and report'],['prefix_notify','Inspect first fields and report']]);
- select(form,'Oversize body (oversize_action)','budget-oversize',[['','Inherit by content class'],['reject','Reject'],['prefix','Inspect first part']]);
- const effect = element('p','','muted'); effect.id = 'budget-effective'; const estimate = element('p'); estimate.id = 'path-limit-estimate'; form.append(effect,estimate);
- const expiry = field(form,'Prefix exception expires (expires_at)','budget-expiry','datetime-local');
- const neverLabel = element('label',''); const never = element('input'); never.type = 'checkbox'; never.id = 'budget-never'; neverLabel.append(never,' No expiry (no_expiry)'); form.append(neverLabel);
- const warning = element('p','','warn-text'); warning.id = 'budget-expiry-warning'; form.append(warning);
- const submit = element('button','Save path budget','ui primary button'); submit.type = 'submit'; form.append(submit, act('Cancel',()=>{editor.hidden=true;},'budget-cancel')); editor.append(form); card.append(editor);
- const observed = element('div'); observed.id = 'limit-observations'; card.append(element('h4','Observed requests and proposals'),element('p','Maxima and sample counts reset on plugin restart. Storage is bounded to 200 paths per host and 5000 total with LRU eviction. Missing traffic is not proof that a lower limit is safe.','muted'),observed);
- const recommend = act('Switch to recommended',async()=>{
-  const h = selectedHost; if (!loaded || !h || h !== value('limits-host').trim().toLowerCase()) throw new Error('Load the host before reviewing a recommendation.');
-  const revision = getConfig().revision, data = await api('api/limits?host=' + encodeURIComponent(h));
-  if (!await ask(recommendationText(getConfig(), h, data.recommended || {}),'Save recommended')) return;
-  if (getConfig().revision !== revision) throw new Error('Configuration changed during review. Load limits and review the recommendation again.');
-  if (selectedHost !== h) throw new Error('Host changed during review. Load limits again.');
-  await save(c=>applyRecommended(c,h)); renderList();renderEstimates();
- },'limits-recommend'); recommend.disabled=true; card.append(recommend,element('p','Recommended rejects URL/body overflow and oversized structured bodies/uploads on this host. Advantage: closes unchecked-input gaps. Cost: legitimate bulk traffic may fail; retained logs cannot predict all impact. Existing path overrides still apply.','muted'));
- $('hosts').append(card);
- function displayEstimate(target,max,timeout) {
-  const r = timeEstimate(max,calibration,timeout);
-  target.textContent = r ? `Body inspection time: ${Math.ceil(r.ms)} ms estimated (${max} body fields × ${calibration.ms_per_field} ms/field on ${r.machine}); about ${Math.ceil(calibration.ms_per_field * 1000)} ms per extra 1000 fields. ${r.warn ? 'This exceeds' : 'This is within'} body_timeout_ms (${timeout} ms). Field-only estimate, not a latency guarantee: large values and load cost extra; timeout is not hard engine cancellation.` : 'Body inspection time estimate unavailable; calibration could not be loaded.';
-  target.className = r?.warn ? 'warn-text' : 'muted';
+export const POLICY_HINTS={
+ block:'On blocking hosts, extra URL fields are rejected. Learning/report records them instead. Raise the field limit if the app needs them.',
+ block_notify:'Reject extra fields and record the request on blocking hosts. Raise the field limit if the app needs them.',
+ prefix:'Only the first fields are checked. Later fields reach the app unchecked unless another rule stops the request.',
+ prefix_notify:'Record the request and check only the first fields. Later fields can reach the app unchecked.',
+ reject:'Reject oversized requests on blocking hosts. Learning/report records would-be rejections instead.',
+ legacy:'Uses the saved rejection switch (reject_oversize), not the recommended size policy for new installations.',
+ inherit:'Uses the broader saved setting. Changes to that setting will also change the behaviour here.'};
+export function proposedLimit(n){if(!Number.isFinite(n)||n<0)throw Error('Invalid observed maximum.');return Math.min(10000,Math.ceil(Math.ceil(n*1.5)/100)*100);}
+export function effectiveLimits(c,h='',p={},route=''){
+ const o=c.hosts?.[h]||c.hosts?.[route]||{},limit=o.max_fields||c.max_fields||1000,field=o.field_overflow||c.field_overflow||'prefix_notify';
+ const size=k=>{const action=p[k]||o[k]||c[k]||'legacy';return action==='legacy'?(c.reject_oversize?'reject':'prefix'):action;};
+ return {url_max_fields:p.url_max_fields||limit,body_max_fields:p.body_max_fields||limit,url_field_overflow:p.url_field_overflow||o.url_field_overflow||c.url_field_overflow||(field==='block_notify'?'block':'prefix'),field_overflow:p.field_overflow||field,structured_oversize:size('structured_oversize'),upload_oversize:size('upload_oversize'),body_timeout_ms:o.body_timeout_ms||c.body_timeout_ms};
+}
+export function timeEstimate(n,c,t){if(!c||!Number.isFinite(c.ms_per_field)||c.ms_per_field<=0)return null;const ms=n*c.ms_per_field;return {ms,warn:t>0&&ms>t,machine:c.machine||'unnamed machine'};}
+export function pathError(p){return !p.startsWith('/')||p.startsWith('//')||/[?\s#*\\\u0000-\u001f\u007f]/.test(p)||new TextEncoder().encode(p).length>2048||p.split('/').some(s=>s==='.'||s==='..'||(/[{}]/.test(s)&&s!=='{id}'))||/%(?![a-f\d]{2})/i.test(p)?'Enter an address starting with /, without a query, fragment or wildcard.':'';}
+
+const addressParts={upload:['upload_oversize'],structured:['structured_oversize'],fields:['body_max_fields','url_max_fields','url_field_overflow','field_overflow']};
+const presentParts=p=>Object.keys(addressParts).filter(k=>addressParts[k].some(field=>p[field]));
+export function removeAddressPart(c,id,kind){const p=c.path_budgets.find(p=>p.id===id);if(!p||!presentParts(p).includes(kind))throw Error('This address setting has changed.');for(const field of addressParts[kind])delete p[field];if(!presentParts(p).length)c.path_budgets=c.path_budgets.filter(x=>x.id!==id);else if(!needsExpiry(p)){delete p.expires_at;delete p.no_expiry;}}
+export function needsExpiry(p){return !!(p.expires_at||p.no_expiry)&&!!(p.body_max_fields||p.url_max_fields)||p.url_field_overflow==='prefix'||p.field_overflow==='prefix_notify'||p.upload_oversize==='prefix'||p.structured_oversize==='prefix';}
+export const defaultExpiry=(now=new Date())=>new Date(new Date(now).getTime()+365*86400000).toISOString();
+export function extendAddress(c,id,revision){if(c.revision!==revision)throw Error('Settings changed. Review the address again.');const x=c.path_budgets?.find(p=>p.id===id);if(!x)throw Error('This address setting was removed.');x.expires_at=defaultExpiry(Math.max(Date.now(),Date.parse(x.expires_at)||0));}
+export function expiryText(p,policy,now=new Date()){
+ if(!needsExpiry(p))return 'No review date needed.';if(p.no_expiry)return 'No review date.';if(!Number.isFinite(Date.parse(p.expires_at)))return 'Choose a valid review date.';
+ const due=Date.parse(p.expires_at)<=+new Date(now);return (due?'Review was due ':'Review by ')+new Date(p.expires_at).toLocaleDateString('en-GB',{day:'numeric',month:'short',year:'numeric'})+(due?(policy==='disable'?' · needs review; the host settings apply while this entry is inactive.':' · needs review; these settings still apply.'):'');
+}
+export function applyRecommended(c,h){c.hosts||={};c.hosts[h]={mode:'inherit',...c.hosts[h],url_field_overflow:'block',field_overflow:'block_notify',structured_oversize:'reject',upload_oversize:'reject'};}
+const friendly=p=>p.replaceAll('{id}','(any ID)');
+export function recommendationText(c,h,r,route=''){const paths=(r.paths||[]).map(p=>`${p.method} ${friendly(p.path)} (${p.count} recorded)`).join('\n');
+ const e=effectiveLimits(c,h,{},route),changes=Object.entries({url_field_overflow:['block','Reject extra URL fields'],field_overflow:['block_notify','Reject and report extra form and app fields'],structured_oversize:['reject','Reject large form and app data'],upload_oversize:['reject','Reject large uploads']}).filter(([k,[v]])=>e[k]!==v).map(([k,[,text]])=>`${text} (${k}).`);
+ return `Use recommended protection for ${h}?\n${changes.join('\n')||'The effective actions already match.'}\n\nThe check limit, field limit, mode and learning stay unchanged. Address settings still apply.\n\nAffected requests seen in the last 7 days:\n${paths?paths+'\nBased on the requests kept in the event log; older requests are not included.':'No affected addresses found in the event log. Older requests are no longer kept.'}${r.omitted_paths?` ${r.omitted_paths} more addresses not shown.`:''}`;}
+export const observationText=o=>`${o.samples} requests · up to ${o.url_fields} URL fields, ${o.body_fields} body fields and ${o.body_bytes} bytes · ${o.content_class||'unknown content'} · last seen ${o.last_seen||'unknown'}`;
+export const isLimitFinding=f=>['fields','body'].includes(f.limit_kind)||(f.rules||[]).some(r=>[200004,200005].includes(Number(r.id)));
+export function findingBudget(f,prefix=false){const body=f.limit_kind==='body',n=prefix?0:proposedLimit(Math.max(f.max_url_fields||0,f.max_body_fields||0));return {method:f.method,path:f.path,example:f.example,url_max_fields:n,body_max_fields:n,url_field_overflow:prefix&&!body?'prefix':'',field_overflow:prefix&&!body?'prefix_notify':'',upload_oversize:prefix&&body&&f.content_class!=='structured'?'prefix':'',structured_oversize:prefix&&body&&f.content_class!=='upload'?'prefix':''};}
+const sizeCopy={
+ 'structured-oversize':['Large form and app data (structured_oversize)','Form or app data larger than the check limit.','Reject: the request is rejected as “too large”, nothing unchecked reaches your service. Normal form and app data is much smaller. Let through: the request works, but the unchecked rest could hide an attack. While a host is learning, nothing is rejected; you get a list instead. “(old)” marks how earlier versions behaved. It stays until you choose another option.'],
+ 'upload-oversize':['Large uploads (upload_oversize)','File uploads larger than the check limit are rejected, unless you allow large requests for their address.',"Allow it in the host's address settings for upload addresses (photos, attachments). There only the beginning of each upload is checked. “(old)” marks how earlier versions behaved. It stays until you choose another option."],
+ body:['Check limit (max_body_kb)','','Higher: more of large requests is checked, but checking takes longer and uses more memory. Lower: faster, but more requests are only partly checked. What happens to the rest is set below.']};
+const $=id=>document.getElementById(id);
+function el(tag,text,cls){const n=document.createElement(tag);if(text)n.textContent=text;if(cls)n.className=cls;return n;}
+function explanation(parent,title,text,id){const b=el('button','ⓘ','setting-info'),detail=el('p',text,'setting-help');b.type='button';b.setAttribute('aria-label','About '+title.toLowerCase());detail.hidden=true;detail.id=id+'-help';b.setAttribute('aria-controls',detail.id);b.setAttribute('aria-expanded','false');b.onclick=()=>{detail.hidden=!detail.hidden;b.setAttribute('aria-expanded',String(!detail.hidden));};const label=parent.querySelector('label');if(label){const line=el('div','','setting-heading');label.before(line);line.append(label,b);}else parent.append(b);parent.append(detail);}
+export const idSegment=/^(?:\d+|[a-f\d]{16,}|[a-z\d]{20,}|[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12})$/i;
+const local=iso=>{const d=new Date(iso);return Number.isFinite(+d)?new Date(+d-d.getTimezoneOffset()*60000).toISOString().slice(0,16):'';};
+export function initLimitPolicy({api,addressID,getConfig,getDevice,getHosts,save,refreshHostFields,ask,notice,onForm}){
+ let host='',generation=0,loaded=null,original={},initialPath='',initialTemplate='',revision=0,changed=false;
+ const routeFor=h=>getHosts()?.hosts.find(r=>r.host===h)?.route||'';
+ const effective=(p={})=>effectiveLimits(getConfig(),host,p,routeFor(host));
+ const button=(text,fn)=>{const b=el('button',text,'ui small button');b.type='button';b.onclick=()=>Promise.resolve().then(fn).catch(e=>notice(e.message,true));return b;};
+ const options=(n,items)=>n.replaceChildren(...items.map(([v,t])=>new Option(t,String(v))));
+ $('host-size').append($('host-body').closest('.field'),$('host-structured-oversize').closest('.two.fields'));
+ for(const prefix of ['', 'host-']) for(const [key,[label,line,long]] of Object.entries(sizeCopy)){
+  const id=key==='body'&&!prefix?'max-body':prefix+key,n=$(id),box=n.closest('.field');box.querySelector('label').textContent=label;
+  let hint=box.querySelector('p');if(!hint){hint=el('p','','muted');box.append(hint);}hint.id=id+'-hint';hint.textContent=line;explanation(box,label.split(' (')[0],long,id);
  }
- function updateHints() {
-  for (const prefix of ['', 'host-']) for (const key of ['url-field-overflow','field-overflow','structured-oversize','upload-oversize']) { const n = $(prefix+key), hint = $(prefix+key+'-hint'); if(n && hint) hint.textContent=POLICY_HINTS[n.value || 'inherit']; }
+ explanation($('host-failure').closest('.field'),'If inspection fails','Let through: the service stays reachable, but that request is not checked. Reject: nothing unchecked gets through, but visitors see errors while the WAF is overloaded.','host-failure');
+ for(const [id,title,help] of [['host-mode','Mode','Block stops matching requests. Report only records them without stopping them. Off skips inspection.'],['mode','Mode','Block stops matching requests. Report only records them without stopping them. Off skips inspection.'],['host-methods','Allowed methods','Website allows GET, HEAD, POST and OPTIONS. Allow extra methods only if the service needs them.'],['host-methods-custom','Extra methods','Add a method to let clients use it. Remove it to stop allowing it as an extra method.'],...['host-timeout','body-timeout'].map(id=>[id,'Inspection timeout','Longer lets slow inspections finish but occupies a worker for longer. Shorter frees workers sooner but more inspections may time out.'])])explanation($(id).closest('.field'),title,help,id);
+ function fill(prefix,o){const check=$(prefix?'host-body':'max-body'),v=o.max_body_kb,steps=[16,32,64,128];options(check,[...(prefix?[['','Default']]:[]),...steps.map(k=>[k,k+' KiB']),...(v&&!steps.includes(v)?[[v,'Custom: '+v+' KiB']]:[])]);check.value=v||'';
+ for(const k of ['url_field_overflow','structured_oversize','upload_oversize']){const n=$(prefix+k.replaceAll('_','-'));if(k.endsWith('oversize')){const opts=prefix?[['','Default']]:[];opts.push(['reject','Reject (recommended)']);if(k==='structured_oversize')opts.push(['prefix','Let through, check start']);if(o[k]==='legacy')opts.push(['legacy',getConfig().reject_oversize?'Reject (old setting)':'Let through, check start (old)']);options(n,opts);}n.value=o[k]||'';}renderEstimates();}
+ function renderEstimates(){const c=getConfig();if(!c)return;const h=$('host-key').value,route=routeFor(h),inherit=(!c.hosts[h]&&c.hosts[route]?.max_body_kb)||c.max_body_kb;
+  $('reject-oversize').closest('.field').hidden=![c,...Object.values(c.hosts)].some(x=>x.structured_oversize==='legacy'||x.upload_oversize==='legacy');
+  for(const [id,n] of [['host-body',+$('host-body').value||inherit],['max-body',+$('max-body').value||c.max_body_kb]])$(id+'-hint').textContent=`Checks the first ${n} KiB of each request.`;
+  const device=getDevice(),parent=!c.hosts[h]&&c.hosts[route];$('restart-size').hidden=+$('max-body').value<=(device?.health?.ZoraxyBodyKB||c.max_body_kb);
+  for(const prefix of ['','host-']){for(const k of ['url-field-overflow','field-overflow'])$(prefix+k+'-hint').textContent=POLICY_HINTS[$(prefix+k).value||'inherit'];const n=+$(prefix+'max-fields').value||(prefix&&parent?.max_fields)||c.max_fields,t=+$(prefix?'host-timeout':'body-timeout').value||(prefix&&parent?.body_timeout_ms)||c.body_timeout_ms;const cost=device?.field_cost,est=timeEstimate(n,cost?.source==='measured'?cost:null,t);$(prefix?'host-limit-estimate':'global-limit-estimate').textContent=est?`Body inspection: ${Math.ceil(est.ms)} ms estimated for ${n} fields from traffic on this device. ${est.warn?'This exceeds the inspection time. ':''}Large values and load can take longer.`:'No time estimate from traffic on this device yet.';}
+  $('host-limit-inheritance').textContent='';
  }
- function renderEstimates() {
-  const c = getConfig(); if(!c)return; updateHints();
-  displayEstimate($('global-limit-estimate'), Number(value('max-fields')) || c.max_fields || 1000, Number(value('body-timeout')) || c.body_timeout_ms);
-  displayEstimate($('host-limit-estimate'), Number(value('host-max-fields')) || c.max_fields || 1000, Number(value('host-timeout')) || c.body_timeout_ms);
-  const effective = effectiveFor(c,value('host-key').trim().toLowerCase());
-  $('host-limit-inheritance').textContent = `Saved global → host: URL ${effective.url_max_fields}, body ${effective.body_max_fields} fields; URL ${effective.url_field_overflow}; body ${effective.field_overflow}; structured ${effective.structured_oversize}; upload ${effective.upload_oversize}. Empty options inherit global settings. Save the host to apply your draft.`;
- }
- function fillGlobal() { const c=getConfig(); for(const [id,k] of [['url-field-overflow','url_field_overflow'],['structured-oversize','structured_oversize'],['upload-oversize','upload_oversize']]) $(id).value=c[k] || (k==='url_field_overflow' ? (c.field_overflow==='block_notify'?'block':'prefix') : 'legacy'); renderEstimates(); }
- function fillHost(o = {}) { for(const [id,k] of [['host-url-field-overflow','url_field_overflow'],['host-structured-oversize','structured_oversize'],['host-upload-oversize','upload_oversize']]) $(id).value=o[k] || ''; renderEstimates(); }
- function budgetValue() {
-  const p = {id:editID,host:selectedHost,method:value('budget-method').trim(),path:value('budget-path').trim(),url_max_fields:Number(value('budget-url-max')),body_max_fields:Number(value('budget-body-max')),url_field_overflow:value('budget-url-policy'),field_overflow:value('budget-field-policy'),oversize_action:value('budget-oversize'),created_at:createdAt || new Date().toISOString()};
-  if (needsExpiry(p)) { p.no_expiry=never.checked; if(!p.no_expiry && expiry.value) p.expires_at=new Date(expiry.value).toISOString(); }
+ for(const id of ['max-body','host-body','max-fields','host-max-fields','url-field-overflow','host-url-field-overflow','field-overflow','host-field-overflow','body-timeout','host-timeout'])$(id).addEventListener('input',renderEstimates);
+ const card=$('limits-card'),form=$('budget-form'),method=$('budget-method'),path=$('budget-path'),scope=$('address-choice'),applies=$('address-class'),action=$('address-action'),count=$('address-fields'),url=$('budget-url-policy'),body=$('budget-field-policy'),expiry=$('budget-expiry'),never=$('budget-never');
+ explanation(card.querySelector('.address-entry'),'Allow large requests here','Requests to this address may be larger than the check limit and are let through. Only their beginning is checked. Choose whether this applies to uploads, form and app data, or both.','address-entry');
+ const close=()=>{form.hidden=true;changed=false;};
+ function chosenPath(){if(scope.value==='exact')return path.value;if(initialPath===path.value&&initialTemplate)return initialTemplate;return path.value.split('/').map(s=>idSegment.test(s)?'{id}':s).join('/');}
+ function value(){const p={id:original.id||'',host,method:method.value.toUpperCase(),path:chosenPath(),created_at:original.created_at||new Date().toISOString(),url_max_fields:+count.value,body_max_fields:+count.value,url_field_overflow:url.value,field_overflow:body.value};
+  // Unusual stored combinations (e.g. reject for one class, prefix for the other) are not flattened by editing an unrelated field.
+  if(action.value==='stored'){p.structured_oversize=original.structured_oversize;p.upload_oversize=original.upload_oversize;}else{if(applies.value!=='upload')p.structured_oversize=action.value;if(applies.value!=='structured')p.upload_oversize=action.value;}
+  const fieldOnly=presentParts(original).every(part=>part==='fields');
+  if(needsExpiry(fieldOnly?{...p,expires_at:original.expires_at,no_expiry:original.no_expiry}:p)){if(never.checked)p.no_expiry=true;else if(expiry.value&&Number.isFinite(Date.parse(expiry.value)))p.expires_at=original.expires_at&&local(original.expires_at)===expiry.value?original.expires_at:new Date(expiry.value).toISOString();}
   return p;
  }
- function updateDraft() {
-  const c=getConfig(); if(!c)return;
-  path.setCustomValidity(pathError(path.value));
-  for(const id of ['budget-url-max','budget-body-max'])$(id).setCustomValidity(countError(Number(value(id))));
-  const p=budgetValue(), loose=needsExpiry(p); expiry.disabled=!loose || never.checked; expiry.required=loose && !never.checked; never.disabled=!loose;
-  if(loose && !expiry.value)expiry.value=local(defaultExpiry());
-  const active = !(c.expired_exceptions==='disable' && p.expires_at && new Date(p.expires_at)<=new Date());
-  const e=effectiveFor(c,selectedHost,active?p:{});
-  effect.textContent=`Effective global → host → path: URL ${e.url_max_fields}, body ${e.body_max_fields} fields; URL ${e.url_field_overflow}; body ${e.field_overflow}; structured ${e.structured_oversize}; upload ${e.upload_oversize}.`;
-  warning.textContent=expiryText(budgetValue(),c.expired_exceptions); displayEstimate(estimate,e.body_max_fields,e.body_timeout_ms);
-  for(const id of ['budget-url-policy','budget-field-policy','budget-oversize'])$(id+'-hint').textContent=POLICY_HINTS[value(id)||'inherit'];
+ function update(){method.value=method.value.toUpperCase();const hasID=(initialPath===path.value&&initialTemplate)||path.value.split('/').some(s=>idSegment.test(s));scope.options[1].disabled=!hasID;scope.options[1].textContent=hasID?'Any ID in this place':'Any ID (no ID in the address)';if(!hasID)scope.value='exact';const p=value(),loose=needsExpiry(p);path.setCustomValidity(/[{}]/.test(path.value)?'Enter an example address, not a pattern.':pathError(p.path));applies.disabled=!action.value||action.value==='stored';never.disabled=!loose;expiry.disabled=!loose||never.checked;expiry.required=loose&&!never.checked;if(!loose){never.checked=false;expiry.value='';}else if(!expiry.value&&!never.checked)expiry.value=local(defaultExpiry());const e=effective(value());$('address-effective').textContent=`Field limit: ${e.body_max_fields}. Large uploads: ${e.upload_oversize==='reject'?'reject':'let through, check start'}. Large form and app data: ${e.structured_oversize==='reject'?'reject':'let through, check start'}.`;
+ $('address-match').textContent=/[{}]/.test(path.value)?'Enter an example address, not a pattern, e.g. /photos/123.':scope.value==='ids'?'Matches '+chosenPath().replaceAll('{id}','<any ID>'):'';const date=new Date(expiry.value);$('address-review-date').textContent=!expiry.disabled&&Number.isFinite(+date)?'Review on '+date.toLocaleDateString('en-GB',{day:'numeric',month:'short',year:'numeric'}):'';}
+ function dateValidity(){const tomorrow=new Date();tomorrow.setHours(24,0,0,0);expiry.min=local(tomorrow);expiry.setCustomValidity(!expiry.disabled&&(!expiry.value||expiry.value<expiry.min)?'Choose a review date after today.':'');}
+ function defaultLabels(){const base=effective();count.options[0].text=`Default: ${base.body_max_fields}`;url.options[0].text=`Default: ${base.url_field_overflow==='block'?'Reject':'Check the first fields'}`;body.options[0].text=`Default: ${base.field_overflow==='block_notify'?'Reject and report':'Check first fields, report'}`;action.options[0].text='Default: '+(base.upload_oversize!==base.structured_oversize?'by content type':base.upload_oversize==='reject'?'Reject':'Let through, check start');}
+ function openDraft(p={},proof=''){
+  if(!host||card.hidden)return;$('host-advanced').open=true;original=p;revision=getConfig().revision;changed=!p.id;method.value=p.method||'POST';initialTemplate=p.path?.includes('{id}')?p.path:'';initialPath=p.example||p.path?.replaceAll('{id}','123')||'';path.value=initialPath;scope.value=initialTemplate?'ids':'exact';
+  $('address-defaults').textContent=`Defaults: settings of ${host}`;const n=p.url_max_fields||p.body_max_fields||0;options(count,[[0,'Default'],...[...new Set([2000,5000,10000,n].filter(Boolean))].sort((a,b)=>a-b).map(i=>[i,i])]);count.value=n;
+  url.value=p.url_field_overflow||'';body.value=p.field_overflow||'';
+  const u=p.upload_oversize,s=p.structured_oversize,mixed=s&&u&&s!==u;options(action,[['','Default'],['prefix','Let through, check start'],['reject','Reject'],...(mixed?[['stored','Keep separate actions']]:[])]);defaultLabels();action.value=mixed?'stored':u||s||'';applies.value=mixed?'upload':u&&s?'both':s?'structured':'upload';never.checked=!!p.no_expiry;expiry.value=p.expires_at?local(p.expires_at):'';$('budget-evidence').textContent=proof;form.hidden=false;update();dateValidity();path.focus();}
+ form.addEventListener('input',()=>{changed=true;update();dateValidity();});$('address-cancel').onclick=close;$('address-add').onclick=e=>{e.preventDefault();openDraft({upload_oversize:'prefix'});};
+ onForm('budget-form',async()=>{const p=value(),newEntry=!p.id;if(!await ask(`Save address settings for ${host}: ${p.method} ${friendly(p.path)}?\n${$('address-effective').textContent}\n${expiryText(p,getConfig().expired_exceptions)}`,'Save address settings'))return;
+  if(newEntry)p.id=addressID();const ok=await save(c=>{if(c.revision!==revision)throw Error('Settings changed. Reopen this address before saving.');c.path_budgets||=[];if(newEntry)c.path_budgets.push(p);else{const i=c.path_budgets.findIndex(x=>x.id===p.id);if(i<0)throw Error('This address setting was removed.');c.path_budgets[i]=p;}},'Address settings saved.',true);if(ok){close();await loadHost(host);}});
+ function renderList(){const c=getConfig();if(!c)return;const list=$('budget-list');list.replaceChildren();for(const p of c.path_budgets||[]){if(p.host!==host)continue;const row=el('div','','limit-budget'),title=`${p.method} ${friendly(p.path)}`,effects=[title];for(const [k,name] of [['upload_oversize','large uploads'],['structured_oversize','large form and app data']])if(p[k])effects.push(name+(p[k]==='prefix'?' let through':' rejected'));if(p.body_max_fields)effects.push(`field limit ${p.body_max_fields}`);if(p.url_field_overflow)effects.push(`extra URL fields: ${p.url_field_overflow==='block'?'reject':'check the first fields'}`);if(p.field_overflow)effects.push(`extra form and app fields: ${p.field_overflow==='block_notify'?'reject and report':'check first fields, report'}`);row.append(el('strong',effects.join(' · ')),el('p',expiryText(p,c.expired_exceptions)),button('Edit address',()=>openDraft(p)));
+  if(needsExpiry(p)&&!p.no_expiry)row.append(button('Extend 1 year',async()=>{if(await ask(`Extend the review for ${title} by one year?${c.expired_exceptions==='disable'&&Date.parse(p.expires_at)<=Date.now()?' Applies again for 1 year.':''}`,'Extend 1 year')&&await save(c=>extendAddress(c,p.id,getRevision),'Review extended.',true)&&host===p.host)await loadHost(host,true);}));
+  const getRevision=c.revision;row.append(button('Remove',async()=>{if(await ask(`Remove settings for ${title}? The host settings will apply.`,'Remove',true)&&await save(c=>{if(c.revision!==getRevision)throw Error('Settings changed. Review the address again.');c.path_budgets=c.path_budgets.filter(x=>x.id!==p.id);},'Address settings removed.',true)&&host===p.host)await loadHost(host,true);}));list.append(row);}
+  if(!list.children.length)list.append(el('p','No address settings for this host.','muted'));
  }
- form.addEventListener('input',updateDraft);form.addEventListener('change',updateDraft);
- function openDraft(p = {}, proof = '') {
-  if(!selectedHost)throw new Error('Load an exact host first.');
-  editID=p.id || '';createdAt=p.created_at || '';draftEvidence=proof;evidence.textContent=proof || 'New explicit path rule; no observation evidence selected.';
-  method.value=p.method || 'POST';path.value=p.path || '/';$('budget-url-max').value=p.url_max_fields || 0;$('budget-body-max').value=p.body_max_fields || 0;
-  $('budget-url-policy').value=p.url_field_overflow || '';$('budget-field-policy').value=p.field_overflow || '';$('budget-oversize').value=p.oversize_action || ''; never.checked=!!p.no_expiry;expiry.value=p.expires_at?local(p.expires_at):local(defaultExpiry());
-  editor.hidden=false;updateDraft();editor.scrollIntoView({block:'nearest'});path.focus();
- }
- onForm('budget-form',async()=>{
-  updateDraft();if(!form.checkValidity()){form.reportValidity();return;}
-  const p=budgetValue(),text=`Save path budget for ${p.host}: ${p.method} ${p.path}?\nURL max ${p.url_max_fields || 'inherit'}; body max ${p.body_max_fields || 'inherit'}; URL ${p.url_field_overflow || 'inherit'}; body ${p.field_overflow || 'inherit'}; oversize ${p.oversize_action || 'inherit'}.\n${effect.textContent}\n${estimate.textContent}\n${warning.textContent}\n${draftEvidence}\nThis does not change request bytes, mode or learning. The server validates supported combinations.`;
-  if(!await ask(text,'Save path budget'))return;
-  const fresh=await save(c=>{c.path_budgets ||= []; if(!p.id){p.id=crypto.randomUUID();c.path_budgets.push(p);}else{const index=c.path_budgets.findIndex(x=>x.id===p.id);if(index<0)throw new Error('Path budget was removed. Reload before editing.');c.path_budgets[index]=p;}});
-  if(fresh){editor.hidden=true;renderList();}
- });
- function renderList() {
-  const c=getConfig(); if(!c)return;list.replaceChildren();
-  for(const p of (c.path_budgets || []).filter(p=>p.host===selectedHost)) {
-   const row=element('div',undefined,'limit-budget');const inactive=c.expired_exceptions==='disable' && p.expires_at && new Date(p.expires_at)<=new Date(),e=effectiveFor(c,selectedHost,inactive?{}:p);
-   row.append(element('strong',`${p.method} ${p.path}`),element('p',`Effective URL ${e.url_max_fields}, body ${e.body_max_fields} fields · URL ${e.url_field_overflow} · body ${e.field_overflow} · structured ${e.structured_oversize} · upload ${e.upload_oversize}`),element('p',expiryText(p,c.expired_exceptions),'warn-text'));
-   const time=element('p');displayEstimate(time,e.body_max_fields,e.body_timeout_ms);row.append(time,act('Edit',()=>openDraft(p)),act('Remove',async()=>{if(!await ask(`Remove path budget for ${p.host}: ${p.method} ${p.path}? This path inherits the host/global policies again.`,'Remove budget',true))return;await save(c=>{c.path_budgets=(c.path_budgets || []).filter(x=>x.id!==p.id);});renderList();}));list.append(row);
-  }
-  if(!list.children.length)list.append(element('p','No saved path budgets for this host.','muted'));
- }
- async function loadHost(input) {
-  const h=input.trim().toLowerCase();if(!h || /[\s/*:]/.test(h))throw new Error('Enter an exact hostname without scheme, path or wildcard.');
-  const token=++request;selectedHost=h;host.value=h;loaded=null;recommend.disabled=true;add.disabled=true;editor.hidden=true;status.textContent='Loading limits…';observed.replaceChildren();list.replaceChildren();evictions.textContent='';
-  try {const data=await api('api/limits?host='+encodeURIComponent(h));if(token!==request)return;loaded=data;calibration=data.calibration?.ms_per_field>0?data.calibration:MEASURED_CALIBRATION;
-   status.textContent=`Loaded ${h}. Observation maxima and sample counts reset on plugin restart. Recommendations use incomplete retained logs from the last 7 days.`;
-   const n=data.observations?.evictions || 0;evictions.textContent=n ? `Warning: ${n} observation entries evicted (LRU); proposals may miss earlier maxima.` : 'No observation evictions reported; this does not prove complete traffic coverage.';
-   for(const o of data.observations?.observations || []){const row=element('div',undefined,'limit-budget');row.append(element('strong',`${o.method} ${o.path}`),element('p',observationText(o)),act('Propose path budget',()=>openDraft({method:o.method,path:o.path,url_max_fields:proposedLimit(o.url_fields),body_max_fields:proposedLimit(o.body_fields)},observationText(o))));observed.append(row);}
-   if(!observed.children.length)observed.append(element('p','No retained observations. No safe limit can be inferred.','muted'));
-   add.disabled=false;recommend.disabled=false;renderList();renderEstimates();
-  }catch(e){if(token===request){status.textContent='Could not load observations/recommendation: '+e.message;add.disabled=false;renderList();}throw e;}
- }
- host.addEventListener('input',()=>{loaded=null;selectedHost='';++request;recommend.disabled=true;add.disabled=true;editor.hidden=true;list.replaceChildren();observed.replaceChildren();evictions.textContent='';status.textContent='Host changed; load limits before editing.';});
- for(const prefix of ['', 'host-'])for(const key of ['url-field-overflow','field-overflow','structured-oversize','upload-oversize','max-fields'])$(prefix+key).addEventListener('input',renderEstimates);
- for(const id of ['body-timeout','host-timeout','host-key'])$(id).addEventListener('input',renderEstimates);
- return {fillGlobal,fillHost,renderEstimates,renderList,openFinding:async(h,f,prefix=false)=>{await loadHost(h);openDraft(findingBudget(f,prefix),`Learning finding: ${f.count} samples; max URL ${f.max_url_fields || 'unknown'}, body ${f.max_body_fields || 'unknown'} fields; max body ${f.max_body_bytes || 'unknown'} bytes; last seen ${f.last_seen || 'unknown'}. Review maxima and supported equal URL/body caps before saving. A path field limit does not raise the body byte limit.`);}};
+ const recommend=button('Use recommended protection',async()=>{const h=host,rev=getConfig().revision;if(!loaded||loaded.config_revision!==rev)throw Error('Settings changed. Reopen the host to review the current recommendation.');if(!await ask(recommendationText(getConfig(),h,loaded.recommended||{},routeFor(h)),'Use recommended protection'))return;if(await save(c=>{if(host!==h||c.revision!==rev)throw Error('Settings changed. Reopen the host before saving.');applyRecommended(c,h);},'Recommended protection saved.',true,h))await refreshHostFields(h);});$('host-field-policy').append(recommend);
+ async function loadHost(h,keepDraft=false){const token=++generation;host=h;loaded=null;if(!keepDraft)close();renderList();recommend.disabled=true;card.hidden=!h||h==='/'||h.includes('*')||getConfig().engine!=='coraza';const obs=$('limit-observations');obs.replaceChildren();if(card.hidden)return;try{const data=await api('api/limits?host='+encodeURIComponent(h));if(token!==generation)return;loaded=data;recommend.disabled=false;renderEstimates();for(const o of data.observations?.observations||[]){if(o.host!==h)continue;const n=proposedLimit(Math.max(o.url_fields,o.body_fields));obs.append(button(`Review ${o.method} ${friendly(o.path)}`,()=>openDraft({method:o.method,path:o.path,url_max_fields:n,body_max_fields:n},observationText(o))));}if(data.observations?.evictions)obs.append(el('p','Some older observations are no longer available.'));}catch(e){if(token===generation)obs.textContent='Could not load observed requests: '+e.message;}}
+ function keepAddressRevision(){if(form.hidden)return;const c=getConfig();if(!original.id||JSON.stringify(original)===JSON.stringify(c.path_budgets?.find(p=>p.id===original.id))){revision=c.revision;defaultLabels();update();}}
+ return {fillGlobal:()=>fill('',getConfig()),fillHost:o=>fill('host-',o),renderList,renderEstimates,loadHost,keepAddressRevision,openDraft,hasDraft:()=>!form.hidden&&changed,openFinding:async(h,f,prefix)=>{if(host!==h)await loadHost(h);if(host===h)openDraft(findingBudget(f,prefix),`Learning decision on ${h}: ${f.count} request${f.count===1?'':'s'}${f.max_body_bytes?', largest '+Math.ceil(f.max_body_bytes/1024)+' KiB':''}${f.body_limit_bytes?', check limit '+Math.ceil(f.body_limit_bytes/1024)+' KiB':''}.`);}};
 }

@@ -65,22 +65,29 @@ func Suggest(c Cost, timeout, global, absolute int, e Evidence) Suggestion {
 	}
 	n = max(global, n)
 	s := Suggestion{Cost: c, Evidence: e, Cap: cap, N: n, MS: float64(n) * c.MSPerField}
-	source := fmt.Sprintf("%.3g ms per field, measured from your traffic", c.MSPerField)
-	if c.Source != "measured" {
-		source = "estimate, no measurements yet"
+	s.CostLine = "No time estimate from traffic on this device yet."
+	cpu := "Any client can send that many fields to this path."
+	if c.Source == "measured" {
+		s.CostLine = fmt.Sprintf("≈ %.0f ms per request on this machine (%.3g ms per field, measured from your traffic)", s.MS, c.MSPerField)
+		cpu = fmt.Sprintf("Each request on this path may use up to ≈ %.0f ms of CPU; any client can send that many fields to this path.", s.MS)
 	}
-	s.CostLine = fmt.Sprintf("≈ %.0f ms per request on this machine (%s)", s.MS, source)
 	if e.Max > cap {
 		count := fmt.Sprintf("%d fields ≈ %.1f s", e.Max, float64(e.Max)*c.MSPerField/1000)
 		if e.MaxCut {
 			count = fmt.Sprintf("at least %d fields, ≈ %.1f s or more", e.Max, float64(e.Max)*c.MSPerField/1000)
+		}
+		if c.Source != "measured" {
+			count = fmt.Sprintf("%d fields", e.Max)
+			if e.MaxCut {
+				count = "at least " + count
+			}
 		}
 		s.Warning = fmt.Sprintf("Some deliveries here have more fields than this machine should check per request (%s; safe budget %d fields). Ask the sender to split them into parts of at most %d fields.", count, cap, n)
 	}
 	if e.ByteLimit > 0 {
 		s.ByteWarning = fmt.Sprintf("Only the first %g KiB of a request reach the WAF; the rest stays unchecked whatever the field limit.", float64(e.ByteLimit)/1024)
 	}
-	s.Help = fmt.Sprintf("A field is one URL parameter, form field or JSON value; headers, cookies and text length do not count. This budget checks all fields up to %d on this one path, within the captured body and deadline. Each request on this path may use up to ≈ %.0f ms of CPU; any client can send that many fields to this path. URL and body each have this limit; using both, large values and load can cost more. This is not a time guarantee.", n, s.MS)
+	s.Help = fmt.Sprintf("A field is one URL parameter, form field or JSON value; headers, cookies and text length do not count. This budget checks all fields up to %d on this one path, within the captured body and deadline. %s URL and body each have this limit; using both, large values and load can cost more. This is not a time guarantee.", n, cpu)
 	return s
 }
 
@@ -97,7 +104,12 @@ func (s Suggestion) Label() string {
 	return fmt.Sprintf("Check up to %d fields here", s.N)
 }
 func (s Suggestion) Notice() string {
-	text := fmt.Sprintf("To check fields here: WAF → Events → this request → '%s' (≈ %.0f ms).", s.Label(), s.MS)
+	text := fmt.Sprintf("To check fields here: WAF → Events → this request → '%s'", s.Label())
+	if s.Cost.Source == "measured" {
+		text += fmt.Sprintf(" (≈ %.0f ms).", s.MS)
+	} else {
+		text += ". " + s.CostLine
+	}
 	if s.Warning != "" {
 		text += " " + s.Warning
 	}

@@ -138,6 +138,9 @@ func buildReport(s *service.Service, kind string, now time.Time, loc *time.Locat
 		ev := selected[key]
 		r.Todo = append(r.Todo, ProtectionItem{ID: "field-budget", Label: ev.Host + " · " + ev.Method + " " + ev.Path, Hint: ev.LimitExplanation(&v.Suggestion), Action: v.Label(), Tab: "events"})
 	}
+	if note, ok := clientPauses(s.Events().List(events.Filter{Since: from, Until: to, LimitKind: "body_wait"}), cfg.Alerts.Report.ShortIPs); ok {
+		r.Notes = append(r.Notes, note)
+	}
 	if open > 20 {
 		r.Notes = append(r.Notes, ProtectionItem{ID: "field-budget-more", Label: fmt.Sprintf("%d more paths have an open field-budget suggestion; review their requests in WAF → Events.", open-20), Info: true})
 	}
@@ -163,6 +166,53 @@ func buildReport(s *service.Service, kind string, now time.Time, loc *time.Locat
 		r.Ranking.IPs = mergeShortIPs(r.Ranking.IPs)
 	}
 	return r
+}
+
+// clientPauses sums the requests blocked because the client stopped sending
+// the body. They send no single notice (only a wave of them warns), so the
+// report names hosts and clients.
+func clientPauses(list []events.Event, short bool) (ProtectionItem, bool) {
+	hosts, ips := map[string]int{}, map[string]int{}
+	total := 0
+	for _, ev := range list {
+		if ev.Action != events.ActionBlocked {
+			continue
+		}
+		total++
+		hosts[ev.Host]++
+		ip := ev.ClientIP
+		if short {
+			ip = shortIP(ip)
+		}
+		ips[ip]++
+	}
+	if total == 0 {
+		return ProtectionItem{}, false
+	}
+	top := func(m map[string]int, n int, line func(string, int) string, rest string) string {
+		keys := make([]string, 0, len(m))
+		for k := range m {
+			keys = append(keys, k)
+		}
+		sort.Slice(keys, func(i, j int) bool { return m[keys[i]] > m[keys[j]] || m[keys[i]] == m[keys[j]] && keys[i] < keys[j] })
+		var out []string
+		for _, k := range keys[:min(n, len(keys))] {
+			out = append(out, line(k, m[k]))
+		}
+		text := strings.Join(out, ", ")
+		if len(keys) > n {
+			text += fmt.Sprintf(" and %d more %s", len(keys)-n, rest)
+		}
+		return text
+	}
+	requests := "requests"
+	if total == 1 {
+		requests = "request"
+	}
+	label := fmt.Sprintf("Client pauses: %d %s blocked because the client stopped sending the body (%s), from %s. Usually slow or interrupted connections; nothing to do.", total, requests,
+		top(hosts, 3, func(h string, c int) string { return fmt.Sprintf("%s %d", h, c) }, "hosts"),
+		top(ips, 3, func(ip string, c int) string { return fmt.Sprintf("%s (%d)", ip, c) }, "addresses"))
+	return ProtectionItem{ID: "client-pauses", Label: label, Info: true, Tab: "events"}, true
 }
 
 // mergeShortIPs shortens every IP to its network and merges IPs that end up

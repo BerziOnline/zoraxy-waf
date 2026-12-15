@@ -4,7 +4,7 @@ Fresh installations start off and require explicit activation. Existing JSON con
 
 ## Defaults and compatibility
 
-Fresh: `url_field_overflow=block`, `field_overflow=block_notify`, `structured_oversize=reject`, `upload_oversize=reject`. `max_body_kb` stays 64: at 128 KiB a single worst-case value took well over a second to inspect on small hardware.
+Fresh: `url_field_overflow=block`, `field_overflow=block_notify`, `structured_oversize=reject`, `upload_oversize=reject`. `max_body_kb` stays 64 so that a single worst-case value stays quick to inspect.
 
 `legacy` oversize policies resolve through the existing `reject_oversize` setting. This compatibility state also preserves the old learning/scanner treatment. Switching a host to recommended changes exactly four action overrides; it changes neither mode, learning state, body capture size nor field count. Existing explicit paths and rule exceptions remain in force.
 
@@ -18,7 +18,7 @@ Native limitation: Coraza 3.8.1 uses one compiled `SecArgumentsLimit` for both U
 
 The original request is never split, forwarded by this plugin or rewritten. Only the captured inspection prefix is bounded. Capture-size changes require a Zoraxy restart. The configured timeout is not a hard cancellation of running Coraza rules.
 
-Fields are URL parameter values, form values and JSON scalar values (including duplicates). Headers/cookies are separate collections. Multipart text parts are not bounded by `SecArgumentsLimit`: the captured byte limit bounds their input. Even 128 KiB of minimal empty text parts stays below a second to inspect, so there is no separate multipart cap.
+Fields are URL parameter values, form values and JSON scalar values (including duplicates). Headers/cookies are separate collections. Multipart text parts are not bounded by `SecArgumentsLimit`: the captured byte limit bounds their input. There is no separate cap on the number of parts.
 
 ## Evidence, alerts and estimates
 
@@ -40,10 +40,10 @@ Known limits: distinct-IP tracking is exact up to 256 IPs per row, then explicit
 
 The shared `What is a field?` disclosure opens on hover, keyboard focus and mobile tap; Escape closes it. It uses in-flow content and a non-submit button, not modal/form permissions. The equal URL/body maximum note remains at path budgets.
 
-The time warning uses a fixed estimate of roughly half a millisecond per body field. Payload sizes, values, host speed and contention change cost. It warns, never changes settings.
+The time estimate comes from this machine's own traffic; until enough has been measured, the plugin says it has no estimate yet. Payload sizes, values, host speed and contention change cost. It warns, never changes settings.
 
 Seven-day recommendations scan retained size-bounded events plus the in-memory ring. Counts and affected paths are incomplete historical evidence, never a complete replay. At most 200 affected paths are listed, with omissions counted. A quiet retained window cannot prove no impact.
 
-Incomplete body capture is a lower bound, not proof that a higher byte budget now fits the complete request. Such a learning finding stays open until an explicit decision; increasing a byte budget alone resolves only complete observed sizes. Simultaneous field and byte gaps have separate holds. Ambiguous Content-Type headers and truncated multipart are treated conservatively as uploads for the new policy. Legacy compatibility remains unchanged.
+Zoraxy also stops waiting for the body prefix when the client pauses while sending it, and marks that prefix as cut. Its size cut always ends on a whole KiB; an empty or uneven cut that is within the host limit (and whose announced Content-Length is too) is therefore a client pause, not a size violation: reason `body_wait`, the same rejecting policy, status 408 instead of 413, and no learning finding or budget evidence for the address. A single client pause sends no notice (usually a bad connection; the request stays blocked); the report lists pauses with hosts and clients. Only when 5 or more different clients pause on one host within 5 minutes does one warning go out ("Many clients stopped sending mid-request", possibly a slow-request attack), at most once per alert cooldown. With `every_block`, every pause is reported like any other block.
 
-The UI field-controls walkthrough exercises both cases explicitly: fresh `block_notify` and migrated `prefix_notify`, with the same save, inheritance, validation and mobile assertions. Screenshot tiles cover the actual visible card within the plugin iframe; controls are checked against their field boundaries as well as page overflow.
+Incomplete body capture is a lower bound, not proof that a higher byte budget now fits the complete request. Such a learning finding stays open until an explicit decision; increasing a byte budget alone resolves only complete observed sizes. Simultaneous field and byte gaps have separate holds. Ambiguous Content-Type headers and truncated multipart are treated conservatively as uploads for the new policy. Legacy compatibility remains unchanged.

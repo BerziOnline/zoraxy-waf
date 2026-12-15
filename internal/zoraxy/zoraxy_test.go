@@ -26,7 +26,7 @@ func fakeZoraxy(t *testing.T, key string) *httptest.Server {
 {"ProxyType":1,"RootOrMatchingDomain":"static.example","MatchingDomainAlias":null,"Tags":["other"],"Disabled":false},
 {"ProxyType":1,"RootOrMatchingDomain":"old.example","Tags":["waf"],"Disabled":true}]`))
 		case EndpointPluginGroups:
-			w.Write([]byte(`{"waf":["org.zoraxy.waf"],"other":["org.example.ratelimit"]}`))
+			w.Write([]byte(`{"waf":["io.github.berzionline.zoraxy.waf"],"other":["org.example.ratelimit"]}`))
 		default:
 			http.NotFound(w, r)
 		}
@@ -36,7 +36,7 @@ func fakeZoraxy(t *testing.T, key string) *httptest.Server {
 func TestRoutesReadsRoutesAndProtectingTags(t *testing.T) {
 	srv := fakeZoraxy(t, "k1")
 	defer srv.Close()
-	c := &Client{BaseURL: srv.URL, APIKey: "k1", PluginID: "org.zoraxy.waf", HTTP: srv.Client()}
+	c := &Client{BaseURL: srv.URL, APIKey: "k1", PluginID: "io.github.berzionline.zoraxy.waf", HTTP: srv.Client()}
 	routes, tags, err := c.Routes(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -56,7 +56,7 @@ func TestRoutesReadsRoutesAndProtectingTags(t *testing.T) {
 			t.Fatal("disabled flag lost")
 		}
 	}
-	bad := &Client{BaseURL: srv.URL, APIKey: "wrong", PluginID: "org.zoraxy.waf", HTTP: srv.Client()}
+	bad := &Client{BaseURL: srv.URL, APIKey: "wrong", PluginID: "io.github.berzionline.zoraxy.waf", HTTP: srv.Client()}
 	if _, _, err := bad.Routes(context.Background()); err == nil || !strings.Contains(err.Error(), "401") {
 		t.Fatalf("wrong key: %v", err)
 	}
@@ -73,7 +73,7 @@ func TestRoutesFallsBackToTheAddressZoraxyListensOn(t *testing.T) {
 	dead := httptest.NewServer(http.NotFoundHandler())
 	deadURL := dead.URL
 	dead.Close()
-	c := &Client{BaseURL: deadURL, Candidates: []string{deadURL, srv.URL}, APIKey: "k1", PluginID: "org.zoraxy.waf", HTTP: srv.Client()}
+	c := &Client{BaseURL: deadURL, Candidates: []string{deadURL, srv.URL}, APIKey: "k1", PluginID: "io.github.berzionline.zoraxy.waf", HTTP: srv.Client()}
 	if _, _, err := c.Routes(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -87,14 +87,14 @@ func TestRoutesFallsBackToTheAddressZoraxyListensOn(t *testing.T) {
 	// A live but unrelated service on the first address must not hide Zoraxy.
 	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("<html>other</html>")) }))
 	defer other.Close()
-	c2 := &Client{BaseURL: other.URL, Candidates: []string{other.URL, srv.URL}, APIKey: "k1", PluginID: "org.zoraxy.waf", HTTP: srv.Client()}
+	c2 := &Client{BaseURL: other.URL, Candidates: []string{other.URL, srv.URL}, APIKey: "k1", PluginID: "io.github.berzionline.zoraxy.waf", HTTP: srv.Client()}
 	if routes, _, err := c2.Routes(context.Background()); err != nil || len(routes) != 3 || c2.BaseURL != srv.URL {
 		t.Fatalf("unrelated first responder pinned: %v %s", err, c2.BaseURL)
 	}
 	// A refusal from Zoraxy says more than a later address without an answer.
 	deny := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Error(w, "no permission", 403) }))
 	defer deny.Close()
-	c3 := &Client{BaseURL: deny.URL, Candidates: []string{deny.URL, deadURL}, PluginID: "org.zoraxy.waf", HTTP: srv.Client()}
+	c3 := &Client{BaseURL: deny.URL, Candidates: []string{deny.URL, deadURL}, PluginID: "io.github.berzionline.zoraxy.waf", HTTP: srv.Client()}
 	if _, _, err := c3.Routes(context.Background()); err == nil || strings.Contains(err.Error(), "not reachable") {
 		t.Fatalf("the refusal must not turn into 'not reachable': %v", err)
 	}

@@ -125,7 +125,7 @@ func (n *Notifier) discardOutliersLocked() {
 	}
 }
 
-// pruneOutliersLocked bounds BOTH our cooldown metadata and the existing
+// pruneOutliersLocked bounds BOTH the cooldown metadata and the existing
 // lastSent map used by the outbox, including receipts loaded after restart.
 // Pending records never expire here: they wait for space in the durable queue.
 func (n *Notifier) pruneOutliersLocked(now time.Time) {

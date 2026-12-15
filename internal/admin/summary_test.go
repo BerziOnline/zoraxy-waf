@@ -152,7 +152,7 @@ func TestProtectionShowsWhatIsComing(t *testing.T) {
 	if it := got["blockstart"]; it.Label != "Starts blocking within 7 days: mm.example 8 Nov 08:07" || it.Tab != "learning" || !it.Info {
 		t.Fatalf("blockstart %+v", it)
 	}
-	if it := got["learnhold"]; it.Label != "Stays in learning until its findings are decided: auth.example 6 Nov 09:12 (2 open)" || it.Tab != "learning" || !it.Info {
+	if it := got["learnhold"]; it.Label != "Waiting for decisions before blocking: auth.example 6 Nov 09:12 (2 open)" || it.Tab != "learning" || !it.Info {
 		t.Fatalf("learnhold %+v", it)
 	}
 	if it := got["exceptions"]; it.OK || it.Label != "2 exceptions expire within 7 days" || it.Tab != "exceptions" {

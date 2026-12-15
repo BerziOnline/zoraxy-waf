@@ -2,6 +2,7 @@
 package admin
 
 import (
+	"bytes"
 	"crypto/subtle"
 	"embed"
 	"encoding/base64"
@@ -21,6 +22,7 @@ import (
 	"zoraxy-waf-plugin/internal/engine"
 	"zoraxy-waf-plugin/internal/engine/coraza"
 	"zoraxy-waf-plugin/internal/events"
+	"zoraxy-waf-plugin/internal/learning"
 	"zoraxy-waf-plugin/internal/pathscope"
 	"zoraxy-waf-plugin/internal/service"
 )
@@ -71,6 +73,9 @@ func keepMailPassword(c *config.Config, old config.Config) {
 // eventRow is an event as listed in the UI: the stored record plus the
 // derived attack category, so the table and the overview name attacks alike.
 type eventRow struct {
+	Unconfirmed bool                     `json:"unconfirmed,omitempty"`
+	Scanner     bool                     `json:"scanner,omitempty"`
+	Trusted     bool                     `json:"trusted"`
 	FieldBudget *service.FieldBudgetView `json:"field_budget,omitempty"`
 	LimitText   string                   `json:"limit_text,omitempty"`
 	events.Event
@@ -85,6 +90,7 @@ func Handler(s *service.Service) http.Handler {
 	registerCommunity(mux, s)
 	registerReports(mux, s)
 	registerLimits(mux, s)
+	decisions := registerDecisions(mux, s)
 	mux.HandleFunc("/ui/api/rule-facts", func(w http.ResponseWriter, r *http.Request) {
 		if !method(w, r, "GET") {
 			return
@@ -101,7 +107,8 @@ func Handler(s *service.Service) http.Handler {
 			return
 		}
 		c := s.Current()
-		service.JSON(w, map[string]any{"field_cost": s.History().FieldCost(), "config": publicConfig(c), "api_key_set": c.CrowdSec.APIKey != "", "capabilities": s.Capabilities(), "health": s.Health(), "stats": s.Stats(), "event_stats": s.Events().Stats(), "load_error": s.LoadError(), "event_settings_restart_required": true, "gc_percent": s.GCPercent(), "gc_start_percent": s.GCStartPercent(), "cpu_cores": runtime.GOMAXPROCS(0), "alert_stats": s.Alerts().Stats(), "setup_required": c.SetupRequired(), "learning_error": s.Learning().LoadError()})
+		strict := config.Default()
+		service.JSON(w, map[string]any{"strict_limits": map[string]string{"upload_oversize": strict.UploadOversize, "structured_oversize": strict.StructuredOversize, "url_field_overflow": strict.URLFieldOverflow, "field_overflow": strict.FieldOverflow}, "field_cost": s.History().FieldCost(), "config": publicConfig(c), "api_key_set": c.CrowdSec.APIKey != "", "capabilities": s.Capabilities(), "health": s.Health(), "stats": s.Stats(), "event_stats": s.Events().Stats(), "load_error": s.LoadError(), "event_settings_restart_required": true, "gc_percent": s.GCPercent(), "gc_start_percent": s.GCStartPercent(), "cpu_cores": runtime.GOMAXPROCS(0), "alert_stats": s.Alerts().Stats(), "setup_required": c.SetupRequired(), "learning_error": s.Learning().LoadError()})
 	})
 	mux.HandleFunc("/ui/api/summary", func(w http.ResponseWriter, r *http.Request) {
 		if !method(w, r, "GET") {
@@ -120,7 +127,12 @@ func Handler(s *service.Service) http.Handler {
 			return
 		}
 		var c config.Config
-		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
+		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+		if err != nil {
+			http.Error(w, "Invalid configuration JSON", 400)
+			return
+		}
+		dec := json.NewDecoder(bytes.NewReader(body))
 		dec.DisallowUnknownFields()
 		if err := dec.Decode(&c); err != nil {
 			http.Error(w, "Invalid configuration JSON", 400)
@@ -130,6 +142,15 @@ func Handler(s *service.Service) http.Handler {
 			http.Error(w, "Trailing configuration data", 400)
 			return
 		}
+		// A page loaded before a switch existed does not send it (a bool
+		// cannot tell "absent" from "off" after decoding).
+		var sent struct {
+			Alerts *struct {
+				FalseBlocks *bool `json:"false_blocks"`
+			} `json:"alerts"`
+		}
+		_ = json.Unmarshal(body, &sent)
+		keepFalseBlocks := sent.Alerts == nil || sent.Alerts.FalseBlocks == nil
 		saved, err := s.Apply(func(old *config.Config) error {
 			if c.Revision != old.Revision {
 				return errConflict
@@ -155,6 +176,9 @@ func Handler(s *service.Service) http.Handler {
 			if c.ExpiredExceptions == "" {
 				c.ExpiredExceptions = old.ExpiredExceptions
 			}
+			if keepFalseBlocks {
+				c.Alerts.FalseBlocks = old.Alerts.FalseBlocks
+			}
 			// The revision is owned by the service, never by the client.
 			*old = c.Clone()
 			return nil
@@ -170,6 +194,7 @@ func Handler(s *service.Service) http.Handler {
 			http.Error(w, "Configuration rejected: "+safeConfigError(err), code)
 			return
 		}
+		w.Header().Set("X-WAF-Undo-Available", strconv.FormatBool(s.CanUndo(saved.Revision)))
 		service.JSON(w, publicConfig(saved))
 	})
 	mux.HandleFunc("/ui/api/activate", func(w http.ResponseWriter, r *http.Request) {
@@ -206,7 +231,7 @@ func Handler(s *service.Service) http.Handler {
 		for _, row := range rows {
 			budgetHosts = append(budgetHosts, row.Host)
 		}
-		service.JSON(w, map[string]any{"field_budgets": s.FieldBudgetViewsForHosts(budgetHosts), "hosts": rows, "routes": info, "learning": service.SummarizeLearning(rows), "suggest_after": service.SuggestMethodAfter, "crs_methods": config.CRSMethods, "app_methods": config.AppMethods})
+		service.JSON(w, map[string]any{"maintenance_seconds": s.MaintenanceInterval().Seconds(), "field_budgets": s.FieldBudgetViewsForHosts(budgetHosts), "hosts": rows, "routes": info, "learning": service.SummarizeLearning(rows), "suggest_after": service.SuggestMethodAfter, "crs_methods": config.CRSMethods, "app_methods": config.AppMethods})
 	})
 	mux.HandleFunc("/ui/api/hosts/restart", func(w http.ResponseWriter, r *http.Request) {
 		if !method(w, r, "POST") {
@@ -244,7 +269,12 @@ func Handler(s *service.Service) http.Handler {
 			return
 		}
 		if err := s.DismissFinding(req.Host, req.Key, req.Dismissed); err != nil {
-			http.Error(w, "Finding not found", 404)
+			var graduated *service.AlreadyBlocking
+			if errors.As(err, &graduated) {
+				http.Error(w, graduated.Error(), http.StatusConflict)
+				return
+			}
+			http.Error(w, "Decision not found", 404)
 			return
 		}
 		service.JSON(w, map[string]bool{"ok": true})
@@ -278,13 +308,18 @@ func Handler(s *service.Service) http.Handler {
 			return
 		}
 		var req struct {
-			Revision uint64 `json:"revision"`
+			Revision     uint64  `json:"revision"`
+			UndoRevision *uint64 `json:"undo_revision,omitempty"`
 		}
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<10)).Decode(&req); err != nil || req.Revision == 0 {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<10)).Decode(&req); err != nil || req.Revision == 0 && req.UndoRevision == nil || req.UndoRevision != nil && (*req.UndoRevision == 0 || req.Revision != *req.UndoRevision-1) {
 			http.Error(w, "Invalid revert request", 400)
 			return
 		}
-		saved, err := s.Revert(req.Revision)
+		saved, err := s.RevertChecked(req.Revision, req.UndoRevision)
+		if errors.Is(err, service.ErrUndoChanged) {
+			http.Error(w, err.Error(), 409)
+			return
+		}
 		if err != nil {
 			code := 400
 			if errors.Is(err, engine.ErrUnsupported) {
@@ -326,12 +361,24 @@ func Handler(s *service.Service) http.Handler {
 			http.Error(w, err.Error(), 400)
 			return
 		}
-		list := s.Events().List(f)
+		var list []events.Event
+		if r.URL.Query().Get("hide_scanners") == "1" {
+			for _, ev := range decisions.read(s.Events()).rows {
+				if f.Matches(ev) && !scannerEvent(ev) {
+					list = append(list, ev)
+					if f.Limit > 0 && len(list) >= f.Limit {
+						break
+					}
+				}
+			}
+		} else {
+			list = s.Events().List(f)
+		}
 		out := make([]eventRow, 0, len(list))
 		budgets := s.FieldBudgetsForEvents(list)
 		for _, ev := range list {
 			m, _ := ev.FirstRule()
-			row := eventRow{LimitText: ev.LimitExplanation(), Event: ev, Category: ev.Category(), Where: ev.Where(), Rule: m.RuleID}
+			row := eventRow{Unconfirmed: learning.IsLocal(ev.ClientIP) && !ev.ClientIPVerified, Scanner: scannerEvent(ev), Trusted: learning.VerifiedLocalEvent(ev), LimitText: ev.LimitExplanation(), Event: ev, Category: ev.Category(), Where: ev.Where(), Rule: m.RuleID}
 			if v, ok := budgets[service.BudgetEventKey(ev)]; ok && ev.ContentClass == "structured" && ev.LimitKind() == "fields" {
 				row.FieldBudget = &v
 				row.LimitText = ev.LimitMeasurement()
@@ -400,7 +447,7 @@ func Handler(s *service.Service) http.Handler {
 			http.Error(w, "Engine does not support scoped rule exclusions", 422)
 			return
 		}
-		service.JSON(w, events.Suggest(ev))
+		service.JSON(w, events.WidenOptions(ev, decisions.read(s.Events()).rows))
 	})
 	assets, _ := fs.Sub(web, "web")
 	files := http.StripPrefix("/ui/", http.FileServer(http.FS(assets)))

@@ -6,20 +6,46 @@ import (
 	"io"
 	"net/http"
 	"zoraxy-waf-plugin/internal/config"
+	"zoraxy-waf-plugin/internal/crsplugins"
 	"zoraxy-waf-plugin/internal/engine"
 	"zoraxy-waf-plugin/internal/profiles"
 	"zoraxy-waf-plugin/internal/service"
 )
+
+// catalogueEntry tells the host page where a profile comes from: the plugin's
+// own profiles, official OWASP CRS plugins or community CRS plugins.
+type catalogueEntry struct {
+	profiles.Profile
+	Origin     string `json:"origin"`
+	Repository string `json:"repository,omitempty"`
+}
+
+func profileOrigin(p profiles.Profile) (string, string) {
+	if p.CRSPlugin == "" {
+		return "plugin", ""
+	}
+	for _, m := range crsplugins.Manifest() {
+		if m.Name == p.CRSPlugin {
+			// The CRS registry's own classification: official or 3rd-party.
+			if m.Type == "official" {
+				return "crs", m.Repository
+			}
+			return "crs-community", m.Repository
+		}
+	}
+	return "crs", ""
+}
 
 func registerProfiles(mux *http.ServeMux, s *service.Service) {
 	mux.HandleFunc("/ui/api/profiles", func(w http.ResponseWriter, r *http.Request) {
 		if !method(w, r, "GET") {
 			return
 		}
-		out := []profiles.Profile{}
+		out := []catalogueEntry{}
 		for _, p := range profiles.All() {
 			if (p.CRSPlugin == "" || s.Current().Engine == config.EngineCoraza) && s.Capabilities().RuleExclusions {
-				out = append(out, p)
+				origin, repo := profileOrigin(p)
+				out = append(out, catalogueEntry{Profile: p, Origin: origin, Repository: repo})
 			}
 		}
 		service.JSON(w, out)
@@ -83,7 +109,7 @@ func registerProfiles(mux *http.ServeMux, s *service.Service) {
 		switch req.Action {
 		case "apply":
 			if req.Source == "community" {
-				saved, err = s.ApplyCommunityProfile(req.Host, req.ID, req.CatalogueToken, req.Revision)
+				saved, err = s.ApplyCommunityProfile(req.Host, req.ID, req.CatalogueToken, req.ConfirmMethods, req.Revision)
 			} else {
 				saved, err = s.ApplyProfile(req.Host, req.ID, req.ConfirmMethods, req.Revision)
 			}

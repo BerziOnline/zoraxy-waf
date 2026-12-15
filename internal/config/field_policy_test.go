@@ -63,7 +63,7 @@ func TestFieldPolicyInheritanceAndVariants(t *testing.T) {
 	for i := 0; i < MaxFieldConfigurations; i++ {
 		c.Hosts[fmt.Sprintf("h%d.example", i)] = HostOverride{Mode: ModeInherit, MaxFields: 100 + i}
 	}
-	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "distinct") {
+	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "Use at most 8 combinations") {
 		t.Fatalf("unbounded configurations: %v", err)
 	}
 }

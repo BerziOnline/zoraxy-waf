@@ -175,6 +175,22 @@ func (f *fakeEngine) Inspect(ctx context.Context, r *engine.Request, o engine.Op
 
 // ---- tests ----
 
+func TestIncomingRouteDeterminesDefaultSiteAndWildcardProtection(t *testing.T) {
+	fe := &fakeEngine{}
+	s := newSvc(t, Options{Build: func(config.Config) (engine.Engine, error) { return fe, nil }})
+	setMode(t, s, config.ModeOff, func(c *config.Config) {
+		for _, route := range []string{"/", "*.example"} {
+			c.Hosts[route] = config.HostOverride{Mode: config.ModeReport}
+		}
+	})
+	for _, route := range []string{"/", "*.example", ""} {
+		before := fe.calls.Load()
+		r := callInspect(t, s, payload("GET", "/", "", withHost("ordinary.example", route)))
+		if r.code != 200 || (fe.calls.Load() > before) != (route != "") {
+			t.Fatalf("route %q: %d, calls %d", route, r.code, fe.calls.Load()-before)
+		}
+	}
+}
 func TestFreshInstallIsOff(t *testing.T) {
 	fe := &fakeEngine{}
 	s := newSvc(t, Options{Build: func(config.Config) (engine.Engine, error) { return fe, nil }})

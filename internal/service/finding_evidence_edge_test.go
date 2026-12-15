@@ -23,6 +23,7 @@ func TestEvidenceEdgeCases(t *testing.T) {
 	}{{"unknown value", []engine.Match{{RuleID: 942100, Targets: []string{"ARGS_NAMES:state"}}, {RuleID: 999777, Targets: []string{"ARGS:payload"}}}, false}, {"link local", []engine.Match{{RuleID: 942100, Targets: []string{"ARGS:state"}}}, true}} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := events.Event{ClientIPChecked: true, ID: "one", Time: now, Method: "GET", Path: "/flow", ClientIP: "169.254.1.2", AnomalyScore: 5, Matches: tc.matches}
+			r.ClientIPVerified = true // link-local address is the direct peer in this case
 			b, _ := json.Marshal(findingEvidence(f, []events.Event{r}))
 			var e map[string]any
 			json.Unmarshal(b, &e)
@@ -39,7 +40,7 @@ func TestEvidenceEdgeCases(t *testing.T) {
 func TestCommunityPartial(t *testing.T) {
 	h := HostStatus{AppliedProfiles: []ProfileState{{AppliedProfile: config.AppliedProfile{ID: "app"}}}}
 	f := FindingView{Finding: learning.Finding{Method: "POST", Path: "/posts", Rules: []learning.Rule{{ID: 942100, Argument: "q"}, {ID: 932125, Argument: "q"}}}}
-	cat := community.ClientStatus{CatalogueReady: true, CatalogueToken: "test", Profiles: []profiles.Profile{{ID: "app", Exceptions: []profiles.Exception{{Method: "POST", Path: "/posts", Argument: "q", Rules: []int{942100}}}}}}
+	cat := community.ClientStatus{CatalogueReady: true, CatalogueToken: "test", Profiles: []profiles.Profile{{ID: "app", Version: 1, Exceptions: []profiles.Exception{{Method: "POST", Path: "/posts", Argument: "q", Rules: []int{942100}}}}}}
 	if findingCommunity(h, f, cat) != nil {
 		t.Fatal("partial coverage advertised as whole finding")
 	}

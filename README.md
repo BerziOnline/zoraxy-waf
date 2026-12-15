@@ -41,10 +41,12 @@ Until both are in a Zoraxy release, build Zoraxy from the branch [`pr/sniff-body
 
 ## Install
 
-1. Download `zoraxy-waf-plugin` (Linux, amd64) from the [releases page](https://github.com/BerziOnline/zoraxy-waf/releases) and compare it with `SHA256SUMS` there (or build it, see below).
+1. Download `zoraxy-waf-plugin` (Linux, amd64) from the [releases page](https://github.com/BerziOnline/zoraxy-waf/releases) and compare it with `SHA256SUMS` there (or build it, see below). Other Linux platforms: `waf_linux_arm64`, `waf_linux_arm`, `waf_linux_386`, `waf_linux_riscv64`, `waf_linux_mipsle`.
 2. Put it into `<zoraxy>/plugins/zoraxy-waf/zoraxy-waf-plugin` and make it executable.
 3. Enable **Zoraxy WAF** in Plugin Manager and open it from the sidebar.
 4. Start the learning period on the overview. Resolve open findings on the *Learning* tab (allow a method, add an exception, or mark it as an attack); each host then blocks on its own.
+
+Updating from 0.4.0: the plugin ID changed to `io.github.berzionline.zoraxy.waf`. Replace the binary, restart Zoraxy, then add **Zoraxy WAF** to your route tag again in Plugin Manager – until then no traffic goes through the WAF. Settings, exceptions and history stay when the new binary replaces the old one in the same plugin folder.
 
 Everything is configured in the plugin UI (authenticated Zoraxy session, CSRF-checked). State lives in `<plugin dir>/data/`: config, change history, 30-day counters and redacted events (no bodies, passwords or cookie values).
 
@@ -62,7 +64,7 @@ Coraza and the OWASP Core Rule Set are Go dependencies pinned in `go.mod` (the v
 
 Profiles suggest app methods and curated rule exceptions from repeated login-bearing traffic and read-only route hints. Nothing is applied automatically. **Review profile** lists the changes; **Apply profile** makes one audited save. A manual selector is available in Hosts.
 
-Mattermost includes field-scoped exceptions from observed false positives, Immich one for its mobile app's version check; authentik currently changes methods only. JSON exceptions get an expiry of one year, use the expiry alerts, and stay editable: a changed or removed line shows the profile as **modified**, a changed expiry does not. When a profile is applied again or updated, every line the host already has keeps its expiry (the date you set, or never); new lines and lines past their date get one year, and the review shows each. Removing a profile keeps method changes. Official CRS profiles are Coraza-only and exact-host scoped; [available packages and version handling](docs/SERVICE-PROFILES.md).
+Mattermost includes field-scoped exceptions from observed false positives, Immich ones for its mobile app's version check and the web ZIP download; authentik currently changes methods only. JSON exceptions get an expiry of one year, use the expiry alerts, and stay editable: a changed or removed line shows the profile as **modified**, a changed expiry does not. When a profile is applied again or updated, every line the host already has keeps its expiry (the date you set, or never); new lines and lines past their date get one year, and the review shows each. Removing a profile keeps method changes. Bundled CRS profiles (official and third-party) are Coraza-only and exact-host scoped; [available packages and version handling](docs/SERVICE-PROFILES.md).
 
 To add a profile, open a pull request with `profiles/<service>.json`, generic detection hints and redacted false-positive evidence. Every exception requires a method, narrow path, named field and reason; only protocol rules (920xxx) on one exact GET path may cover the whole request. The Go security gate sends command injection, PHP, remote file inclusion, SQLi, XSS and traversal payloads through every exception field. Each excluded rule must belong to the attack class its exception names, and the other classes must still block. Complete loss of a class requires an explicit `accepted_blind_spot` reason and review.
 
@@ -74,7 +76,7 @@ To add a profile, open a pull request with `profiles/<service>.json`, generic de
 ## Good to know
 
 - Failure policy defaults to fail-open; choose fail-closed per host where traffic must be rejected when inspection fails. The core keeps the last approved policy across plugin crashes and restarts.
-- Body inspection is bounded (prefix size and timeout are settings). Longer bodies are inspected up to the limit and let through with partial coverage; rejecting them instead is a setting. Zoraxy reads the prefix size when it starts: after raising it, restart Zoraxy (the overview reminds you).
+- Body inspection is bounded (prefix size and timeout are settings). On new installs longer bodies (structured data and uploads) are rejected while a host blocks; for upload paths you choose, the start is inspected and the rest let through with partial coverage. Installs from before keep their setting. Zoraxy reads the prefix size when it starts: after raising it, restart Zoraxy (the overview reminds you).
 - A finding is *open* when the requests the rules would block carried a login (cookie, Authorization or a token header) – most likely from one of your users. Findings without a login are treated as scanners and do not hold a host back. Only header names are used for this, never values.
 - Learning, methods and findings work per hostname, the identity Zoraxy's dynamic capture hands to plugins (it sends no route ID). An alias learns on its own.
 - The host list needs the plugin's read-only API permission; Zoraxy hands over only its port, so the plugin tries loopback first and then this machine's own addresses (for a web UI bound to one LAN address). Zoraxy reads plugin permissions only when it starts, so restart Zoraxy once after installing or updating the plugin; until then the list shows hosts from traffic.

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Refresh pinned official CRS plugins; review new pins and profile versions separately."""
+"""Refresh pinned CRS plugins; review new pins and profile versions separately."""
 import argparse
 import io
 import json
@@ -9,6 +9,11 @@ import tarfile
 import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1] / "internal" / "crsplugins"
+THIRD_PARTY_REPOSITORIES = frozenset({
+    "https://github.com/davidscarth/plex-rule-exclusions-plugin",
+    "https://github.com/eilandert/vimbadmin-crs-plugin",
+})
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -20,8 +25,11 @@ def main():
         if not plugin["shipped"]:
             continue
         repo, commit = plugin["repository"], plugin["commit"]
-        if not re.fullmatch(r"https://github.com/coreruleset/[a-z0-9-]+-plugin", repo) or not re.fullmatch(r"[0-9a-f]{40}", commit):
-            raise ValueError("Only pinned official coreruleset repositories are allowed")
+        kind = plugin["type"]
+        official = kind == "official" and re.fullmatch(r"https://github.com/coreruleset/[a-z0-9-]+-plugin", repo)
+        third_party = kind == "3rd-party" and repo in THIRD_PARTY_REPOSITORIES
+        if not (official or third_party) or not re.fullmatch(r"[0-9a-f]{40}", commit):
+            raise ValueError("Only pinned official or explicitly allowlisted CRS repositories are allowed")
         archive = urllib.request.urlopen("https://codeload.github.com/" + repo.removeprefix("https://github.com/") + "/tar.gz/" + commit, timeout=60).read()
         with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tar:
             members = {str(PurePosixPath(*PurePosixPath(m.name).parts[1:])): m for m in tar.getmembers() if m.isfile()}

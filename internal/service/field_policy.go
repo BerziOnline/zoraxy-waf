@@ -43,6 +43,12 @@ func (s *Service) reportLimit(e config.Effective, p wire.InspectPayload, in limi
 			reason = "body_fields"
 		}
 	}
+	if reason == "body_wait" {
+		count, policy = in.BodyBytes, e.StructuredOversize
+		if in.ContentClass == "upload" {
+			policy = e.UploadOversize
+		}
+	}
 	if reason == "body" {
 		count, limit, policy = in.BodyBytes, e.MaxBodyKB*1024, e.StructuredOversize
 		if in.ContentClass == "upload" {
@@ -79,6 +85,7 @@ func (s *Service) recordEarlyLimit(snap *snapshot, e config.Effective, p wire.In
 	fields, text := snap.cfg.QoSClassification()
 	ev.Lane = classifyQoS(p, fields, text).String()
 	ev.ClientIPChecked = p.ClientIPChecked
+	ev.ClientIPVerified = p.ClientIPVerified
 	ev.Time = s.opts.Now().UTC()
 	ev.Engine = snap.cfg.Engine
 	ev.RuleSet = snap.ruleSet

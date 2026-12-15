@@ -47,7 +47,8 @@ func TestApplyProfileResolvesGroupedFindings(t *testing.T) {
 		t.Fatalf("profile must resolve exactly two grouped findings: %+v", status(t, s, host))
 	}
 	for _, e := range c.Exceptions {
-		if e.Source != mattermostSource(t) || e.Argument == "" || e.ExpiresAt.Sub(e.CreatedAt) != config.DefaultExceptionLife {
+		// Only a safe protocol variant (a content-type label, the content still checked) may name no field.
+		if e.Source != mattermostSource(t) || e.Argument == "" && e.Protocol == "" || e.ExpiresAt.Sub(e.CreatedAt) != config.DefaultExceptionLife {
 			t.Fatal(e)
 		}
 	}

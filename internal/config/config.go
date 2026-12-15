@@ -138,6 +138,7 @@ type LearningSettings struct {
 }
 
 type Exception struct {
+	ExactHost  bool   `json:"exact_host,omitempty"`  // Manual legacy rules also match route IDs; event decisions do not.
 	PathSyntax int    `json:"path_syntax,omitempty"` // persisted opt-in for interior placeholders
 	Protocol   string `json:"protocol,omitempty"`
 	MediaType  string `json:"media_type,omitempty"`
@@ -236,7 +237,7 @@ func Default() Config {
 		Engine:             EngineCoraza,
 		Mode:               ModeOff,
 		InvertFailureHosts: []string{},
-		MaxBodyKB:          64, // MEASUREMENTS.md: worst 128 KiB value p95 1481.003 ms
+		MaxBodyKB:          64, // larger bodies make single worst-case requests slow to inspect
 		MaxFields:          FieldLimit,
 		FieldOverflow:      FieldOverflowBlock,
 		URLFieldOverflow:   URLFieldOverflowBlock,
@@ -753,7 +754,7 @@ func (e Exception) MatchesScope(host, routeID, method, path string) bool {
 	}
 	// Profile exceptions were reviewed for one exact host; they never extend
 	// to other names of the same route.
-	if e.Source != "" && e.Host != CanonicalHost(host) {
+	if (e.ExactHost || e.Source != "") && e.Host != CanonicalHost(host) {
 		return false
 	}
 	if e.Host != strings.ToLower(routeID) && e.Host != CanonicalHost(host) {

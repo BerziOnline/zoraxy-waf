@@ -23,20 +23,20 @@ const fixture=spawn('python3',[join(__dirname,'ui_fixture.py')],{env:{...process
  await p.locator('#setup-form button[type="submit"]').click();await p.locator('.inline-notice').filter({hasText:'Learning started'}).waitFor();
  const cfg=()=>p.evaluate(async()=> (await (await fetch('api/state')).json()).config);
  async function save(form){const response=top.waitForResponse(r=>r.url().includes('/api/config')&&r.request().method()==='PUT');await p.locator(form+' button[type="submit"]').click();const r=await response;assert.equal(r.status(),200,await r.text());await p.waitForFunction(sel=>!document.querySelector(sel+' button[type="submit"]').disabled,form);}
- await p.locator('[data-tab="settings"]').click();await p.locator('#settings details.advanced > summary').filter({hasText:/^Advanced$/}).click();
+ await p.locator('[data-tab="settings"]').click();await p.locator('#settings-menu [data-settings="advanced"]').click();
  if(legacy){assert.equal((await cfg()).field_overflow,'prefix_notify');assert.equal((await cfg()).url_field_overflow,'prefix');}
  else {assert.equal((await cfg()).field_overflow,'block_notify');assert.equal((await cfg()).url_field_overflow,'block');}
  await p.locator('#max-fields').fill('2500');await p.locator('#field-overflow').selectOption('prefix_notify');
  assert.match(await p.locator('#fields-impact').textContent(),/notifications are off/);await save('#settings-form');assert.equal((await cfg()).max_fields,2500);
  await p.locator('#field-policy-settings').screenshot({path:join(out,'global-fields.png')});
- await p.locator('[data-tab="hosts"]').click();await p.locator('#host-add').click();await p.locator('#host-key').fill('bulk.example');await p.locator('#host-mode').selectOption('block');await p.locator('#host-max-fields').fill('4800');await p.locator('#host-field-overflow').selectOption('block_notify');
- assert.match(await p.locator('#host-fields-impact').textContent(),/4800.*400/);await save('#host-form');assert.equal((await cfg()).hosts['bulk.example'].max_fields,4800);assert.equal((await cfg()).hosts['bulk.example'].field_overflow,'block_notify');
+ await p.locator('[data-tab="hosts"]').click();await p.locator('#host-list [data-host="api.example"]').locator('.host-link').click();await p.locator('#host-mode').selectOption('block');await p.locator('#host-advanced > summary').click();await p.locator('#host-max-fields').fill('4800');await p.locator('#host-field-overflow').selectOption('block_notify');
+ assert.match(await p.locator('#host-fields-impact').textContent(),/4800.*400/);await save('#host-form');assert.equal((await cfg()).hosts['api.example'].max_fields,4800);assert.equal((await cfg()).hosts['api.example'].field_overflow,'block_notify');
  await p.locator('#host-field-policy').screenshot({path:join(out,'host-fields.png')});
- await p.locator('#host-max-fields').fill('');await p.locator('#host-field-overflow').selectOption('');await save('#host-form');assert.equal((await cfg()).hosts['bulk.example'].max_fields||0,0);assert.equal((await cfg()).hosts['bulk.example'].field_overflow||'','');
+ await p.locator('#host-max-fields').fill('');await p.locator('#host-field-overflow').selectOption('');await save('#host-form');assert.equal((await cfg()).hosts['api.example'].max_fields||0,0);assert.equal((await cfg()).hosts['api.example'].field_overflow||'','');
  assert.match(await p.locator('#host-fields-impact').textContent(),/2500/);
- await p.locator('[data-tab="exceptions"]').click();await p.locator('#exception-add').click();await p.locator('#exception-rule').fill('200005');await p.locator('#exception-host').fill('bulk.example');await p.locator('#exception-path').fill('/bulk');
+ await p.locator('[data-tab="exceptions"]').click();await p.locator('#exception-add').click();await p.locator('#exception-rule').fill('200005');await p.locator('#exception-host').fill('api.example');await p.locator('#exception-path').fill('/bulk');
  assert.match(await p.locator('#exception-scope').textContent(),/2500 fields per source/);assert.match(await p.locator('#exception-scope').textContent(),/other rules and body limits still apply/);
- await p.locator('#exception-cancel').click();await p.locator('[data-tab="settings"]').click();
+ await p.locator('#exception-cancel').click();await p.locator('[data-tab="settings"]').click();await p.locator('#settings-menu [data-settings="advanced"]').click();
  await p.locator('#max-fields').fill('10001');assert.equal(await p.locator('#max-fields').evaluate(e=>e.checkValidity()),false);await p.locator('#max-fields').fill('2500');
  await top.setViewportSize({width:390,height:844});await p.locator('#field-policy-settings').scrollIntoViewIfNeeded();await p.locator('#field-policy-settings').screenshot({path:join(out,'global-fields-mobile.png')});
  const overflow=await p.evaluate(()=>document.documentElement.scrollWidth-window.innerWidth);assert.ok(overflow<=0,'mobile horizontal overflow '+overflow);assert.deepEqual(errors,[]);

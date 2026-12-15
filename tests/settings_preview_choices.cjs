@@ -1,0 +1,8 @@
+'use strict';
+const assert=require('node:assert/strict');
+module.exports=async({top,p,read})=>{
+ await p.locator('[data-tab="settings"]').click();const check=p.locator('#max-body'),save=p.locator('#settings-form button[type=submit]'),before=await read();await p.locator('#settings-menu [data-settings="advanced"]').click();await check.selectOption('16');const url='**/api/global-limit-impact';let code=409,msg='Settings changed. Reload before reviewing these requests.',calls=0,release,entered;const pending=new Promise(r=>entered=r),hold=new Promise(r=>release=r);
+ await top.route(url,async r=>{calls++;entered();await hold;await r.fulfill({status:code,body:msg});});
+ try{await save.click();await pending;try{assert.ok(await save.isDisabled(),'disable submit during preview');await save.evaluate(n=>n.click());}finally{release();}await p.locator('#ask[open]').waitFor();assert.equal(calls,1);assert.equal(await p.locator('#ask-ok').innerText(),'Reload');assert.ok(await p.locator('#ask-cancel').isHidden());await Promise.all([p.waitForNavigation({waitUntil:'domcontentloaded'}),p.locator('#ask-ok').click()]);await p.locator('#notice').waitFor({state:'hidden'});await p.locator('[data-tab="settings"]').click();await p.locator('#settings-menu [data-settings="advanced"]').click();await p.waitForFunction(()=>document.querySelector('#max-body').value==='64');assert.equal((await read()).revision,before.revision);code=503;msg='Temporarily unavailable';await check.selectOption('16');await save.click();await p.locator('#settings-form .inline-notice.negative').filter({hasText:msg}).waitFor();assert.deepEqual(await read(),before);
+ }finally{release();await top.unroute(url);}
+};

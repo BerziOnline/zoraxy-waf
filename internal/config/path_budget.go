@@ -15,28 +15,29 @@ const MaxPathBudgets = 1000
 // limits inherit at zero. Actions inherit at empty. Native Coraza currently
 // requires equal effective URL/body caps; validation refuses unequal values.
 type PathBudget struct {
-	ID               string    `json:"id"`
-	Host             string    `json:"host"`
-	Method           string    `json:"method"`
-	Path             string    `json:"path"`
-	URLMaxFields     int       `json:"url_max_fields"`
-	BodyMaxFields    int       `json:"body_max_fields"`
-	URLFieldOverflow string    `json:"url_field_overflow,omitempty"`
-	FieldOverflow    string    `json:"field_overflow,omitempty"`
-	OversizeAction   string    `json:"oversize_action,omitempty"`
-	CreatedAt        time.Time `json:"created_at"`
-	ExpiresAt        time.Time `json:"expires_at,omitzero"`
-	NoExpiry         bool      `json:"no_expiry,omitempty"`
+	ID                 string    `json:"id"`
+	Host               string    `json:"host"`
+	Method             string    `json:"method"`
+	Path               string    `json:"path"`
+	URLMaxFields       int       `json:"url_max_fields"`
+	BodyMaxFields      int       `json:"body_max_fields"`
+	URLFieldOverflow   string    `json:"url_field_overflow,omitempty"`
+	FieldOverflow      string    `json:"field_overflow,omitempty"`
+	StructuredOversize string    `json:"structured_oversize,omitempty"`
+	UploadOversize     string    `json:"upload_oversize,omitempty"`
+	CreatedAt          time.Time `json:"created_at"`
+	ExpiresAt          time.Time `json:"expires_at,omitzero"`
+	NoExpiry           bool      `json:"no_expiry,omitempty"`
 }
 
 func (p PathBudget) loosens() bool {
-	return p.URLFieldOverflow == URLFieldOverflowPrefix || p.FieldOverflow == FieldOverflowPrefix || p.OversizeAction == OversizePrefix
+	return p.URLFieldOverflow == URLFieldOverflowPrefix || p.FieldOverflow == FieldOverflowPrefix || p.StructuredOversize == OversizePrefix || p.UploadOversize == OversizePrefix
 }
 
 // Expiry is the review date, with the same one-year offer as exceptions.
-// Raising counts alone does not expire. NoExpiry explicitly opts out.
+// Old count-only settings keep their unlimited lifetime unless explicitly dated.
 func (p PathBudget) Expiry() time.Time {
-	if !p.loosens() || p.NoExpiry {
+	if p.NoExpiry || !p.loosens() && p.ExpiresAt.IsZero() {
 		return time.Time{}
 	}
 	if !p.ExpiresAt.IsZero() {
@@ -96,14 +97,19 @@ func (c Config) validatePathBudgets() error {
 		if err := validateLimitActions(p.URLFieldOverflow, "", ""); err != nil {
 			return fmt.Errorf("path budget %q: %w", p.ID, err)
 		}
-		if p.OversizeAction != "" && p.OversizeAction != OversizeReject && p.OversizeAction != OversizePrefix {
-			return fmt.Errorf("path budget %q: oversize_action must be reject or prefix", p.ID)
+		for _, action := range []string{p.StructuredOversize, p.UploadOversize} {
+			if action != "" && action != OversizeReject && action != OversizePrefix {
+				return fmt.Errorf("address %q: choose reject or prefix for large requests", p.Path)
+			}
 		}
-		if p.CreatedAt.IsZero() || p.CreatedAt.Year() < 1 || p.CreatedAt.Year() > 9999 || p.NoExpiry && !p.ExpiresAt.IsZero() || !p.ExpiresAt.IsZero() && (!p.ExpiresAt.After(p.CreatedAt) || p.ExpiresAt.Year() > 9999) {
+		if !p.ExpiresAt.IsZero() && !p.ExpiresAt.After(p.CreatedAt) {
+			return fmt.Errorf("Choose a review date after the setting was created.")
+		}
+		if p.CreatedAt.IsZero() || p.CreatedAt.Year() < 1 || p.CreatedAt.Year() > 9999 || p.NoExpiry && !p.ExpiresAt.IsZero() || p.ExpiresAt.Year() > 9999 {
 			return fmt.Errorf("path budget %q: invalid created_at/expiry", p.ID)
 		}
-		if !p.loosens() && !p.ExpiresAt.IsZero() {
-			return fmt.Errorf("path budget %q: raised limits do not expire", p.ID)
+		if !p.loosens() && !p.ExpiresAt.IsZero() && p.BodyMaxFields == 0 && p.URLMaxFields == 0 {
+			return fmt.Errorf("path budget %q: no raised field limit to review", p.ID)
 		}
 		if date := p.Expiry(); !date.IsZero() && date.Year() > 9999 {
 			return fmt.Errorf("path budget %q: default expiry out of range", p.ID)
@@ -117,12 +123,12 @@ func (c Config) validatePathBudgets() error {
 				url = p.URLMaxFields
 			}
 			if body != url {
-				return fmt.Errorf("path budget %q: Coraza requires equal effective URL/body field limits; independent caps are unsupported", p.ID)
+				return fmt.Errorf("Edit the address setting: URL and body field limits must be equal (%s %s).", p.Method, strings.ReplaceAll(p.Path, "{id}", "(any ID)"))
 			}
 		}
 		for _, other := range c.PathBudgets[:i] {
 			if p.Host == other.Host && p.Method == other.Method && pathSpecificity(p.Path) == pathSpecificity(other.Path) && pathsOverlap(p.Path, other.Path) {
-				return fmt.Errorf("path budgets %q and %q overlap at equal specificity", p.ID, other.ID)
+				return fmt.Errorf("address settings for %s %s overlap. Edit the existing setting or choose a more specific address.", p.Method, strings.ReplaceAll(p.Path, "{id}", "(any ID)"))
 			}
 		}
 	}
@@ -206,9 +212,11 @@ func (c Config) EffectiveRequest(host, route, method, path string, now time.Time
 	if p.FieldOverflow != "" {
 		e.FieldOverflow = p.FieldOverflow
 	}
-	if p.OversizeAction != "" {
-		e.StructuredOversize = p.OversizeAction
-		e.UploadOversize = p.OversizeAction
+	if p.StructuredOversize != "" {
+		e.StructuredOversize = p.StructuredOversize
+	}
+	if p.UploadOversize != "" {
+		e.UploadOversize = p.UploadOversize
 	}
 	return e
 }

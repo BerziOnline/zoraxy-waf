@@ -41,6 +41,11 @@ func TestIgnoredSources(t *testing.T) {
 	f := learning.Finding{Method: "POST", Path: "/api", FirstSeen: now, LastSeen: now, Rules: []learning.Rule{{ID: 942100}}}
 	ev := events.Event{ClientIPChecked: true, Time: now, Method: f.Method, Path: f.Path, ClientIP: "192.168.1.20", AnomalyScore: 5, Matches: []engine.Match{{RuleID: 942100, Targets: []string{"ARGS:q"}}}}
 	normal := findingEvidence(f, []events.Event{ev})
+	if normal.AppSamples != 0 {
+		t.Fatal("legacy address alone looks app-like")
+	}
+	ev.ClientIPVerified = true
+	normal = findingEvidence(f, []events.Event{ev})
 	ignored := findingEvidence(f, []events.Event{ev}, true)
 	if normal.AppSamples != 1 || ignored.AppSamples != 0 || ignored.AttackSamples != 1 {
 		t.Fatal("ignored private source must not look app-like", normal, ignored)

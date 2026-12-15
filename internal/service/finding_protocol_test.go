@@ -38,6 +38,13 @@ func TestClientEvidence(t *testing.T) {
 		rows = append(rows, events.Event{ClientIPChecked: true, Time: now, Method: f.Method, Path: f.Path, ClientIP: ip, Matches: []engine.Match{{RuleID: 942100, Targets: []string{"ARGS:q"}}}})
 	}
 	e := findingEvidence(f, rows)
+	if e.LocalClients != 0 || e.LocalSamples != 0 {
+		t.Fatal("old events lack peer verification", e)
+	}
+	for i := range rows {
+		rows[i].ClientIPVerified = true
+	}
+	e = findingEvidence(f, rows)
 	if e.Clients != 1 || e.LocalClients != 1 || e.Samples != 2 {
 		t.Fatal(e)
 	}

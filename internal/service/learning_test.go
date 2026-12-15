@@ -279,6 +279,19 @@ func TestLearningRecordSurvivesRestart(t *testing.T) {
 	}
 }
 
+func TestRestartingAliasLearningKeepsRouteProtection(t *testing.T) {
+	s, _ := learningService(t, 7)
+	s.routes.list = []zoraxy.Route{{Host: "app.example", Aliases: []string{"mobile.example"}}}
+	setMode(t, s, config.ModeBlock, func(c *config.Config) {
+		c.Hosts["app.example"] = config.HostOverride{Mode: config.ModeBlock, MaxBodyKB: 48, StructuredOversize: "legacy", Methods: []string{"PATCH"}}
+	})
+	c, err := s.RestartLearning("mobile.example")
+	h := c.Hosts["mobile.example"]
+	if err != nil || h.Mode != config.ModeLearn || h.MaxBodyKB != 48 || h.StructuredOversize != "legacy" || len(h.Methods) != 1 {
+		t.Fatalf("alias: %+v, %v", h, err)
+	}
+}
+
 type fakeRoutes struct {
 	routes []zoraxy.Route
 	tags   []string
@@ -332,7 +345,7 @@ func TestHostListFollowsZoraxyRoutes(t *testing.T) {
 	}
 }
 
-// Review findings: restart cannot bypass activation and resets atomically;
+// Restart cannot bypass activation and resets atomically;
 // grouped findings need a covering exception; login is judged on all headers.
 func TestRestartNeedsActivationAndStartsAFreshPeriodAtOnce(t *testing.T) {
 	fresh := newSvc(t, Options{MaintenanceEvery: -1})

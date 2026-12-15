@@ -65,7 +65,20 @@ type ClientStatus struct {
 	VerifiedAt       int64              `json:"verified_at"`
 	ExpiresAt        int64              `json:"expires_at"`
 	Profiles         []profiles.Profile `json:"profiles"`
+	// What this build can apply from the catalogue (OfferedProfile), one per app.
+	Offers []Offer `json:"offers"`
 }
+
+// Offer is one app update the verified catalogue offers to this plugin build.
+type Offer struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Version int    `json:"version"`
+}
+
+// The plugin fetches the catalogue on its own: shortly after the start, then
+// twice a day; after a failed fetch again within the hour. Variables for tests.
+var catalogueFirstFetch, catalogueEvery, catalogueRetry = 2 * time.Minute, 12 * time.Hour, time.Hour
 
 type Client struct {
 	mu        sync.Mutex
@@ -88,7 +101,7 @@ type Client struct {
 // OpenClient starts one bounded sender. A nil setting does not create state or
 // make network calls. Transport is an embedding/test option, never JSON input.
 func OpenClient(dir string, o *OperatorSettings, transport http.RoundTripper) *Client {
-	c := &Client{status: ClientStatus{Disclosure: Disclosure, Entries: []QueueEntry{}, Profiles: []profiles.Profile{}}}
+	c := &Client{status: ClientStatus{Disclosure: Disclosure, Entries: []QueueEntry{}, Profiles: []profiles.Profile{}, Offers: []Offer{}}}
 	if o == nil {
 		c.status.Error = "Community is not configured by the operator."
 		return c
@@ -145,11 +158,17 @@ func OpenClient(dir string, o *OperatorSettings, transport http.RoundTripper) *C
 	}
 	c.http = &http.Client{Transport: transport, Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	c.status.Configured = true
+	ctx, cancel := context.WithCancel(context.Background())
+	var loops sync.WaitGroup
+	c.cancel, c.done = cancel, make(chan struct{})
+	if c.verifier != nil {
+		loops.Add(1)
+		go func() { defer loops.Done(); c.catalogueLoop(ctx) }()
+	}
 	if c.q != nil {
-		ctx, cancel := context.WithCancel(context.Background())
-		c.cancel, c.done = cancel, make(chan struct{})
+		loops.Add(1)
 		go func() {
-			defer close(c.done)
+			defer loops.Done()
 			ticker := time.NewTicker(2 * time.Second)
 			defer ticker.Stop()
 			for {
@@ -167,6 +186,7 @@ func OpenClient(dir string, o *OperatorSettings, transport http.RoundTripper) *C
 			}
 		}()
 	}
+	go func() { loops.Wait(); close(c.done) }() // after every Add: Close joins all loops
 	return c
 }
 func (c *Client) recordDeliveryError(err error) {
@@ -204,7 +224,7 @@ func (c *Client) Status() ClientStatus {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	s := c.status
-	s.Entries, s.Profiles = []QueueEntry{}, []profiles.Profile{}
+	s.Entries, s.Profiles, s.Offers = []QueueEntry{}, []profiles.Profile{}, []Offer{}
 	if c.q != nil {
 		s.Enabled = c.q.Enabled()
 		s.ShieldNotice, s.Entries = c.q.ShieldStatus()
@@ -220,6 +240,11 @@ func (c *Client) Status() ClientStatus {
 		var cat Catalogue
 		if strictJSON(c.payload, &cat, MaxCatalogueBytes) == nil {
 			s.Profiles = cat.Profiles
+			for _, p := range cat.Profiles {
+				if o, ok := OfferedProfile(p); ok {
+					s.Offers = append(s.Offers, Offer{ID: o.ID, Name: o.Name, Version: o.Version})
+				}
+			}
 		}
 	}
 	s.Services = shieldServices(s.Profiles)
@@ -247,7 +272,28 @@ func (c *Client) Consent(enabled bool) error {
 
 // Refresh never applies policy. Failure invalidates availability, not the last
 // verified timestamp. No disk payload cache claims a fresh verification on restart.
-func (c *Client) Refresh(ctx context.Context) error {
+func (c *Client) Refresh(ctx context.Context) error { return c.refresh(ctx, false) }
+
+// catalogueLoop fetches without a button press so that updates reach To do.
+// Unlike a manual check, a failed automatic fetch keeps a catalogue that is
+// still within its signed lifetime (Status drops it once it expires).
+func (c *Client) catalogueLoop(ctx context.Context) {
+	wait := catalogueFirstFetch
+	for {
+		t := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return
+		case <-t.C:
+		}
+		wait = catalogueEvery
+		if err := c.refresh(ctx, true); err != nil {
+			wait = catalogueRetry
+		}
+	}
+}
+func (c *Client) refresh(ctx context.Context, automatic bool) error {
 	c.fetchMu.Lock()
 	defer c.fetchMu.Unlock()
 	c.mu.Lock()
@@ -255,33 +301,61 @@ func (c *Client) Refresh(ctx context.Context) error {
 		c.mu.Unlock()
 		return ErrUnavailable
 	}
-	c.status.CatalogueReady = false
+	valid := c.status.CatalogueReady && time.Now().Unix() < c.status.ExpiresAt
+	keep := automatic && valid
+	if !automatic {
+		c.status.CatalogueReady = false
+	}
 	c.mu.Unlock()
+	failed := func() error {
+		if keep {
+			return ErrUnavailable
+		}
+		if automatic {
+			c.mu.Lock()
+			c.status.CatalogueReady = false
+			c.mu.Unlock()
+		}
+		return c.fetchFailed()
+	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, "GET", c.settings.CatalogueURL, nil)
 	if err != nil {
-		return c.fetchFailed()
+		return failed()
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", "waf-community-client/1")
 	res, err := c.http.Do(req)
 	if err != nil {
-		return c.fetchFailed()
+		return failed()
 	}
 	defer res.Body.Close()
+	if res.StatusCode == 404 {
+		// Nothing published (yet): the normal state before the first community
+		// update, not a failure. A catalogue verified earlier stays until it
+		// expires, after a manual check too.
+		c.mu.Lock()
+		c.status.CatalogueReady, c.status.Error = valid, ""
+		c.mu.Unlock()
+		return nil
+	}
 	if res.StatusCode != 200 || res.ContentLength > MaxCatalogueBytes {
-		return c.fetchFailed()
+		return failed()
 	}
 	b, err := io.ReadAll(io.LimitReader(res.Body, MaxCatalogueBytes+1))
 	sig, sigErr := base64.StdEncoding.DecodeString(res.Header.Get("X-WAF-Catalogue-Signature"))
 	if err != nil || sigErr != nil || len(b) > MaxCatalogueBytes {
-		return c.fetchFailed()
+		return failed()
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	cat, err := c.verifier.VerifyAndRemember(b, res.Header.Get("X-WAF-Catalogue-Key"), sig)
 	if err != nil {
+		if keep {
+			return ErrCatalogue // the verified catalogue stays until it expires
+		}
+		c.status.CatalogueReady = false
 		c.status.Error = "Catalogue verification failed; no update is available to apply."
 		return ErrCatalogue
 	}

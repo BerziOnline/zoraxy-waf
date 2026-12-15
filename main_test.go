@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"encoding/json"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"testing"
 
 	"zoraxy-waf-plugin/internal/config"
@@ -92,5 +95,31 @@ func TestRoutesSeparateCoreUIAndTermination(t *testing.T) {
 	}
 	if c := request("/ui/term", "127.0.0.1:18000", "", ""); c != 200 || !stopped {
 		t.Fatal("core termination", c)
+	}
+}
+
+// The Zoraxy plugin store reads .introspect and .releaseurl from the root of
+// the default branch: they must describe exactly this build, or the store
+// shows a stale version and never offers the update.
+func TestStoreFilesMatchThePlugin(t *testing.T) {
+	b, err := os.ReadFile(".introspect")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var file, want any
+	if err := json.Unmarshal(b, &file); err != nil {
+		t.Fatal(err)
+	}
+	w, _ := json.Marshal(introspect(config.Default().SniffBodyKB()))
+	_ = json.Unmarshal(w, &want)
+	if !reflect.DeepEqual(file, want) {
+		t.Fatalf(".introspect differs from the plugin's own introspection; regenerate it with: go run -tags no_fs_access . -introspect\nfile: %s\nwant: %s", b, w)
+	}
+	r, err := os.ReadFile(".releaseurl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimSpace(string(r)); got != introspect(0).URL+"/releases/latest/download" {
+		t.Fatalf(".releaseurl %q does not point at this repository's latest release", got)
 	}
 }

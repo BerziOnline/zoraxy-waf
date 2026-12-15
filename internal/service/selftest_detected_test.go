@@ -103,7 +103,7 @@ func TestRealLimitDeliveries(t *testing.T) {
 				c.MaxBodyKB = 1
 				c.UploadOversize = "reject"
 				c.StructuredOversize = "reject"
-				c.PathBudgets = []config.PathBudget{{ID: "upload", Host: "app.example", Method: "POST", Path: "/upload", OversizeAction: tc.policy, CreatedAt: s.Now()}}
+				c.PathBudgets = []config.PathBudget{{ID: "upload", Host: "app.example", Method: "POST", Path: "/upload", StructuredOversize: tc.policy, UploadOversize: tc.policy, CreatedAt: s.Now()}}
 				c.Alerts.Enabled = true
 				c.Alerts.EngineHealth = false
 				c.Alerts.BurstCount = 1

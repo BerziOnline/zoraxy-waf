@@ -39,6 +39,12 @@ func (s *Store) RecordLimit(host string, ev events.Event) {
 		h.Findings[key] = f
 	}
 	f.Count++
+	if IsLocalEvent(ev) {
+		f.Local++
+	}
+	if VerifiedLocalEvent(ev) {
+		f.VerifiedLocal++
+	}
 	f.LastSeen = ev.Time
 	f.Example = ev.Path
 	f.EventID = ev.ID
@@ -48,7 +54,10 @@ func (s *Store) RecordLimit(host string, ev events.Event) {
 	if ev.CountsIncomplete {
 		bodyBytes++
 	} // lower bound proves a captured prefix was incomplete
-	f.MaxBodyBytes = max(f.MaxBodyBytes, bodyBytes)
+	if bodyBytes >= f.MaxBodyBytes {
+		f.MaxBodyBytes = bodyBytes
+		f.BodyLimitBytes = ev.BodyLimitBytes
+	}
 	f.CountsIncomplete = f.CountsIncomplete || ev.CountsIncomplete
 	if f.ContentClass != ev.ContentClass {
 		f.ContentClass = "mixed"

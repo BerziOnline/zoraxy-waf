@@ -9,6 +9,7 @@ import json
 from datetime import datetime, timezone
 from pathlib import Path
 import signal
+import socket
 import subprocess
 import tempfile
 import time
@@ -22,12 +23,12 @@ ROUTES = b'[{"ProxyType":1,"RootOrMatchingDomain":"shop.example","MatchingDomain
          b'{"ProxyType":1,"RootOrMatchingDomain":"chat.example.test","MatchingDomainAlias":[],"Tags":["waf"],"Disabled":false,"ActiveOrigins":[{"OriginIpOrDomain":"chat-backend.example.test:8065"}]},' \
          b'{"ProxyType":1,"RootOrMatchingDomain":"sso.example.test","MatchingDomainAlias":[],"Tags":["waf"],"Disabled":false,"ActiveOrigins":[{"OriginIpOrDomain":"sso-backend.example.test:9000"}]},' \
          b'{"ProxyType":1,"RootOrMatchingDomain":"static.example","MatchingDomainAlias":null,"Tags":["cdn"],"Disabled":false}]'
-GROUPS = b'{"waf":["org.zoraxy.waf"],"cdn":["org.example.cache"]}'
+GROUPS = b'{"waf":["io.github.berzionline.zoraxy.waf"],"cdn":["org.example.cache"]}'
 # Zoraxy shows plugin UIs in this frame (src/web/components/plugincontext.html):
 # sandboxed without allow-forms/allow-modals/allow-popups/allow-downloads.
 ZORAXY_FRAME = b'<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1">' \
     b'<style>html,body{margin:0}iframe{display:block;width:100%;height:100vh;border:none}</style></head><body>' \
-    b'<iframe id="pluginContextLoader" src="/plugin.ui/org.zoraxy.waf/" allow="scripts" sandbox="allow-scripts allow-same-origin"></iframe>' \
+    b'<iframe id="pluginContextLoader" src="/plugin.ui/io.github.berzionline.zoraxy.waf/" allow="scripts" sandbox="allow-scripts allow-same-origin"></iframe>' \
     b'<script>window.openTabById=function(id){window.lastTab=id;};</script></body></html>'
 
 class Proxy(http.server.BaseHTTPRequestHandler):
@@ -54,7 +55,7 @@ class Proxy(http.server.BaseHTTPRequestHandler):
             self.send_response(200); self.end_headers(); return
         self.forward()
     def forward(self):
-        prefix = "/plugin.ui/org.zoraxy.waf"
+        prefix = "/plugin.ui/io.github.berzionline.zoraxy.waf"
         if not self.path.startswith(prefix + "/"):
             self.send_error(404)
             return
@@ -81,6 +82,27 @@ class Proxy(http.server.BaseHTTPRequestHandler):
     def log_message(self, format, *args):
         pass
 
+def check_plugin_listener(plugin):
+    # On Linux the plugin binds IPv4 loopback. A successful GET alone
+    # cannot prove which process won the bind after the preflight socket closed.
+    proc = Path('/proc', str(plugin.pid))
+    try:
+        sockets = set()
+        for fd in (proc / 'fd').iterdir():
+            try:
+                sockets.add(os.readlink(fd))
+            except FileNotFoundError:
+                continue
+        for line in (proc / 'net/tcp').read_text().splitlines()[1:]:
+            fields = line.split()
+            if fields[1] == f'0100007F:{18482:04X}' and fields[3] == '0A':
+                if f'socket:[{fields[9]}]' in sockets:
+                    return True
+    except OSError as err:
+        raise RuntimeError(f'Cannot verify the fixture plugin on port 18482: {err}') from err
+    return False
+
+
 def main():
     scratch = os.environ.get("TMPDIR", tempfile.gettempdir())
     with tempfile.TemporaryDirectory(prefix="waf-ui-", dir=scratch) as data:
@@ -88,6 +110,21 @@ def main():
             # Historical field controls must keep their upgrade assertions;
             # the new limit-policy walkthrough separately covers fresh defaults.
             Path(data, "config.json").write_text(json.dumps({"schema_version": 1, "mode": "off", "field_overflow": "prefix_notify", "expired_exceptions": "keep"}))
+        if os.environ.get("WAF_HOST_SETTINGS_FIXTURE"):
+            Path(data, "events.jsonl.1").write_text(json.dumps({"v":1,"id":"retained-many-fields","time":datetime.now(timezone.utc).isoformat(),"host":"traffic.example","method":"POST","path":"/bulk-import","action":"allowed","inspection_limit":"fields","body_fields":1500,"content_class":"structured","partial":"fields"})+"\n")
+            Path(data, "learning.json").write_text(json.dumps({"traffic.example": {"since": datetime.now(timezone.utc).isoformat(), "requests": 1}}))
+            with Path(data,"events.jsonl.1").open("a") as f:
+                f.write(json.dumps({"v":1,"id":"retained-large-note","time":datetime.now(timezone.utc).isoformat(),"host":"traffic.example","method":"POST","path":"/large-note","action":"oversize","inspection_limit":"body","observed_body_bytes":52000,"content_class":"structured"})+"\n")
+            global ROUTES
+            routes = json.loads(ROUTES)
+            # Five routes, an alias and a traffic-only host are already present.
+            routes.extend({**routes[0], "RootOrMatchingDomain": f"site-{i:02}.example"} for i in range(93))
+            ROUTES = json.dumps(routes).encode()
+            Path(data, "config.json").write_text(json.dumps({"schema_version": 1, "mode": "learn", "structured_oversize":"reject", "upload_oversize":"reject", "path_budgets":[{"id":"photos", "host":"api.example", "method":"POST", "path":"/photos", "upload_oversize":"prefix", "created_at":"2024-01-01T00:00:00Z", "expires_at":"2025-01-01T00:00:00Z"}], "hosts": {"api.example": {"mode": "block", "methods":["PATCH"], "max_body_kb": 48, "structured_oversize": "legacy"}}}))
+            config_file=Path(data,"config.json"); saved=json.loads(config_file.read_text());saved["field_overflow"]="prefix_notify";config_file.write_text(json.dumps(saved))
+        if shape := os.environ.get("WAF_STORED_SETTINGS"):
+            from stored_settings_fixture import seed
+            ROUTES = seed(data, shape)
         if os.environ.get("WAF_PROFILE_FIXTURE"):
             now = datetime.now(timezone.utc).isoformat()
             Path(data, "config.json").write_text(json.dumps({"mode": "learn", "learning": {"days": 7, "activated_at": now}}))
@@ -102,39 +139,54 @@ def main():
             seed(data)
             from budget_fixture import seed as budget_seed
             budget_seed(data)
-        plugin = subprocess.Popen([str(ROOT / "zoraxy-waf-plugin"), "-configure", '{"port":18482,"zoraxy_port":18483,"api_key":"%s"}' % API_KEY],
-                                  env={**os.environ, "ZORAXY_WAF_DATA_DIR": data})
-        server = http.server.ThreadingHTTPServer(("127.0.0.1", 18483), Proxy)
+        try:
+            server = http.server.ThreadingHTTPServer(("127.0.0.1", 18483), Proxy)
+        except OSError as err:
+            raise SystemExit(f'UI fixture cannot bind proxy port 18483: {err}') from err
+        plugin = None
         def stop(*_):
             raise KeyboardInterrupt
         signal.signal(signal.SIGTERM, stop)
         try:
+            with socket.socket() as probe:
+                probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                try:
+                    probe.bind(('127.0.0.1', 18482))
+                except OSError as err:
+                    raise SystemExit(f'UI fixture cannot bind plugin port 18482: {err}') from err
+            plugin = subprocess.Popen([str(ROOT / "zoraxy-waf-plugin"), "-configure", '{"port":18482,"zoraxy_port":18483,"api_key":"%s"}' % API_KEY],
+                                      env={**os.environ, "ZORAXY_WAF_DATA_DIR": data})
             for _ in range(100):
+                if plugin.poll() is not None:
+                    raise RuntimeError(f'UI fixture plugin exited ({plugin.returncode}) before serving port 18482')
+                if not check_plugin_listener(plugin):
+                    time.sleep(.05)
+                    continue
                 conn = http.client.HTTPConnection("127.0.0.1", 18482, timeout=.2)
                 try:
                     conn.request("GET", "/sniff/")
-                    if conn.getresponse().status == 405:  # mounted; sniff is POST-only
+                    if conn.getresponse().status == 405 and check_plugin_listener(plugin):
                         break
                 except OSError:
-                    if plugin.poll() is not None:
-                        raise RuntimeError("Plugin exited during startup")
-                    time.sleep(.05)
+                    pass
                 finally:
                     conn.close()
+                time.sleep(.05)
             else:
-                raise RuntimeError("Plugin startup timed out")
-            print("UI fixture ready: http://127.0.0.1:18483/plugin.ui/org.zoraxy.waf/", flush=True)
+                raise RuntimeError("UI fixture plugin did not start listening on port 18482")
+            print("UI fixture ready: http://127.0.0.1:18483/plugin.ui/io.github.berzionline.zoraxy.waf/", flush=True)
             server.serve_forever()
         except KeyboardInterrupt:
             pass
         finally:
             server.server_close()
-            plugin.terminate()
-            try:
-                plugin.wait(timeout=6)
-            except subprocess.TimeoutExpired:
-                plugin.kill()
-                plugin.wait()
+            if plugin is not None:
+                plugin.terminate()
+                try:
+                    plugin.wait(timeout=6)
+                except subprocess.TimeoutExpired:
+                    plugin.kill()
+                    plugin.wait()
 
 if __name__ == "__main__":
     main()

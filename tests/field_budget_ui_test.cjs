@@ -4,6 +4,7 @@ const assert=require('node:assert/strict'),fs=require('node:fs');
  const m=await import('data:text/javascript;base64,'+Buffer.from(code).toString('base64'));
  const v={host:'reports.example',method:'POST',path:'/api/import/customer-a/rows',n:2000,existing:1000};
  const c={revision:3,path_budgets:[]};
+ Object.defineProperty(globalThis.crypto,'randomUUID',{value:undefined});
  m.raiseBudget(c,v,'2026-11-23T10:00:00Z');
  assert.equal(c.path_budgets.length,1);assert.equal(c.path_budgets[0].body_max_fields,2000);assert.equal(c.path_budgets[0].url_max_fields,2000);assert.equal(c.path_budgets[0].path,v.path);assert.equal(c.path_budgets[0].expires_at,undefined,'raised numeric limits follow existing no-expiry default');
  m.raiseBudget(c,v);assert.equal(c.path_budgets.length,1);

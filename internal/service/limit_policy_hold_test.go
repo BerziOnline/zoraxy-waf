@@ -47,6 +47,17 @@ func TestLimitPolicyFreshOversizeLearningHold(t *testing.T) {
 	}
 }
 
+func TestUploadAddressStillRejectsLargeJSON(t *testing.T) {
+	s, _ := learningService(t, 7)
+	setMode(t, s, config.ModeBlock, func(c *config.Config) {
+		c.MaxBodyKB = 1
+		c.PathBudgets = []config.PathBudget{{ID: "photos", Host: "bulk.example", Path: "/photos", Method: "POST", UploadOversize: "prefix", CreatedAt: s.Now()}}
+	})
+	p := payload("POST", "/photos", `{"a":"`+strings.Repeat("v", 2000)+`"}`, withCType("application/json"), withHost("bulk.example", ""))
+	if code, h := callSniff(t, s, p); code != wire.SniffDeny || h.Get("X-Zoraxy-Deny-Status") != "413" {
+		t.Fatal(code, h)
+	}
+}
 func TestLimitPolicyFreshFieldLearningHold(t *testing.T) {
 	s, ck := learningService(t, 7)
 	if _, err := s.Apply(func(c *config.Config) error { c.MaxFields = 8; c.FieldOverflow = config.FieldOverflowBlock; return nil }); err != nil {

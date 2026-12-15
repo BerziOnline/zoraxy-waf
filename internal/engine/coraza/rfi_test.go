@@ -10,8 +10,8 @@ import (
 
 func TestMattermostV4RFI(t *testing.T) {
 	p, ok := profiles.Get("mattermost")
-	if !ok || p.Version != 4 {
-		t.Fatal("Mattermost v4 required")
+	if !ok || p.Version < 4 {
+		t.Fatal("Mattermost v4 or newer required")
 	}
 	cases := []struct{ method, path, argument, body string }{
 		{"POST", "/api/v4/posts", "json.message", `{"message":"https://example.org/x can you check this?"}`},

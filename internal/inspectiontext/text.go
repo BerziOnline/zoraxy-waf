@@ -114,6 +114,12 @@ func LimitExplanation(reason, action, content string, count, limit int, wait, in
 			advice = detail.Suggestion.Notice()
 		}
 		return text + " " + advice
+	case "body_wait":
+		sent := "before any of it arrived"
+		if count > 0 {
+			sent = fmt.Sprintf("after %d bytes", count)
+		}
+		return "The client stopped sending the body " + sent + ", so the WAF could not read the rest; " + outcome + ". Usually a slow or interrupted connection."
 	case "missing_body":
 		return "Zoraxy did not send the request body; " + outcome + ". Check body capture in Zoraxy."
 	case "json_depth":

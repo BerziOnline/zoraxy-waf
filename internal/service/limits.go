@@ -11,9 +11,6 @@ import (
 	"zoraxy-waf-plugin/internal/wire"
 )
 
-// Measured on a 4-core Intel N100, CRS PL1; upper rounded p95/field, not a deadline promise.
-const InspectionMSPerField = 0.477
-
 func stampLimits(ev *events.Event, e config.Effective, in limitInput, oversize string) {
 	ev.UploadConfirmed = in.UploadConfirmed
 	ev.WaitMS, ev.InspectMS, ev.TimeoutMS = in.WaitMS, in.InspectMS, e.BodyTimeoutMS
@@ -125,6 +122,7 @@ func (s *Service) LimitsView(host string) map[string]any {
 		seen[ev.ID] = false
 	}
 	proposed := c.Clone()
+	s.seedAlias(&proposed, host)
 	h := proposed.Hosts[host]
 	if h.Mode == "" {
 		h.Mode = config.ModeInherit
@@ -142,7 +140,8 @@ func (s *Service) LimitsView(host string) map[string]any {
 			seen[ev.ID] = true
 		}
 		field := ev.InspectionLimit == "fields" || ev.Partial == events.PartialFields
-		body := ev.InspectionLimit == "body" || ev.Partial == events.PartialBody || ev.Partial == events.PartialUpload
+		// A client pause (body_wait) is no evidence about the address' size.
+		body := ev.InspectionLimit != "body_wait" && (ev.InspectionLimit == "body" || ev.Partial == events.PartialBody || ev.Partial == events.PartialUpload)
 		if !field && !body {
 			return
 		}
@@ -209,5 +208,5 @@ func (s *Service) LimitsView(host string) map[string]any {
 	sort.Slice(rec.Paths, func(i, j int) bool {
 		return rec.Paths[i].Method+rec.Paths[i].Path < rec.Paths[j].Method+rec.Paths[j].Path
 	})
-	return map[string]any{"observations": s.limits.Snapshot(), "observations_since": s.limitsSince, "recommended": rec, "calibration": map[string]any{"ms_per_field": InspectionMSPerField, "machine": "a 4-core Intel N100", "estimated": true}, "config_revision": c.Revision}
+	return map[string]any{"observations": s.limits.Snapshot(), "observations_since": s.limitsSince, "recommended": rec, "config_revision": c.Revision}
 }

@@ -15,6 +15,12 @@ import (
 const maxLimitReportKeys = 64
 const maxLimitIPs = 256
 
+// A client that stops sending mid-request (body_wait) is usually a slow or
+// broken connection: no notice, the report lists it. Only many different
+// clients pausing on one host within a few minutes warn (slow-request attack).
+const pauseWaveSources = 5
+const pauseWaveWindow = 5 * time.Minute
+
 // Individual notices share the existing 200-target delivery budget. Repeats
 // above this admission cap stay in the summary, independent of tick frequency.
 const LimitMessagesPerMinute = maxAlertTargetsPerTick
@@ -57,7 +63,8 @@ type LimitRow struct {
 	IPsIncomplete    bool            `json:"distinct_ips_lower_bound,omitempty"`
 	LearnedMax       int             `json:"learned_max,omitempty"`
 	Unusual          bool            `json:"unusual_field_count,omitempty"`
-	IPs              map[string]bool `json:"ips,omitempty"` // journal only; stripped from messages
+	IPs              map[string]bool `json:"ips,omitempty"`     // journal only; stripped from messages
+	Sources          []string        `json:"sources,omitempty"` // up to 3 client IPs, named in the message
 }
 type LimitReport struct {
 	SampleReasons []string   `json:"sample_reasons"`
@@ -84,6 +91,20 @@ type limitReportState struct {
 	Deliveries     int                     `json:"deliveries"`
 	Recorded       uint64                  `json:"recorded"`
 	Queued         uint64                  `json:"queued"`
+	Pauses         map[string]*pauseTrack  `json:"pauses,omitempty"`
+	Waves          []LimitRow              `json:"waves,omitempty"`
+}
+
+// pauseTrack holds one host's client pauses of the last pauseWaveWindow.
+type pauseTrack struct {
+	Seen   map[string]*pauseSeen `json:"seen"`
+	Method string                `json:"method"`
+	Path   string                `json:"path"`
+	Sent   time.Time             `json:"sent,omitempty"`
+}
+type pauseSeen struct {
+	First, Last time.Time
+	Count       uint64
 }
 type LimitReportStats struct{ Recorded, Queued, Pending uint64 }
 
@@ -184,7 +205,7 @@ func (n *Notifier) RecordLimit(e LimitEvent) {
 		return
 	}
 	switch e.Reason {
-	case "url_fields", "body_fields", "fields", "body", "missing_body", "json_depth", "json_memory", "time", "capacity":
+	case "url_fields", "body_fields", "fields", "body", "body_wait", "missing_body", "json_depth", "json_memory", "time", "capacity":
 	default:
 		return
 	}
@@ -203,6 +224,12 @@ func (n *Notifier) RecordLimit(e LimitEvent) {
 	e.Limit = max(e.Limit, 0)
 	now := n.now().UTC()
 	l := n.limitStateLocked()
+	if e.Reason == "body_wait" && !(kind == "blocked" && n.settings.LimitBlockDelivery == "every_block") {
+		if kind == "blocked" {
+			n.notePauseLocked(l, e, now)
+		}
+		return
+	}
 	l.Recorded++
 	n.queue.dirty = true
 	if l.Minute.IsZero() || !now.Before(l.Minute.Add(time.Minute)) {
@@ -241,6 +268,97 @@ func (n *Notifier) RecordLimit(e LimitEvent) {
 	}
 	addLimitRow(&b.Rest, e, now)
 }
+
+// notePauseLocked counts a blocked client pause towards its host's wave and
+// stages one warning once pauseWaveSources different clients paused within
+// pauseWaveWindow, at most once per cooldown.
+func (n *Notifier) notePauseLocked(l *limitReportState, e LimitEvent, now time.Time) {
+	ip, err := netip.ParseAddr(e.ClientIP)
+	if err != nil {
+		return
+	}
+	addr := ip.Unmap().String()
+	if l.Pauses == nil {
+		l.Pauses = map[string]*pauseTrack{}
+	}
+	for host, t := range l.Pauses {
+		for a, s := range t.Seen {
+			if now.Sub(s.Last) >= pauseWaveWindow {
+				delete(t.Seen, a)
+			}
+		}
+		if len(t.Seen) == 0 && host != e.Host && now.Sub(t.Sent) >= pauseCooldown(n.settings) {
+			delete(l.Pauses, host)
+		}
+	}
+	t := l.Pauses[e.Host]
+	if t == nil {
+		if len(l.Pauses) >= maxLimitReportKeys {
+			return
+		}
+		t = &pauseTrack{Seen: map[string]*pauseSeen{}, Method: e.Method, Path: e.Path}
+		l.Pauses[e.Host] = t
+	}
+	if len(t.Seen) == 0 {
+		t.Method, t.Path = e.Method, e.Path
+	} else if t.Method != e.Method || t.Path != e.Path {
+		t.Method, t.Path = "*", "*"
+	}
+	s := t.Seen[addr]
+	if s == nil {
+		if len(t.Seen) >= maxLimitIPs {
+			return
+		}
+		s = &pauseSeen{First: now}
+		t.Seen[addr] = s
+	}
+	s.Last = now
+	s.Count++
+	n.queue.dirty = true
+	if len(t.Seen) < pauseWaveSources || !t.Sent.IsZero() && now.Sub(t.Sent) < pauseCooldown(n.settings) || len(l.Waves) >= maxLimitReportKeys {
+		return
+	}
+	row := LimitRow{Host: e.Host, Method: t.Method, Path: t.Path, Reason: "body_wait", Action: e.Action, Policy: e.Policy, ContentClass: e.ContentClass, IPs: map[string]bool{}}
+	for a, s := range t.Seen {
+		row.IPs[a] = true
+		row.DistinctIPs++
+		row.Count += s.Count
+		if row.First.IsZero() || s.First.Before(row.First) {
+			row.First = s.First
+		}
+		if s.Last.After(row.Last) {
+			row.Last = s.Last
+		}
+	}
+	l.Waves = append(l.Waves, row)
+	l.Recorded += row.Count
+	t.Sent = now
+	clear(t.Seen)
+}
+
+func pauseCooldown(s Settings) time.Duration {
+	return max(time.Duration(s.CooldownMin)*time.Minute, pauseWaveWindow)
+}
+
+// limitSources names up to n of the recorded client IPs in address order.
+func limitSources(ips map[string]bool, n int) []string {
+	list := make([]netip.Addr, 0, len(ips))
+	for s := range ips {
+		if ip, err := netip.ParseAddr(s); err == nil {
+			list = append(list, ip)
+		}
+	}
+	sort.Slice(list, func(i, j int) bool { return list[i].Less(list[j]) })
+	if len(list) > n {
+		list = list[:n]
+	}
+	var out []string
+	for _, ip := range list {
+		out = append(out, ip.String())
+	}
+	return out
+}
+
 func bounded(s string, n int) string {
 	if len(s) > n {
 		return strings.Clone(s[:n])
@@ -252,7 +370,7 @@ func reportAlert(kind string, rows []LimitRow, other uint64, first, last time.Ti
 	r := &LimitReport{Kind: kind, Rows: rows, Other: other, Count: other, First: first, Last: last}
 	title, severity := "Inspection limit blocked a request", "warning"
 	outcome := "Blocked; nothing reached the app."
-	if kind != "blocked" {
+	if kind != "blocked" && kind != "pause_wave" {
 		severity = "info"
 		title = "Request not fully inspected"
 		outcome = "Passed with an inspection gap; unchecked input may have reached the app."
@@ -261,9 +379,13 @@ func reportAlert(kind string, rows []LimitRow, other uint64, first, last time.Ti
 		title = "Inspection limit would block"
 		outcome = "Learning/report mode: not blocked; the app may have received this request."
 	}
+	if kind == "pause_wave" {
+		title = "Many clients stopped sending mid-request"
+	}
 	var text strings.Builder
 	for i := range rows {
 		v := &rows[i]
+		v.Sources = limitSources(v.IPs, 3)
 		v.IPs = nil
 		r.Count += v.Count
 		if r.First.IsZero() || v.First.Before(r.First) {
@@ -294,7 +416,20 @@ func reportAlert(kind string, rows []LimitRow, other uint64, first, last time.Ti
 			fmt.Fprintf(&text, " %s ·", measurement)
 		}
 		fmt.Fprintf(&text, " %d %s, %s to %s", v.Count, requests, v.First.Format(time.RFC3339), v.Last.Format(time.RFC3339))
-		if v.DistinctIPs > 0 {
+		if len(v.Sources) > 0 {
+			named := make([]string, len(v.Sources))
+			for i, ip := range v.Sources {
+				named[i] = Code(ip)
+			}
+			if v.DistinctIPs == 1 && !v.IPsIncomplete {
+				fmt.Fprintf(&text, ", from client IP %s", named[0])
+			} else {
+				fmt.Fprintf(&text, ", from %s client IPs: %s", distinct, strings.Join(named, ", "))
+				if more := v.DistinctIPs - len(named); more > 0 {
+					fmt.Fprintf(&text, " and %d more", more)
+				}
+			}
+		} else if v.DistinctIPs > 0 {
 			ipLabel := "IPs"
 			if v.DistinctIPs == 1 {
 				ipLabel = "IP"
@@ -318,6 +453,9 @@ func reportAlert(kind string, rows []LimitRow, other uint64, first, last time.Ti
 	}
 	if len(rows) == 0 {
 		text.WriteString(outcome)
+	}
+	if kind == "pause_wave" {
+		fmt.Fprintf(&text, "So many clients breaking off within %d minutes is unusual: it can be a slow-request attack that ties up connections. The requests stay blocked; if the clients are yours, check their connection.\n", int(pauseWaveWindow/time.Minute))
 	}
 	return Alert{Severity: severity, Title: title, Message: text.String(), LimitReport: r}
 }
@@ -418,6 +556,12 @@ func (n *Notifier) stageLimitReportsLocked(now time.Time) {
 			break
 		}
 		l.Singles = l.Singles[1:]
+	}
+	for len(l.Waves) > 0 {
+		if !n.queueLimitLocked("pause_wave", []LimitRow{l.Waves[0]}, 0, time.Time{}, time.Time{}, now) {
+			break
+		}
+		l.Waves = l.Waves[1:]
 	}
 	keys := make([]string, 0, len(l.Keys))
 	for key := range l.Keys {

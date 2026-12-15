@@ -62,8 +62,10 @@ test('upgrade counts are exhaustive, receipt-first and verified-only',async()=>{
  const {shieldCounts,shieldTone}=await load();
  assert.deepEqual(shieldCounts({}),{shared:0,tonight:0,local:0,updates:0});
  const entries=[{state:'sent',excluded:true},{state:'pending',display_state:'Shared tonight'},{state:'pending',display_state:'Later night'},{state:'pending',display_state:'Waiting'},{state:'local',display_state:'Stays local'},{excluded:true},{state:'failed',display_state:'Not sent'},{display_state:'Paused'}];
- assert.deepEqual(shieldCounts({entries,catalogue_ready:true,profiles:[{},{}]}),{shared:1,tonight:3,local:4,updates:2});
- assert.equal(shieldCounts({profiles:[{}],catalogue_ready:false}).updates,0);
+ assert.deepEqual(shieldCounts({entries,catalogue_ready:true,profiles:[{},{},{}],offers:[{},{}]}),{shared:1,tonight:3,local:4,updates:2});
+ assert.equal(shieldCounts({offers:[{}],catalogue_ready:false}).updates,0);
+ // An entry the plugin already ships is in the catalogue but not an update.
+ assert.equal(shieldCounts({profiles:[{}],offers:[],catalogue_ready:true}).updates,0);
  assert.equal(shieldTone({state:'failed',excluded:true}),'local');
  assert.equal(shieldTone({state:'failed'}),'attention');
  assert.equal(shieldTone({fingerprint:'receipt',last_sent:'receipt',excluded:true}),'shared');

@@ -1,0 +1,38 @@
+{
+  "id": "io.github.berzionline.zoraxy.waf",
+  "name": "Zoraxy WAF",
+  "author": "Zoraxy WAF contributors",
+  "author_contact": "https://github.com/BerziOnline/zoraxy-waf/issues",
+  "description": "Web application firewall (Coraza + OWASP CRS). Inspects requests before routing via the dynamic capture sniffer; allowed traffic continues normal Zoraxy routing.",
+  "url": "https://github.com/BerziOnline/zoraxy-waf",
+  "type": 0,
+  "version_major": 0,
+  "version_minor": 5,
+  "version_patch": 0,
+  "static_capture_paths": [],
+  "static_capture_ingress": "",
+  "dynamic_capture_sniff": "/sniff",
+  "dynamic_capture_ingress": "/capture",
+  "dynamic_capture_sniff_body_kb": 64,
+  "ui_path": "/ui",
+  "dashboard_widget": "/api/widget",
+  "subscription_path": "",
+  "subscriptions_events": {},
+  "permitted_api_endpoints": [
+    {
+      "method": "GET",
+      "endpoint": "/plugin/api/proxy/list",
+      "reason": "Read the HTTP proxy routes to list your hosts in the WAF (read-only)"
+    },
+    {
+      "method": "GET",
+      "endpoint": "/plugin/api/plugins/groups/list",
+      "reason": "See which route tags send traffic through the WAF (read-only)"
+    },
+    {
+      "method": "GET",
+      "endpoint": "/plugin/api/info/geoip",
+      "reason": "Look up the country of attacking IPs for rankings, reports and alerts (read-only)"
+    }
+  ]
+}

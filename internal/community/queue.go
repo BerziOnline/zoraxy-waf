@@ -298,7 +298,7 @@ func (q *Queue) SendOne(ctx context.Context) (bool, error) {
 	q.sending = true
 	q.mu.Unlock()
 	ok, retry, permanent, reason := q.deliver(sendCtx, wire, entry.Fingerprint)
-	// Capture before our cleanup cancel: a timeout is a real attempt, a local
+	// Capture before the cleanup cancel: a timeout is a real attempt, a local
 	// OFF/shutdown cancellation is not. A validated receipt always wins.
 	locallyCancelled := !ok && errors.Is(sendCtx.Err(), context.Canceled)
 	cancel()

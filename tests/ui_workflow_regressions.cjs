@@ -4,7 +4,8 @@ const src=fs.readFileSync(path.join(__dirname,'../internal/admin/web/app.js'),'u
  let handler,previews=0;const notices=[];const nodes=new Map();const $=id=>{if(!nodes.has(id))nodes.set(id,{});return nodes.get(id)};
  const start=src.indexOf("onForm('host-form',"),end=src.indexOf("\n$('host-methods').",start);
  assert.ok(start>=0&&end>start);
- const ctx={onForm:(_,fn)=>{handler=fn},val:id=>({'host-key':'shop.example','host-mode':'block','host-profile':'mattermost'}[id]||''),num:()=>0,capabilities:{paranoia_levels:true},formMethods:()=>[],methodsLabel:()=>'',MODE_LABEL:{block:'Block'},save:async()=>{notices.push('refresh failed');return false},$,openProfile:async()=>{previews++},notice:s=>notices.push(s)};
+ const ctx={hostValues:()=>({mode:'block',methods:[]}),changedHostValues:()=>({mode:'block'}),onForm:(_,fn)=>{handler=fn},val:id=>({'host-key':'shop.example','host-mode':'block','host-profile':'mattermost'}[id]||''),num:()=>0,capabilities:{paranoia_levels:true},formMethods:()=>[],methodsLabel:()=>'',MODE_LABEL:{block:'Block'},save:async()=>{notices.push('refresh failed');return false},$,openProfile:async()=>{previews++},notice:s=>notices.push(s)};
+ ctx.aliasRoute=()=>''; // shop.example is a primary host, not an alias.
  vm.runInNewContext(src.slice(start,end),ctx);await handler();assert.equal(previews,0,'must not open profile review after a failed refresh');assert.deepEqual(notices,['refresh failed']);
  const reportLine=src.split('\n').find(l=>l.startsWith("$('report-send').addEventListener"));let report;
  vm.runInNewContext(reportLine,{$:()=>({addEventListener:(_,fn)=>report=fn}),api:async()=>({sent:1,total:1,error:'One recipient refused',stats:{}}),renderAlertStats:()=>{},notice:(text,error)=>{assert.equal(error,true);assert.match(text,/refused/);}});

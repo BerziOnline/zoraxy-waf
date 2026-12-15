@@ -17,9 +17,15 @@ func findingCommunity(h HostStatus, f FindingView, cat community.ClientStatus) *
 	if !cat.CatalogueReady || cat.CatalogueToken == "" {
 		return nil
 	}
-	for _, p := range cat.Profiles {
-		known := slices.ContainsFunc(h.AppliedProfiles, func(s ProfileState) bool { return s.ID == p.ID })
-		if !known {
+	for _, raw := range cat.Profiles {
+		// Only what Review and Apply accept: the offer for this build, newer than
+		// the version the host has applied.
+		p, ok := community.OfferedProfile(raw)
+		if !ok {
+			continue
+		}
+		at := slices.IndexFunc(h.AppliedProfiles, func(s ProfileState) bool { return s.ID == p.ID })
+		if at < 0 || h.AppliedProfiles[at].Version >= p.Version {
 			continue
 		}
 		covered := make([]bool, len(f.Rules))

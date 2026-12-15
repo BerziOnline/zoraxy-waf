@@ -37,6 +37,7 @@ import (
 )
 
 type Options struct {
+	BeforeLimitPreview func() // optional synchronization hook for preview concurrency tests
 	// InspectionNow is the monotonic elapsed-time clock, independent of the
 	// business/audit clock Now. Tests may freeze/advance it without widening
 	// any production context deadline.
@@ -92,12 +93,17 @@ func newSnapshot(c config.Config, e engine.Engine) *snapshot {
 }
 
 type Service struct {
+	// falseBlocks lists the possible false blocks for the alert; installed
+	// by the admin UI, which owns the rule ("flagged requests").
+	falseBlocks atomic.Pointer[func() []alerts.FalseBlock]
+	meter       deviceMeter
 	capacity    capacityCounters
 	budgetCache budgetEvidenceCache
 	community   *community.Client
 	applyMu     sync.Mutex
 	inflight    sync.WaitGroup
 	mu          sync.Mutex
+	previous    *config.Config // exact pre-save state, under applyMu (includes unversioned imports)
 	current     *snapshot
 	closed      bool
 	retiring    int // at most one old snapshot while its requests finish
@@ -366,9 +372,11 @@ func (s *Service) apply(note string, reset learnReset, mutate func(*config.Confi
 	}
 	total, heavy := c.QoSLimits(runtime.GOMAXPROCS(0))
 	s.qos.Resize(admission.Limits{Total: total, Heavy: heavy})
+	s.previous = &before
 	s.current = newSnapshot(c.Clone(), e)
 	s.loadError = ""
 	s.mu.Unlock()
+	s.stopOldMeasurement(before.Revision, time.Duration(before.BodyTimeoutMS)*time.Millisecond)
 	// Under applyMu, so concurrent saves apply GC targets in revision order.
 	s.gc.apply(c.GCTarget)
 	s.notifier.Apply(c.Alerts)
@@ -392,19 +400,45 @@ func (s *Service) Changes(limit int) ([]config.PublicHistoryEntry, error) {
 // Revert makes the configuration of an earlier revision current again. It
 // is a normal save (new revision, validated, engine rebuilt), so the audit
 // trail shows the rollback as its own entry.
-func (s *Service) Revert(revision uint64) (config.Config, error) {
-	snap, err := config.Snapshot(s.opts.DataDir, revision)
-	if err != nil {
-		return config.Config{}, err
+var ErrUndoChanged = errors.New("Settings changed since this decision. Nothing was undone.")
+
+func (s *Service) CanUndo(saved uint64) bool {
+	s.applyMu.Lock()
+	defer s.applyMu.Unlock()
+	if saved == 0 || s.current.cfg.Revision != saved {
+		return false
 	}
+	if s.previous != nil && s.previous.Revision == saved-1 {
+		return true
+	}
+	_, err := config.Snapshot(s.opts.DataDir, saved-1)
+	return err == nil
+}
+
+func (s *Service) RevertChecked(revision uint64, expected *uint64) (config.Config, error) {
 	return s.Apply(func(c *config.Config) error {
+		if expected != nil && (c.Revision != *expected || *expected == 0 || revision != *expected-1) {
+			return ErrUndoChanged
+		}
+		var snap config.Config
+		if expected != nil && s.previous != nil && s.previous.Revision == revision {
+			snap = *s.previous
+		} else {
+			var err error
+			snap, err = config.Snapshot(s.opts.DataDir, revision)
+			if err != nil {
+				return err
+			}
+		}
 		rev, activated := c.Revision, c.Learning.ActivatedAt
 		*c = snap.Clone()
 		c.Revision = rev
 		// Activation is a fact, not a setting: a rollback never brings the
 		// setup dialog back. Revisions from before learning existed get the
 		// default learning period.
-		c.Learning.ActivatedAt = activated
+		if expected == nil || snap.SetupRequired() {
+			c.Learning.ActivatedAt = activated
+		}
 		if c.Learning.Days == 0 {
 			c.Learning.Days = config.DefaultLearningDays
 		}
@@ -450,7 +484,25 @@ func (s *Service) alertProbe() alerts.Probe {
 	if h := s.hist.Summary(time.Local); h.UsualDays > 0 {
 		p.UsualKnown, p.UsualPerHour = true, h.UsualDay/24
 	}
+	// Built outside the notifier's lock: the list comes from the recent events.
+	if c.Alerts.Enabled && c.Alerts.FalseBlocks {
+		p.FalseBlocks = s.FalseBlocks()
+	}
 	return p
+}
+
+// SetFalseBlockSource installs the list of possible false blocks. The admin
+// UI owns the rule (its "flagged requests"), so the alert and the Overview
+// can never disagree about what looks like a mistake.
+func (s *Service) SetFalseBlockSource(f func() []alerts.FalseBlock) { s.falseBlocks.Store(&f) }
+
+// FalseBlocks lists the blocked request patterns that look like a mistake
+// (none before the admin UI installed its source).
+func (s *Service) FalseBlocks() []alerts.FalseBlock {
+	if f := s.falseBlocks.Load(); f != nil && *f != nil {
+		return (*f)()
+	}
+	return nil
 }
 
 // burstSummary condenses the attack events since a time for an attack-rate
@@ -759,6 +811,31 @@ func severityRank(s string) int {
 	return 6
 }
 
+// bodyPaused reports a body Zoraxy cut because the client paused while
+// sending it, not because of its size. Zoraxy's size limit is a whole number
+// of KiB (dynamic_capture_sniff_body_kb), so a size cut always ends on a KiB
+// boundary; an empty or shorter cut can only come from its wait limit. A time
+// cut that happens to end on a boundary counts as a size cut, as before.
+func bodyPaused(p wire.InspectPayload) bool {
+	return p.BodyIncluded && p.BodyTruncated && (len(p.Body) == 0 || len(p.Body)%1024 != 0)
+}
+
+// pausedWithin is a paused body that is not known to exceed limit bytes:
+// neither the part that arrived nor the announced Content-Length is larger.
+func pausedWithin(p wire.InspectPayload, limit int) bool {
+	if !bodyPaused(p) || len(p.Body) > limit {
+		return false
+	}
+	for k, v := range p.Header {
+		if strings.EqualFold(k, "Content-Length") && len(v) > 0 {
+			if n, err := strconv.Atoi(strings.TrimSpace(v[0])); err == nil && n > limit {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // noteBody records whether Zoraxy delivers the body the host is set to
 // inspect, so the overview can say when Zoraxy needs an update or a restart.
 // It reports true when the request announced a body that did not arrive.
@@ -778,7 +855,7 @@ func (s *Service) noteBody(p wire.InspectPayload, wantKB int) (missing bool) {
 	if noted := s.zoraxyBodyKB.Load(); noted > 0 && int64(len(p.Body)) > noted*1024 {
 		s.zoraxyBodyKB.Store(0)
 	}
-	if p.BodyTruncated && len(p.Body) < wantKB*1024 {
+	if p.BodyTruncated && !bodyPaused(p) && len(p.Body) < wantKB*1024 {
 		s.zoraxyBodyKB.Store(int64(len(p.Body)+1023) / 1024) // rounded up: never 0 for a short cut
 	}
 	return false
@@ -838,6 +915,8 @@ func (s *Service) decodePayload(w http.ResponseWriter, r *http.Request) (wire.In
 		return wire.InspectPayload{}, false
 	}
 	p.ClientIPChecked = true
+	peer := parseClientAddress(p.RemoteAddr)
+	p.ClientIPVerified = peer.IsValid() && (p.ClientIP == "" || parseClientAddress(p.ClientIP) == peer) && forwardHeadersAgree(p.Header, peer)
 	if ip := effectiveClientIP(p); ip != p.ClientIP {
 		p.ClientIPClaimed, p.ClientIP = p.ClientIP, ip
 		s.mu.Lock()
@@ -954,14 +1033,21 @@ func (s *Service) evaluate(ctx context.Context, snap *snapshot, effective config
 	}
 	inspectionFailed := err != nil
 	policyOversize := req.BodyTruncated && !missingBody && oversizePolicy == "reject"
+	// The client stopped sending before Zoraxy's wait ran out: the rest of
+	// the body is unread, not too large. Same rejection, own reason and 408.
+	paused := pausedWithin(p, effective.MaxBodyKB*1024)
+	byteStatus, byteReason, denyText := 413, "body", "waf-body-too-large"
+	if paused {
+		byteStatus, byteReason, denyText = 408, "body_wait", "waf-body-incomplete"
+	}
 	if policyOversize && !d.Interrupted && !corePassed {
 		// A known byte-limit violation is an explicit policy decision, not
 		// an engine failure that fail-open may silently turn into a pass.
-		d.Interrupted, d.Status, err = true, 413, nil
+		d.Interrupted, d.Status, err = true, byteStatus, nil
 	}
 	limitReason := d.InspectionLimit
-	if policyOversize && d.Status == 413 {
-		limitReason = "body"
+	if policyOversize && d.Status == byteStatus {
+		limitReason = byteReason
 	}
 	if limitReason == "" {
 		switch {
@@ -970,7 +1056,7 @@ func (s *Service) evaluate(ctx context.Context, snap *snapshot, effective config
 		case d.FieldLimit:
 			limitReason = "fields"
 		case req.BodyTruncated:
-			limitReason = "body"
+			limitReason = byteReason
 		}
 	}
 	duration := float64(s.opts.InspectionNow().Sub(start)) / float64(time.Millisecond)
@@ -982,7 +1068,7 @@ func (s *Service) evaluate(ctx context.Context, snap *snapshot, effective config
 	case req.BodyTruncated:
 		partial = bodyKind(req.Header) // also on an engine error: the event keeps saying the body was cut
 	}
-	if policyOversize && d.Status == 413 {
+	if policyOversize && d.Status == byteStatus {
 		partial = events.PartialBody
 		if input.ContentClass == "upload" {
 			partial = events.PartialUpload
@@ -1005,8 +1091,8 @@ func (s *Service) evaluate(ctx context.Context, snap *snapshot, effective config
 			result.Action = "deny"
 			result.Status = eventStatus
 			result.Reason = denyReason(d)
-			if policyOversize && d.Status == 413 {
-				result.Reason = "waf-body-too-large"
+			if policyOversize && d.Status == byteStatus {
+				result.Reason = denyText
 			}
 		}
 	} else if partial != "" {
@@ -1019,11 +1105,12 @@ func (s *Service) evaluate(ctx context.Context, snap *snapshot, effective config
 		action = events.ActionOversize
 		if req.BodyTruncated && effective.Mode == config.ModeBlock && effective.RejectOversize && (oversizePolicy == "legacy" || oversizePolicy == "") {
 			result.Action = "deny"
-			result.Status = 413
-			result.Reason = "waf-body-too-large"
+			result.Status = byteStatus
+			result.Reason = denyText
 			// A prefix field policy did not cause this rejection: the byte
-			// limit did. Name that cause in the event and coalesced notice.
-			limitReason, partial = "body", bodyKind(req.Header)
+			// limit (or the client's pause) did. Name that cause in the event
+			// and coalesced notice.
+			limitReason, partial = byteReason, bodyKind(req.Header)
 		}
 		eventStatus = result.Status
 	}
@@ -1077,6 +1164,7 @@ func (s *Service) evaluate(ctx context.Context, snap *snapshot, effective config
 		ev.CorePassed = corePassed
 		ev.ClientIPClaimed = p.ClientIPClaimed
 		ev.ClientIPChecked = p.ClientIPChecked
+		ev.ClientIPVerified = p.ClientIPVerified
 		ev.Time = s.opts.Now().UTC()
 		ev.Engine = snap.cfg.Engine
 		ev.RuleSet = snap.ruleSet
@@ -1146,7 +1234,7 @@ func (s *Service) evaluate(ctx context.Context, snap *snapshot, effective config
 					fieldEvent.InspectionLimit = "fields"
 					s.learn.RecordLimit(config.CanonicalHost(p.Host), fieldEvent)
 				}
-				if policyOversize {
+				if policyOversize && !paused {
 					bodyEvent := ev
 					bodyEvent.InspectionLimit = "body"
 					s.learn.RecordLimit(config.CanonicalHost(p.Host), bodyEvent)

@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "id": "vimbadmin",
+  "name": "ViMbAdmin",
+  "version": 1,
+  "homepage": "https://github.com/eilandert/ViMbAdmin",
+  "detect": {
+    "paths": [
+      "/auth/login",
+      "/domain/list",
+      "/mailbox/list"
+    ]
+  },
+  "methods": "website",
+  "exceptions": [],
+  "crs_plugin": "vimbadmin-crs-plugin"
+}

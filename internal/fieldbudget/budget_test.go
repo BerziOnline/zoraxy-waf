@@ -31,7 +31,8 @@ func TestEstimateAndBounds(t *testing.T) {
 	if s.N != 2000 || s.Cost.Source != "estimate" || s.Cost.MSPerField != 0.5 || s.Cost.Samples != 0 {
 		t.Fatal(s)
 	}
-	if !strings.Contains(s.CostLine, "estimate, no measurements yet") {
+	s = Suggest(Cost{}, 2500, 1000, 10000, Evidence{Max: 8000, MaxCut: true})
+	if s.CostLine != "No time estimate from traffic on this device yet." || strings.Contains(s.Help+s.Warning+s.Notice(), "≈") || !strings.Contains(s.Warning, "at least 8000 fields") {
 		t.Fatal(s)
 	}
 	for _, tc := range []struct {

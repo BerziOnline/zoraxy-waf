@@ -53,6 +53,11 @@ type Settings struct {
 	CooldownMin int `json:"cooldown_min"`
 	// EngineHealth fires when the engine reports not ok (and once when it recovers).
 	EngineHealth bool `json:"engine_health"`
+	// FalseBlocks warns when a block looks like a mistake: the same rule as
+	// the Overview's "flagged requests" (own network, or the same request
+	// from several clients over at least a day). On by default; files from
+	// before the setting get it on as well (config parses over Defaults).
+	FalseBlocks bool `json:"false_blocks"`
 	// Report sends a summary to the same receivers on a schedule.
 	Report ReportSettings `json:"report"`
 	// SMTP is the mail server of the e-mail receivers (absent without one).
@@ -116,7 +121,7 @@ type Alert struct {
 
 // Defaults are the fresh-install values: configured but disabled.
 func Defaults() Settings {
-	return Settings{LimitBlockDelivery: "first_then_summary", LimitAlertWindowMinutes: 15, LimitPartialAlerts: true, LearningLimitAlerts: true, BurstCount: 50, BurstWindowMin: 10, BurstFactor: 5, ExceptionExpiryDays: DefaultExceptionExpiryDays, CooldownMin: 30, EngineHealth: true}
+	return Settings{LimitBlockDelivery: "first_then_summary", LimitAlertWindowMinutes: 15, LimitPartialAlerts: true, LearningLimitAlerts: true, BurstCount: 50, BurstWindowMin: 10, BurstFactor: 5, ExceptionExpiryDays: DefaultExceptionExpiryDays, CooldownMin: 30, EngineHealth: true, FalseBlocks: true}
 }
 
 var Formats = map[string]bool{"json": true, "text": true, "email": true}
@@ -237,6 +242,9 @@ type Probe struct {
 	UsualKnown   bool
 	// Burst summarizes the attacks since a time; called only when a burst fires.
 	Burst func(since time.Time) Burst
+	// FalseBlocks are the blocked request patterns that look like a mistake
+	// (filled only while alerts and false_blocks are on).
+	FalseBlocks []FalseBlock
 }
 
 // Burst is what an attack-rate alert tells beyond the number: who, what,
@@ -307,6 +315,7 @@ type Notifier struct {
 	stats          Stats
 	lastError      string
 	smtp           SMTP // the mail server the failures in failing belong to
+	falseBlocks    falseBlockState
 }
 
 type sample struct {
@@ -351,6 +360,7 @@ func (n *Notifier) Apply(s Settings) {
 	}
 	n.smtp = s.SMTP
 	n.stats.LastError = n.lastFailure()
+	n.falseBlocks.apply(s.Enabled && s.FalseBlocks, n.now())
 }
 
 // Remember loads the bounded delivery journal, including legacy expiry receipts.
@@ -479,6 +489,9 @@ func (n *Notifier) Tick(ctx context.Context, p Probe) {
 			}
 			n.burstAt, n.burstSent = time.Time{}, false
 		}
+		if s.FalseBlocks {
+			pending = append(pending, n.falseBlockAlertsLocked(now, p.FalseBlocks, s)...)
+		}
 		if s.EngineHealth {
 			if n.engineOK == nil || *n.engineOK != p.EngineOK {
 				if n.engineOK != nil || !p.EngineOK { // first probe only alerts when unhealthy
@@ -539,6 +552,7 @@ func (n *Notifier) Tick(ctx context.Context, p Probe) {
 	}
 	// Queue immutable events and retry only their unconfirmed destinations.
 	n.queueAlertsLocked(pending, s, now)
+	n.commitFalseBlocksLocked(now)
 	n.stageLimitReportsLocked(now)
 	n.mu.Unlock()
 	n.drainAlerts(ctx, now)
@@ -758,7 +772,7 @@ func burstAlert(attacks uint64, windowMin int, usual float64, known bool, b Burs
 	var todo string
 	switch {
 	case b.NotBlocked > 0:
-		todo = "Attacks reached hosts that only learn or report: check them in Events and let these hosts block once their findings are resolved."
+		todo = "Attacks reached hosts that only learn or report: check them in Events and let these hosts block once their open decisions are made."
 	case len(b.IPs) > 0 && b.IPs[0].Count*2 >= b.Sampled && uint64(b.Sampled)*2 >= attacks:
 		todo = "All blocked. One IP causes most of it: if it goes on, block it in Zoraxy (Access Control)."
 	case len(b.IPs) > 0 && b.IPs[0].Count*2 >= b.Sampled:

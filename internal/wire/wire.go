@@ -88,7 +88,8 @@ type SniffRequest struct {
 // Zoraxy sends the body prefix with the one sniff call when the plugin
 // declared dynamic_capture_sniff_body_kb and the request has a body.
 type InspectPayload struct {
-	ClientIPChecked bool `json:"-"` // ingress-owned; cannot be supplied over the wire
+	ClientIPVerified bool `json:"-"` // transport peer, not a forwarded claim
+	ClientIPChecked  bool `json:"-"` // ingress-owned; cannot be supplied over the wire
 	SniffRequest
 	// ClientIPClaimed is set only by service ingress, never accepted over IPC.
 	ClientIPClaimed string `json:"-"`

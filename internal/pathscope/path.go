@@ -4,6 +4,30 @@ package pathscope
 
 import "strings"
 
+// IDLike is shared with learning. A final ID may be grouped, but a saved
+// exception must keep it literal: a terminal star matches a prefix.
+func IDLike(seg string) bool {
+	digits, letters := 0, 0
+	for _, c := range seg {
+		switch {
+		case c >= '0' && c <= '9':
+			digits++
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z':
+			letters++
+		case c == '-' || c == '_':
+		default:
+			return false
+		}
+	}
+	if letters == 0 {
+		return digits > 0
+	}
+	if len(seg) >= 16 {
+		return digits > 0 || len(seg) >= 24
+	}
+	return len(seg) >= 8 && digits >= 2
+}
+
 // Valid accepts whole-segment interior placeholders. A terminal star retains
 // the historical prefix syntax, including attached stars such as /download*.
 func Valid(p string) bool {

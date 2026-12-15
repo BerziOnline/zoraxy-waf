@@ -36,6 +36,8 @@ func TestClientIPIngress(t *testing.T) {
 		{"empty_remote", "", "192.0.2.77", "X-Forwarded-For", []string{"203.0.113.9"}, "203.0.113.9"},
 		{"empty_both", "", "", "X-Forwarded-For", []string{"10.0.0.1"}, ""},
 		{"invalid_peer", "not-an-ip:443", "", "X-Forwarded-For", []string{"10.0.0.1"}, ""},
+		{"direct_local", "192.168.1.4:443", "192.168.1.4", "X-Real-Ip", nil, "192.168.1.4"},
+		{"header_local", "192.0.2.77:443", "192.168.1.4", "X-Real-Ip", nil, "192.168.1.4"},
 		{"only_x_real_ip", "172.16.0.10:443", "192.0.2.77", "X-Forwarded-For", nil, "192.0.2.77"},
 		{"all_garbage", "172.16.0.10:443", "::ffff:192.0.2.77", "X-Forwarded-For", []string{"garbage, unknown, 999.0.0.1, example.org:123"}, "192.0.2.77"},
 		{"xff_zone", "172.16.0.10:443", "192.0.2.77", "X-Forwarded-For", []string{"fe80::1%eth0"}, "fe80::1"},
@@ -53,11 +55,16 @@ func TestClientIPIngress(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			b = bytes.Replace(b, []byte(`"client_ip":`), []byte(`"client_ip_claimed":"forged-audit","client_ip":`), 1)
+			b = bytes.Replace(b, []byte(`"client_ip":`), []byte(`"client_ip_verified":true,"client_ip_claimed":"forged-audit","client_ip":`), 1)
 			r := httptest.NewRequest("POST", "/inspect", bytes.NewReader(b))
 			got, ok := s.decodePayload(httptest.NewRecorder(), r)
 			if !ok {
 				t.Fatal("decode failed")
+			}
+			// Every case carries X-Real-Ip/CF-Connecting-Ip naming another
+			// client (lines above), so none may count as a confirmed source.
+			if got.ClientIPVerified {
+				t.Errorf("verified despite forwarding headers naming another client")
 			}
 			if got.ClientIP != tc.want {
 				t.Errorf("client IP = %q; want %q", got.ClientIP, tc.want)
@@ -78,6 +85,47 @@ func TestClientIPIngress(t *testing.T) {
 			}
 			if counts["ClientIPCorrected"] != corrected {
 				t.Errorf("correction count: %s; want %d", stats, corrected)
+			}
+		})
+	}
+}
+
+// A local proxy in front of Zoraxy (cloudflared, a second proxy) is the
+// transport peer for Internet clients. A client that names that proxy in
+// X-Real-Ip makes the core answer equal the peer; the forwarding headers that
+// proxy added still name the real client, so the source is not confirmed.
+func TestClientIPVerifiedNeedsAgreeingForwardHeaders(t *testing.T) {
+	for _, tc := range []struct {
+		name, peer, core string
+		header           map[string][]string
+		want             bool
+	}{
+		{"direct_no_headers", "192.168.1.4:443", "192.168.1.4", nil, true},
+		{"direct_matching_real_ip", "192.168.1.4:443", "192.168.1.4", map[string][]string{"X-Real-Ip": {"192.168.1.4"}}, true},
+		{"local_proxy_forged_real_ip_xff", "127.0.0.1:52000", "127.0.0.1", map[string][]string{"X-Real-Ip": {"127.0.0.1"}, "X-Forwarded-For": {"203.0.113.9"}}, false},
+		{"lan_proxy_cf_header", "10.0.0.2:443", "10.0.0.2", map[string][]string{"X-Real-Ip": {"10.0.0.2"}, "Cf-Connecting-Ip": {"203.0.113.9"}}, false},
+		{"lowercase_xff", "10.0.0.2:443", "10.0.0.2", map[string][]string{"x-forwarded-for": {"10.0.0.2, 203.0.113.9"}}, false},
+		{"forwarded_rfc7239", "10.0.0.2:443", "10.0.0.2", map[string][]string{"Forwarded": {"for=203.0.113.9;proto=https"}}, false},
+		{"true_client_ip", "10.0.0.2:443", "10.0.0.2", map[string][]string{"True-Client-Ip": {"203.0.113.9"}}, false},
+		{"unparsable_forward", "10.0.0.2:443", "10.0.0.2", map[string][]string{"X-Forwarded-For": {"unknown"}}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &Service{}
+			p := payload("GET", "/", "")
+			p.RemoteAddr, p.ClientIP = tc.peer, tc.core
+			for k, v := range tc.header {
+				p.Header[k] = v
+			}
+			b, err := json.Marshal(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, ok := s.decodePayload(httptest.NewRecorder(), httptest.NewRequest("POST", "/inspect", bytes.NewReader(b)))
+			if !ok {
+				t.Fatal("decode failed")
+			}
+			if got.ClientIPVerified != tc.want {
+				t.Errorf("verified=%t; want %t", got.ClientIPVerified, tc.want)
 			}
 		})
 	}

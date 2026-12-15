@@ -141,6 +141,7 @@ func (s *Service) qosRejected(snap *snapshot, e config.Effective, p wire.Inspect
 	ev := events.FromRequest(&engine.Request{ID: events.NewID(), Host: p.Host, RouteID: p.RouteID, Method: p.Method, RawURI: p.RequestURI, ClientIP: p.ClientIP, Header: p.Header}, nil)
 	ev.ClientIPClaimed = p.ClientIPClaimed
 	ev.ClientIPChecked = p.ClientIPChecked
+	ev.ClientIPVerified = p.ClientIPVerified
 	ev.Time = s.Now().UTC()
 	ev.Lane = l.String()
 	ev.CorePassed = o == admission.CorePassed

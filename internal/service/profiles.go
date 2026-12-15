@@ -30,6 +30,11 @@ type ProfileState struct {
 	Modified        bool   `json:"modified"`
 	UpdateAvailable bool   `json:"update_available"`
 	Inactive        bool   `json:"inactive,omitempty"`
+	// A community update: the verified catalogue offers a newer version; the
+	// review and Apply use this catalogue (token), never an unreviewed one.
+	UpdateSource  string `json:"update_source,omitempty"`
+	UpdateVersion int    `json:"update_version,omitempty"`
+	UpdateToken   string `json:"update_token,omitempty"`
 }
 type ProfilePreview struct {
 	Source         string             `json:"source,omitempty"`
@@ -41,9 +46,14 @@ type ProfilePreview struct {
 	MethodsAfter   []string           `json:"methods_after"`
 	Added          []config.Exception `json:"added"`
 	Removed        []config.Exception `json:"removed"`
-	Unchanged      bool               `json:"unchanged"`
-	PluginBefore   string             `json:"plugin_before,omitempty"`
-	PluginAfter    string             `json:"plugin_after,omitempty"`
+	// The same change by effect, for the review: lines new to the host (or
+	// applying again), lines the version no longer has, lines that stay.
+	New          []config.Exception `json:"new"`
+	Kept         []config.Exception `json:"kept"`
+	Dropped      []config.Exception `json:"dropped"`
+	Unchanged    bool               `json:"unchanged"`
+	PluginBefore string             `json:"plugin_before,omitempty"`
+	PluginAfter  string             `json:"plugin_after,omitempty"`
 	// Open findings of the host, and how many of them applying resolves.
 	Open   int `json:"open"`
 	Covers int `json:"covers"`
@@ -81,7 +91,7 @@ func sameException(a, b config.Exception) bool {
 
 // sameScope: the same rule switched off for the same requests and field.
 func sameScope(a, b config.Exception) bool {
-	return a.RuleID == b.RuleID && a.AllRules == b.AllRules && a.Host == b.Host && a.Method == b.Method && a.Path == b.Path && a.Argument == b.Argument
+	return a.RuleID == b.RuleID && a.AllRules == b.AllRules && a.Host == b.Host && a.Method == b.Method && a.Path == b.Path && a.Argument == b.Argument && a.Protocol == b.Protocol && a.MediaType == b.MediaType
 }
 func profilePreview(c config.Config, host string, p profiles.Profile, now time.Time) ProfilePreview {
 	before := append([]string{}, c.Hosts[host].Methods...)
@@ -92,7 +102,7 @@ func profilePreview(c config.Config, host string, p profiles.Profile, now time.T
 			after = append(after, m)
 		}
 	}
-	out := ProfilePreview{Revision: c.Revision, Host: host, Profile: p, MethodsBefore: before, MethodsAfter: after, Added: []config.Exception{}, Removed: []config.Exception{}}
+	out := ProfilePreview{Revision: c.Revision, Host: host, Profile: p, MethodsBefore: before, MethodsAfter: after, Added: []config.Exception{}, Removed: []config.Exception{}, New: []config.Exception{}, Kept: []config.Exception{}, Dropped: []config.Exception{}}
 	out.PluginAfter = crsplugins.Commit(p.CRSPlugin)
 	for _, ap := range c.Hosts[host].Profiles {
 		if ap.ID == p.ID {
@@ -127,6 +137,21 @@ func profilePreview(c config.Config, host string, p profiles.Profile, now time.T
 			}
 		}
 	}
+	// What the update changes in effect. A line counts as kept only while its
+	// old line still applies with the same protocol variant; everything else is new.
+	sameEffect := sameScope
+	for _, a := range out.Added {
+		if slices.ContainsFunc(out.Removed, func(old config.Exception) bool { return sameEffect(a, old) && c.InForce(old, now) }) {
+			out.Kept = append(out.Kept, a)
+		} else {
+			out.New = append(out.New, a)
+		}
+	}
+	for _, old := range out.Removed {
+		if !slices.ContainsFunc(out.Added, func(a config.Exception) bool { return sameEffect(a, old) }) {
+			out.Dropped = append(out.Dropped, old)
+		}
+	}
 	return out
 }
 func (s *Service) PreviewProfile(host, id string) (ProfilePreview, error) {
@@ -145,6 +170,7 @@ func (s *Service) previewProfileData(host string, p profiles.Profile) (ProfilePr
 		return ProfilePreview{}, engine.ErrUnsupported
 	}
 	now := s.opts.Now()
+	s.seedAlias(&c, host)
 	pr := profilePreview(c, host, p, now)
 	// What applying does to the host's open findings, counted the same way
 	// as afterwards: the configuration as it would be saved.
@@ -235,6 +261,7 @@ func (s *Service) applyProfileResolved(host string, confirmMethods bool, revisio
 					return errors.New("profile downgrade refused")
 				}
 			}
+			s.seedAlias(c, host)
 			pr := profilePreview(*c, host, p, s.opts.Now())
 			if pr.Unchanged {
 				unchanged = c.Clone()
@@ -285,6 +312,7 @@ func (s *Service) DismissProfile(host, id string, revision uint64) (config.Confi
 		if c.Revision != revision {
 			return ErrProfileConflict
 		}
+		s.seedAlias(c, host)
 		h := c.Hosts[host]
 		if h.Mode == "" {
 			h.Mode = config.ModeInherit
@@ -307,7 +335,8 @@ func decorateProfiles(r *HostStatus, c config.Config, hr learning.Host, now time
 		if ok {
 			ps.Name = p.Name
 			ps.Inactive = p.CRSPlugin != "" && (c.Engine != config.EngineCoraza || ap.PluginCommit != crsplugins.Commit(p.CRSPlugin))
-			ps.UpdateAvailable = p.Version > ap.Version || p.CRSPlugin != "" && ap.PluginCommit != crsplugins.Commit(p.CRSPlugin)
+			// A community version above the bundled one is updated from the catalogue only.
+			ps.UpdateAvailable = p.Version > ap.Version || p.Version == ap.Version && p.CRSPlugin != "" && ap.PluginCommit != crsplugins.Commit(p.CRSPlugin)
 			// Only compare a catalogue at the same version. Old versions are retained
 			// until the admin reviews the replacement, never silently re-materialised.
 			if ap.Version == p.Version {
@@ -382,4 +411,27 @@ func profileModified(c config.Config, host string, ap config.AppliedProfile, p p
 		}
 	}
 	return false
+}
+
+// communityProfiles marks applied profiles the verified catalogue updates and
+// checks a host's copy of a community version against that version.
+func communityProfiles(r *HostStatus, c config.Config, offers map[string]profiles.Profile, token string, now time.Time) {
+	for i := range r.AppliedProfiles {
+		ps := &r.AppliedProfiles[i]
+		o, ok := offers[ps.ID]
+		if !ok {
+			continue
+		}
+		switch {
+		case o.Version > ps.Version:
+			ps.UpdateAvailable, ps.UpdateSource, ps.UpdateVersion, ps.UpdateToken = true, "community", o.Version, token
+		case o.Version == ps.Version:
+			ps.Name = o.Name
+			ps.Modified = profileModified(c, r.Host, ps.AppliedProfile, o, now)
+			if o.CRSPlugin != "" && ps.PluginCommit != crsplugins.Commit(o.CRSPlugin) {
+				// The plugin ships a new CRS package commit: the same version is reviewed again.
+				ps.UpdateAvailable, ps.UpdateSource, ps.UpdateVersion, ps.UpdateToken = true, "community", o.Version, token
+			}
+		}
+	}
 }

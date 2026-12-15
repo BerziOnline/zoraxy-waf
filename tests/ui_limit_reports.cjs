@@ -2,7 +2,7 @@
 // Foreground local fixture lifecycle; real sandboxed iframe, no external receivers.
 const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
 const {spawn}=require('node:child_process'),fs=require('node:fs'),{join}=require('node:path'),assert=require('node:assert/strict');
-const out=process.argv[2];fs.mkdirSync(out,{recursive:true});
+const out=process.argv[2]||'build-dev/limit-reports';fs.mkdirSync(out,{recursive:true});
 const fixture=spawn('python3',[join(__dirname,'ui_fixture.py')],{stdio:['ignore','pipe','pipe']});let log='';fixture.stderr.on('data',d=>log+=d);
 (async()=>{let browser,page;const errors=[],failed=[],checks=[],shots=[];try{
  await new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('fixture timeout '+log)),30000);fixture.stdout.on('data',d=>{log+=d;if(String(d).includes('UI fixture ready')){clearTimeout(timer);resolve();}});fixture.once('exit',c=>reject(Error('fixture exit '+c)));});
@@ -20,16 +20,17 @@ const fixture=spawn('python3',[join(__dirname,'ui_fixture.py')],{stdio:['ignore'
    await shot('#'+id+'-info-container',name+'-open');await b.press('Escape');await tip.waitFor({state:'hidden'});checks.push(`${width} ${id}: hover/tap + focus + Escape`);
   }
   // Mark existing control parents solely for screenshot selection; no layout mutation.
-  await p.locator('[data-tab="settings"]').click();await p.locator('#settings details.advanced > summary').filter({hasText:/^Advanced$/}).click();
+  await p.locator('[data-tab="settings"]').click();await p.locator('#settings-menu [data-settings="advanced"]').click();
   for(const id of ['max-fields','url-field-overflow','field-overflow']){await p.locator('#'+id).evaluate(e=>e.parentElement.id=e.id+'-info-container');await info(id,'global-'+id);}
-  await p.locator('[data-tab="hosts"]').click();await p.locator('#host-add').click();for(const id of ['host-max-fields','host-url-field-overflow','host-field-overflow']){await p.locator('#'+id).evaluate(e=>e.parentElement.id=e.id+'-info-container');await info(id,id);}await p.locator('#host-cancel').click();
-  await p.locator('#limits-host').fill('app.example');await p.locator('#limits-refresh').click();await p.locator('#limits-status').filter({hasText:/Loaded/}).waitFor();await p.locator('#budget-add').click();for(const id of ['budget-url-max','budget-body-max','budget-url-policy','budget-field-policy']){await p.locator('#'+id).evaluate(e=>e.parentElement.id=e.id+'-info-container');await info(id,id);}
-  await p.locator('[data-tab="alerts"]').click();assert.match(await p.locator('#limit-delivery-warning').textContent(),/no e-mail/);
+  await p.locator('[data-tab="hosts"]').click();await p.locator('#host-list [data-host="api.example"]').locator('.host-link').click();await p.locator('#host-advanced > summary').click();for(const id of ['host-max-fields','host-url-field-overflow','host-field-overflow']){await p.locator('#'+id).evaluate(e=>e.parentElement.id=e.id+'-info-container');await info(id,id);}await p.locator('#host-cancel').click();
+  // Address settings live under the host's collapsed "Advanced settings".
+  await p.locator('#host-list [data-host="api.example"]').locator('.host-link').click();await p.locator('#host-advanced > summary').click();await p.locator('#address-add').click();for(const id of ['address-fields','budget-url-policy','budget-field-policy']){await p.locator('#'+id).evaluate(e=>e.parentElement.id=e.id+'-info-container');await info(id,id);}
+  await p.locator('[data-tab="settings"]').click();await p.locator('#ask-ok').click();await p.locator('[data-tab="alerts"]').click();assert.match(await p.locator('#limit-delivery-warning').textContent(),/no e-mail/);
   for(const v of ['first_then_summary','every_block']){await p.locator('#limit-block-delivery').selectOption(v);assert.ok((await p.locator('#limit-delivery-hint').textContent()).length>60);}
   await p.locator('#limit-alert-window').selectOption('60');await p.locator('#limit-partial-alerts').uncheck();await p.locator('#learning-limit-alerts').uncheck();
   const response=page.waitForResponse(r=>r.url().includes('/api/config')&&r.request().method()==='PUT');await p.locator('#alerts-save').click();assert.equal((await response).status(),200);await p.waitForFunction(()=>!document.querySelector('#alerts-save').disabled);
   let c=await p.evaluate(async()=>(await(await fetch('api/state')).json()).config);assert.equal(c.alerts.limit_block_delivery,'every_block');assert.equal(c.alerts.limit_alert_window_minutes,60);assert.equal(c.alerts.limit_partial_alerts,false);assert.equal(c.alerts.learning_limit_alerts,false);checks.push(`${width}: four settings saved/readback`);
-  await shot('#limit-report-settings','settings');await p.locator('[data-tab="overview"]').click();assert.match(await p.locator('#limit-overview-warning').textContent(),/no e-mail/);await page.close();page=null;
+  await shot('#limit-report-settings','settings');await p.locator('[data-tab="overview"]').click();assert.match(await p.locator('#limit-overview-warning').textContent(),/no e-mail/i);await page.close();page=null;
  }
  assert.deepEqual(errors,[]);assert.deepEqual(failed,[]);fs.writeFileSync(join(out,'result.json'),JSON.stringify({checks,shots,page_errors:errors,failed_requests:failed,horizontal_overflow:0},null,2));console.log(JSON.stringify({checks:checks.length,screenshots:shots.length,page_errors:errors.length,horizontal_overflow:0}));
 }catch(e){fs.writeFileSync(join(out,'failure.json'),JSON.stringify({error:e.stack,errors,failed,checks},null,2));console.error(e);process.exitCode=1;}finally{if(page)await page.close();if(browser)await browser.close();fixture.kill('SIGTERM');fs.writeFileSync(join(out,'fixture.log'),log);}})();

@@ -7,7 +7,7 @@
 const fs = require('fs'), os = require('os'), path = require('path'), { spawnSync } = require('child_process');
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'waf-js-'));
 let bad = 0;
-for (const f of ['app.js', 'charts.js', 'report.js', 'field-policy.js', 'community.js']) {
+for (const f of fs.readdirSync(path.join(__dirname,'../internal/admin/web')).filter(f=>f.endsWith('.js'))) {
   const copy = path.join(dir, f.replace(/\.js$/, '.mjs'));
   fs.copyFileSync(path.join(__dirname, '../internal/admin/web', f), copy);
   const r = spawnSync(process.execPath, ['--no-lazy', '--check', copy], {encoding: 'utf8'});

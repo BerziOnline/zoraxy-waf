@@ -158,13 +158,13 @@ func protection(cfg config.Config, h service.Health, feed events.Stats, sum Summ
 		l := sum.Learning
 		switch {
 		case l.Open > 0:
-			add("mode", false, plural(l.Open, "open finding to decide", "open findings to decide"), "A host blocks after its learning days only once its findings are decided.", "Review findings", "learning")
+			add("mode", false, plural(l.Open, "decision open", "decisions open"), "After learning ends, the host blocks once all decisions are made.", "Review decisions", "learning")
 		case l.Report > 0:
 			add("mode", false, fmt.Sprintf("%d of %d hosts block", l.Blocking, active), hostMix(l)+": report-only hosts never block", "Hosts", "hosts")
 		case l.Blocking == active:
 			add("mode", true, fmt.Sprintf("All %d hosts block", active), "", "", "learning")
 		default:
-			add("mode", true, fmt.Sprintf("Learning: %d of %d hosts block, no open findings", l.Blocking, active), "", "", "learning")
+			add("mode", true, fmt.Sprintf("Learning: %d of %d hosts block, no open decisions", l.Blocking, active), "", "", "learning")
 		}
 	case cfg.Mode == config.ModeReport && sum.Learning.Blocking > 0:
 		add("mode", false, fmt.Sprintf("Report only by default: %d of %d hosts block", sum.Learning.Blocking, active), hostMix(sum.Learning), "Hosts", "hosts")
@@ -299,7 +299,7 @@ func protection(cfg config.Config, h service.Health, feed events.Stats, sum Summ
 		items = append(items, ProtectionItem{ID: "blockstart", Label: "Starts blocking within 7 days: " + strings.Join(soon, ", "), Action: "Learning", Tab: "learning", Info: true})
 	}
 	if len(held) > 0 {
-		items = append(items, ProtectionItem{ID: "learnhold", Label: "Stays in learning until its findings are decided: " + strings.Join(held, ", "), Action: "Learning", Tab: "learning", Info: true})
+		items = append(items, ProtectionItem{ID: "learnhold", Label: "Waiting for decisions before blocking: " + strings.Join(held, ", "), Action: "Learning", Tab: "learning", Info: true})
 	}
 	// A newer catalogue profile is never applied on its own.
 	var updates []string

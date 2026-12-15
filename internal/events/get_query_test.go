@@ -30,6 +30,28 @@ func TestGetPreservesQuery(t *testing.T) {
 		t.Fatal("Get replaced filtered query cache")
 	}
 }
+func TestPreviewCountsOnlyOlderLimitEventsBeyondItsWindow(t *testing.T) {
+	s := newStore(t.TempDir(), 2, 1<<24, 2, 1, false)
+	defer s.Close()
+	var b strings.Builder
+	enc := json.NewEncoder(&b)
+	for i := 0; i < 5008; i++ {
+		ev := Event{ID: fmt.Sprint(i), Host: "app.example", Time: time.Unix(int64(i), 0), Action: ActionOversize}
+		if i == 5007 {
+			ev.Action = "allowed"
+		}
+		if err := enc.Encode(ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(s.dir, fileName), []byte(b.String()), 0600); err != nil {
+		t.Fatal(err)
+	}
+	rows, omitted := s.NewestSizeAndFieldEvents(5000)
+	if len(rows) != 5000 || omitted != 7 || rows[0].ID != "5006" || rows[len(rows)-1].ID != "7" {
+		t.Fatalf("rows=%d omitted=%d", len(rows), omitted)
+	}
+}
 func TestLegacyKinds(t *testing.T) {
 	for _, c := range []struct{ partial, kind string }{{"", "body"}, {PartialBody, "body"}, {PartialUpload, "body"}, {PartialFields, "fields"}} {
 		ev := Event{Action: ActionOversize, Partial: c.partial}

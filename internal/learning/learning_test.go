@@ -13,8 +13,8 @@ import (
 func TestPatternGroupsIDsOnly(t *testing.T) {
 	for in, want := range map[string]string{
 		"/api/v4/users/me/preferences":                     "/api/v4/users/me/preferences",
-		"/api/v4/users/8f3k2m9q1x7d4b6pq1x7d4b6pq/patch":   "/api/v4/users/*/patch",
-		"/api/assets/0b7c3c2e-6f4b-4a8e-9d1c-2f0e5b7a9c11": "/api/assets/*",
+		"/api/v4/users/exampleuser000000000000002/patch":   "/api/v4/users/*/patch",
+		"/api/assets/00000000-0000-4000-8000-000000000002": "/api/assets/*",
 		"/posts/12345/comments":                            "/posts/*/comments",
 		"/item/ab12cd34":                                   "/item/*",
 		"/plugins/playbooks/api/v0/query":                  "/plugins/playbooks/api/v0/query",

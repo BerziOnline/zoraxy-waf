@@ -67,10 +67,12 @@ func TestRecommendationUsesCurrentBodyBudget(t *testing.T) {
 }
 func TestShortCaptureDoesNotResolveItsOwnFinding(t *testing.T) {
 	s, ck := learningService(t, 7)
-	if _, err := s.Apply(func(c *config.Config) error { c.MaxBodyKB = 1; return nil }); err != nil {
+	if _, err := s.Apply(func(c *config.Config) error { c.MaxBodyKB = 2; return nil }); err != nil {
 		t.Fatal(err)
 	}
-	p := payload("POST", "/upload", strings.Repeat("a", 500), withCType("application/octet-stream"), withHost("app.example", ""))
+	// Zoraxy cut at its own (smaller) size, a whole number of KiB; a shorter,
+	// uneven cut would be a client pause (TestPausedBodyLeavesNoLimitFinding).
+	p := payload("POST", "/upload", strings.Repeat("a", 1024), withCType("application/octet-stream"), withHost("app.example", ""))
 	p.BodyTruncated = true
 	p.Header["Content-Length"] = []string{"2000"}
 	callSniff(t, s, p)

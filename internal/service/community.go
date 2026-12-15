@@ -171,18 +171,35 @@ func (s *Service) PreviewShare(exceptionID, serviceID string, options ...ShareOp
 	return SharePreview{BrokerURL: s.community.Status().BrokerURL, Revision: c.Revision, ExceptionID: exceptionID, Service: q.Service, Body: string(body), Fingerprint: fp}, err
 }
 
+// errSuperseded: the plugin already ships this catalogue entry's additions.
+var errSuperseded = errors.New("This community update is already part of the plugin.")
+
+// offered turns a verified catalogue entry into what this build applies: for a
+// bundled app the bundled profile plus the reviewed additions (OfferedProfile).
+func offered(fn func(profiles.Profile) error) func(profiles.Profile) error {
+	return func(p profiles.Profile) error {
+		o, ok := community.OfferedProfile(p)
+		if !ok {
+			return errSuperseded
+		}
+		return fn(o)
+	}
+}
 func (s *Service) PreviewCommunityProfile(host, id, token string) (ProfilePreview, error) {
 	var out ProfilePreview
-	err := s.community.WithProfile(id, token, func(p profiles.Profile) error {
+	err := s.community.WithProfile(id, token, offered(func(p profiles.Profile) error {
 		var err error
 		out, err = s.previewProfileData(host, p)
 		out.Source, out.CatalogueToken = "community", token
 		return err
-	})
+	}))
 	return out, err
 }
-func (s *Service) ApplyCommunityProfile(host, id, token string, revision uint64) (config.Config, error) {
-	return s.applyProfileResolved(host, false, revision, func(fn func(profiles.Profile) error) error {
-		return s.community.WithProfile(id, token, fn)
+
+// confirmMethods: a bundled app's offer brings the plugin's methods (e.g. PUT,
+// PATCH, DELETE), which the admin confirms exactly like for the bundled profile.
+func (s *Service) ApplyCommunityProfile(host, id, token string, confirmMethods bool, revision uint64) (config.Config, error) {
+	return s.applyProfileResolved(host, confirmMethods, revision, func(fn func(profiles.Profile) error) error {
+		return s.community.WithProfile(id, token, offered(fn))
 	})
 }
