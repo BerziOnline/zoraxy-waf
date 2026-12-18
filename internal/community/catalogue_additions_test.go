@@ -38,13 +38,13 @@ func addition(service string, version int) Proposal {
 
 func TestPrepareAddsToBundledAppsWithoutCopyingThem(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
-	pub, private, _ := ed25519.GenerateKey(rand.Reader)
+	_, private, _ := ed25519.GenerateKey(rand.Reader)
 	empty, _ := canonical(Catalogue{Schema: CatalogueSchema, Version: 0, Profiles: []profiles.Profile{}})
 	for _, id := range []string{"immich", "mattermost", "authentik"} {
 		t.Run(id, func(t *testing.T) {
 			bundled, _ := profiles.Get(id)
 			a, ap := approvedAddition(t, addition(id, bundled.Version), private, now)
-			payload, err := PrepareCatalogue(empty, a, ap, SHA256(empty), "test-broker-instance", pub, 1, now, now.Unix()+3600)
+			payload, err := PrepareCatalogue(empty, a, ap, SHA256(empty), "test-broker-instance", selfPublished("approver", private), 1, now)
 			if err != nil {
 				t.Fatalf("first addition for a bundled app: %v", err)
 			}
@@ -71,7 +71,7 @@ func TestPrepareAddsToBundledAppsWithoutCopyingThem(t *testing.T) {
 			second := addition(id, bundled.Version)
 			second.Argument = "json.title"
 			a2, ap2 := approvedAddition(t, second, private, now)
-			next, err := PrepareCatalogue(payload, a2, ap2, SHA256(payload), "test-broker-instance", pub, 2, now, now.Unix()+3600)
+			next, err := PrepareCatalogue(payload, a2, ap2, SHA256(payload), "test-broker-instance", selfPublished("approver", private), 2, now)
 			if err != nil {
 				t.Fatalf("second addition: %v", err)
 			}
@@ -80,7 +80,7 @@ func TestPrepareAddsToBundledAppsWithoutCopyingThem(t *testing.T) {
 				t.Fatalf("second entry: %+v", c.Profiles[0])
 			}
 			// The same addition twice, or one the plugin already ships, is refused.
-			if _, err := PrepareCatalogue(next, a2, ap2, SHA256(next), "test-broker-instance", pub, 3, now, now.Unix()+3600); err == nil {
+			if _, err := PrepareCatalogue(next, a2, ap2, SHA256(next), "test-broker-instance", selfPublished("approver", private), 3, now); err == nil {
 				t.Fatal("duplicate addition accepted")
 			}
 		})
@@ -90,7 +90,7 @@ func TestPrepareAddsToBundledAppsWithoutCopyingThem(t *testing.T) {
 	q := Proposal{Schema: ProposalSchema, Service: "immich", ProfileVersion: bundled.Version, Kind: "exception", Rules: shipped.Rules[:1], TargetClass: shipped.TargetClass, Argument: shipped.Argument, Method: shipped.Method, Path: shipped.Path, Protocol: shipped.Protocol}
 	if _, err := Sanitize(q); err == nil {
 		a, ap := approvedAddition(t, q, private, now)
-		if _, err := PrepareCatalogue(empty, a, ap, SHA256(empty), "test-broker-instance", pub, 1, now, now.Unix()+3600); err == nil {
+		if _, err := PrepareCatalogue(empty, a, ap, SHA256(empty), "test-broker-instance", selfPublished("approver", private), 1, now); err == nil {
 			t.Fatal("an addition the bundled profile already has was accepted")
 		}
 	}
@@ -100,7 +100,7 @@ func TestCatalogueEntryAtOrBelowTheBundledVersionOffersNothing(t *testing.T) {
 	v, key, _ := catalogueTest(t)
 	bundled, _ := profiles.Get("immich")
 	entry := addition("immich", bundled.Version-1).runtimeProfile() // version == bundled
-	c := Catalogue{Schema: CatalogueSchema, Version: 1, IssuedAt: time.Now().Unix() - 10, ExpiresAt: time.Now().Unix() + 3600, Profiles: []profiles.Profile{entry}}
+	c := Catalogue{Schema: CatalogueSchema, Version: 1, IssuedAt: time.Now().Unix() - 10, Profiles: []profiles.Profile{entry}, Publishers: selfPublished("current", testKey)}
 	// A newer plugin release already ships the additions of an older entry:
 	// the catalogue stays valid for the other apps and older plugin builds.
 	got, err := verifyCat(v, key, c)

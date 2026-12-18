@@ -41,6 +41,7 @@ test('path parts hide in place without leaking the hidden literal in labels',asy
 test('automatic labels and badges distinguish local, paused, tonight and sent',async()=>{
  const {shieldLabel,shieldBadge,communityDate}=await load();
  assert.equal(shieldLabel({display_state:'Stays local',reason:'app not recognised'}),'Local — app not recognised');
+ assert.equal(shieldLabel({display_state:'Stays local',reason:'Already in the app profile'}),'Local — Already in the app profile');
  assert.equal(shieldBadge({display_state:'Shared tonight'}),'Queued for tonight');
  assert.equal(shieldLabel({display_state:'Shared tonight'}),'Queued for tonight');
  assert.equal(shieldBadge({display_state:'Paused'}),'Paused');
@@ -58,17 +59,31 @@ test('Shield disclosure replaces the manual send/consent form',()=>{
  for(const old of ['community-media','community-consent','community-submit'])assert.equal(html.includes(old),false);
  assert.ok(html.includes('Share patterns'));assert.ok(html.includes('What is shared'));
 });
-test('upgrade counts are exhaustive, receipt-first and verified-only',async()=>{
+test('sharing counts are exhaustive and receipt-first',async()=>{
  const {shieldCounts,shieldTone}=await load();
  assert.deepEqual(shieldCounts({}),{shared:0,tonight:0,local:0,updates:0});
  const entries=[{state:'sent',excluded:true},{state:'pending',display_state:'Shared tonight'},{state:'pending',display_state:'Later night'},{state:'pending',display_state:'Waiting'},{state:'local',display_state:'Stays local'},{excluded:true},{state:'failed',display_state:'Not sent'},{display_state:'Paused'}];
- assert.deepEqual(shieldCounts({entries,catalogue_ready:true,profiles:[{},{},{}],offers:[{},{}]}),{shared:1,tonight:3,local:4,updates:2});
- assert.equal(shieldCounts({offers:[{}],catalogue_ready:false}).updates,0);
- // An entry the plugin already ships is in the catalogue but not an update.
- assert.equal(shieldCounts({profiles:[{}],offers:[],catalogue_ready:true}).updates,0);
+ assert.deepEqual(shieldCounts({entries}),{shared:1,tonight:3,local:4,updates:0});
  assert.equal(shieldTone({state:'failed',excluded:true}),'local');
  assert.equal(shieldTone({state:'failed'}),'attention');
  assert.equal(shieldTone({fingerprint:'receipt',last_sent:'receipt',excluded:true}),'shared');
+});
+test('Community updates count only pending host-profile pairs',async()=>{
+ const {shieldCounts}=await load();
+ const offer={id:'mattermost',version:14},authentik={id:'authentik',version:6};
+ const s={offers:[offer,authentik],catalogue_ready:true};
+ const host=(...profiles)=>({profiles});
+ const current={'chat.example':host(offer),'login.example':host(authentik)};
+ const older={...current,'chat.example':host({...offer,version:13})};
+ const twoOlder={...older,'team.example':host({...offer,version:12})};
+ assert.equal(shieldCounts(s,current).updates,0,'all hosts are current');
+ assert.equal(shieldCounts(s,older).updates,1,'one host has an older version');
+ assert.equal(shieldCounts(s,twoOlder).updates,2,'two hosts can apply the same offer');
+ assert.equal(shieldCounts({...s,catalogue_ready:false},twoOlder).updates,0,'catalogue is not ready');
+ assert.equal(shieldCounts(s,{'other.example':{}}).updates,0,'profiles for another host are not updates');
+ assert.equal(shieldCounts(s,{'chat.example':host({...offer,version:15})}).updates,0,'newer versions are not updates');
+ assert.equal(shieldCounts(s,{'/':older['chat.example'],'*.example':older['chat.example']}).updates,0,'only exact saved hosts can update');
+ assert.equal(shieldCounts({profiles:s.offers,offers:[],catalogue_ready:true},twoOlder).updates,0,'only offered profiles can update');
 });
 test('one queued predicate includes retries and excludes receipts, failures and exclusions',async()=>{
  const {overviewText,shieldCounts}=await load();

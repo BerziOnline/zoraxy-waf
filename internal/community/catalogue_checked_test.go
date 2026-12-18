@@ -16,7 +16,7 @@ import (
 // is refused even when the entry's line switches off more rules.
 func TestPrepareContinuesAboveTheBundledVersion(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Second)
-	pub, private, _ := ed25519.GenerateKey(rand.Reader)
+	_, private, _ := ed25519.GenerateKey(rand.Reader)
 	bundled, _ := profiles.Get("mattermost")
 	old := addition("mattermost", 0).exception()
 	old.Rules = []int{942100, 942151}
@@ -26,7 +26,7 @@ func TestPrepareContinuesAboveTheBundledVersion(t *testing.T) {
 	next := addition("mattermost", bundled.Version)
 	next.Argument = "json.title"
 	a, ap := approvedAddition(t, next, private, now)
-	payload, err := PrepareCatalogue(base, a, ap, SHA256(base), "test-broker-instance", pub, 2, now, now.Unix()+3600)
+	payload, err := PrepareCatalogue(base, a, ap, SHA256(base), "test-broker-instance", selfPublished("approver", private), 2, now)
 	if err != nil {
 		t.Fatalf("addition to an entry below the bundled version: %v", err)
 	}
@@ -42,14 +42,14 @@ func TestPrepareContinuesAboveTheBundledVersion(t *testing.T) {
 	// The entry already switches 942151 off for this field (together with 942100).
 	covered := addition("mattermost", bundled.Version)
 	a, ap = approvedAddition(t, covered, private, now)
-	if _, err := PrepareCatalogue(base, a, ap, SHA256(base), "test-broker-instance", pub, 2, now, now.Unix()+3600); err == nil {
+	if _, err := PrepareCatalogue(base, a, ap, SHA256(base), "test-broker-instance", selfPublished("approver", private), 2, now); err == nil {
 		t.Fatal("addition the entry already covers accepted")
 	}
 
 	empty, _ := canonical(Catalogue{Schema: CatalogueSchema, Version: 0, Profiles: []profiles.Profile{}})
 	far := addition("mattermost", bundled.Version+3)
 	a, ap = approvedAddition(t, far, private, now)
-	if _, err := PrepareCatalogue(empty, a, ap, SHA256(empty), "test-broker-instance", pub, 1, now, now.Unix()+3600); err == nil {
+	if _, err := PrepareCatalogue(empty, a, ap, SHA256(empty), "test-broker-instance", selfPublished("approver", private), 1, now); err == nil {
 		t.Fatal("proposal against a version the plugin never had accepted")
 	}
 }

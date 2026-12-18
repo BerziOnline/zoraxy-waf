@@ -19,7 +19,7 @@ try{
  assert.equal((await mf.dispatchFetch('https://benchmark.invalid/ready')).status,200);
  const keys=generateKeyPairSync('ed25519'),payload='x'.repeat(256*1024);
  const key=keys.publicKey.export({type:'spki',format:'der'}).subarray(-32).toString('base64');
- const signature=sign(null,Buffer.from('waf-profile-catalogue/v1\n'+payload),keys.privateKey).toString('base64');
+ const signature=sign(null,Buffer.from('waf-profile-catalogue/v2\n'+payload),keys.privateKey).toString('base64');
  const before=childCPU(),ticksPerSecond=Number(execFileSync('getconf',['CLK_TCK'],{encoding:'utf8'}));
  const r=await mf.dispatchFetch('https://benchmark.invalid/run',{method:'POST',body:JSON.stringify({payload,key,signature,iterations:1000})});
  assert.equal(await r.text(),'verified');const after=childCPU();assert.equal(after.pid,before.pid);

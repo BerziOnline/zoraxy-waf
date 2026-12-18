@@ -41,3 +41,9 @@ test('whole request is exact read-only protocol only', () => {
   assert.deepEqual(parseProposal(canonical(p)), p);
   assert.throws(() => parseProposal(canonical({...p,method:'POST'})));
 });
+
+// Go's encoder always escapes U+2028 and U+2029; the canonical bytes match it.
+test('canonical escapes line and paragraph separators like the plugin', () => {
+  assert.equal(canonical({a:'x\u2028y\u2029z'}), '{"a":"x\\u2028y\\u2029z"}');
+  assert.equal(canonical({'k\u2028':1}), '{"k\\u2028":1}');
+});

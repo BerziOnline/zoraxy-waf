@@ -363,7 +363,15 @@ func (e *Engine) Inspect(ctx context.Context, r *engine.Request, o engine.Option
 			continue
 		}
 		for _, v := range argVariables {
-			if rx := fieldscope.KeyRegex(x.Argument); rx != nil {
+			// Coraza matches a key pattern against the lower-cased field
+			// name (and compares literal keys in lower case), so the pattern
+			// is lower-cased too: "json.*.Title" lifts the rule from Title.
+			// Whether it is a valid pattern is decided as saved.
+			var rx *regexp.Regexp
+			if strings.Contains(x.Argument, "*") && fieldscope.Canonical(x.Argument) {
+				rx = fieldscope.KeyRegex(strings.ToLower(x.Argument))
+			}
+			if rx != nil {
 				tr.RemoveRuleTargetByID(x.RuleID, v, "", rx)
 			} else {
 				tr.RemoveRuleTargetByID(x.RuleID, v, x.Argument, nil)

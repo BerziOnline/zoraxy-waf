@@ -17,6 +17,7 @@ export class TestIntake extends Intake {
        return Response.json(true);
       }
       if(op==='signals')return Response.json([...this.ctx.storage.sql.exec('SELECT * FROM daily_codes')]);
+      if(op==='seed-catalogue'){this.ctx.storage.sql.exec('INSERT OR REPLACE INTO catalogue VALUES (1,?,?,?,?,?)',value.version,value.expires,value.payload,value.key_id,value.signature);return Response.json(true);}
       throw Error('test fixture operation');
     });
   }

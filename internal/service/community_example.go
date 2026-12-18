@@ -1,7 +1,9 @@
 package service
 
 import (
+	"slices"
 	"time"
+
 	"zoraxy-waf-plugin/internal/community"
 	"zoraxy-waf-plugin/internal/config"
 )
@@ -30,6 +32,7 @@ func (s *Service) ShieldStatus() community.ClientStatus {
 		s.applyMu.Unlock()
 	}
 	st := s.CommunityControl().Status()
+	st.WithdrawnHits = withdrawnHits(s.Current(), st.Withdrawn)
 	example, err := CommunityExample()
 	return communityStatusWithExample(st, example, err)
 }
@@ -48,3 +51,29 @@ func communityStatusWithExample(st community.ClientStatus, example SharePreview,
 // Unlike Community(), this accessor never waits for the policy lock. Controls
 // and read-only status must remain available during saves as well as delivery.
 func (s *Service) CommunityControl() *community.Client { return s.community }
+
+// withdrawnHits lists, per host and withdrawn line, the exceptions a profile
+// (bundled or community) put there that the catalogue has since withdrawn.
+// Only exceptions the profile still owns count: a line the admin moved to
+// another host or wrote himself is his own.
+func withdrawnHits(c config.Config, withdrawn []community.Withdrawal) []community.WithdrawnHit {
+	out := []community.WithdrawnHit{}
+	for _, w := range withdrawn {
+		byHost := map[string][]string{}
+		var hosts []string
+		for _, ex := range c.Exceptions {
+			if !sourceIs(ex.Source, w.Service) || ex.Method != w.Method || ex.Path != w.Path || ex.Argument != w.Argument || ex.Protocol != w.Protocol || !slices.Contains(w.Rules, ex.RuleID) {
+				continue
+			}
+			if byHost[ex.Host] == nil {
+				hosts = append(hosts, ex.Host)
+			}
+			byHost[ex.Host] = append(byHost[ex.Host], ex.ID)
+		}
+		slices.Sort(hosts)
+		for _, h := range hosts {
+			out = append(out, community.WithdrawnHit{Host: h, ExceptionIDs: byHost[h], Line: w})
+		}
+	}
+	return out
+}

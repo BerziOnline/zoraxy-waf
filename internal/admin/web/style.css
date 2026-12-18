@@ -76,6 +76,11 @@ html.dark { --bg: #1b1c1d; --card: #242526; --text: #e8eaed; --muted: #a0a6ad; -
 .profile-suggestion, .profile-review { margin: 1rem 0; overflow-wrap: anywhere; min-width: 0; }
 .profile-review { padding: 1rem; border: 1px solid var(--border); border-radius: .5rem; background: var(--card); }
 .profile-review ul { padding-left: 1.25rem; }
+.profile-community { margin-top: .75rem; }
+.profile-community > summary { cursor: pointer; font-weight: 600; }
+.profile-community > .muted { margin: .4rem 0; }
+.profile-community-count { white-space: nowrap; }
+.profile-community-new { color: var(--accent, #2563eb); font-size: .85em; font-weight: 600; }
 .profile-review li { margin-bottom: .8rem; }
 .profile-consent { display: block; margin: 1rem 0; }
 .profile-label { display: inline-block; font-size: .85em; padding: .2rem .45rem; margin: .15rem 0; border: 1px solid var(--border); border-radius: .3rem; color: var(--text); background: var(--track); }
@@ -163,6 +168,9 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .grid { display: grid; gap: 1rem; margin-top: 1rem; }
 .grid.two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .grid.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+#activity > .grid.two:has(#top-rules) { align-items: start; }
+#qos-capacity > .field-info { display: contents; }
+#qos-capacity .field-info-button { vertical-align: middle; }
 .hero { border-radius: 14px; padding: 1.3rem 1.5rem; color: #fff; background: linear-gradient(90deg, #4b5563, #6B7280); }
 .hero.state-ok { background: linear-gradient(90deg, #126749, #147650); }
 .hero.state-warn { background: linear-gradient(90deg, #c97d12, #e8a33a); }
@@ -1098,3 +1106,20 @@ html.dark #exceptions .exception-host-card .settings-item-status > .warn-text { 
   #exceptions .ex-row > .row-actions { grid-column: 1 / -1; flex-direction: row; min-width: 0; margin-top: 8px; }
   #exceptions .ex-row > .row-actions > .ui.button { flex: 1 1 0; padding-left: 10px; padding-right: 10px; }
 }
+/* Community Shield: questions and answers, withdrawn lines, refused updates. */
+.shield-faq h4 { margin: 1.4rem 0 .3rem; font-size: 1rem; font-weight: 700; color: var(--text); }
+.shield-faq h4:first-of-type { margin-top: 1.6rem; }
+.shield-faq details > summary { align-items: flex-start; }
+.shield-faq details > summary::before { margin-top: .5em; }
+.shield-faq details { border-top: 1px solid var(--border); }
+.shield-faq details > div { padding: 0 0 1.1rem 1.35rem; line-height: 1.55; }
+.shield-faq details > div > p { margin: 0 0 .5rem; }
+.shield-faq ul, .shield-faq ol { margin: 0; padding-left: 1.2rem; max-width: 70ch; }
+.shield-faq li { margin: .35rem 0; }
+.shield-withdrawn { list-style: none; padding: 0; margin: 0; }
+.shield-withdrawn-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .6rem 1rem; padding: .75rem 0; border-top: 1px solid var(--border); }
+.shield-withdrawn-row > div { display: flex; flex-direction: column; gap: .2rem; min-width: 0; }
+.shield-withdrawn-scope { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .85rem; overflow-wrap: anywhere; }
+.shield-withdrawn-reason, .shield-refused span { color: var(--muted); }
+#community-withdrawn { border-left: 4px solid var(--warn); }
+.shield-refused { display: flex; align-items: flex-start; gap: .6rem; margin: 0 0 .75rem; padding: .65rem .8rem; border-radius: .5rem; background: var(--bg); border: 1px solid var(--border); overflow-wrap: anywhere; }

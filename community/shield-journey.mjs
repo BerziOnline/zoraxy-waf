@@ -3,13 +3,14 @@
 import assert from 'node:assert/strict';
 import {Miniflare} from '../community-broker/node_modules/miniflare/dist/src/index.js';
 import {createServer} from 'node:http';
-import {generateKeyPairSync,createHash} from 'node:crypto';
+import {generateKeyPairSync,createHash,sign} from 'node:crypto';
 import {readFile,writeFile,mkdir,mkdtemp,rm} from 'node:fs/promises';
 import {spawn,spawnSync} from 'node:child_process';
 import {resolve,join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {createRequire} from 'node:module';
 import {canonical,fingerprint} from '../community-broker/src/contract.mjs';
+import {signViaDialog} from './dialog-sign.mjs';
 // The catalogue must move past the bundled profile; a hard-coded base version turns every profile bump into a rollback.
 const bundledMM=JSON.parse(await readFile(resolve('profiles/mattermost.json'),'utf8')).version;
 const require=createRequire(import.meta.url),{chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright'),{showRow}=require('../tests/exception_nav.cjs');
@@ -17,10 +18,14 @@ const [fixtureBin,catalogueBin,output]=process.argv.slice(2).map(resolvePath=>re
 await mkdir(output,{recursive:true});const temp=await mkdtemp(join(tmpdir(),'shield-journey-'));
 const approval=generateKeyPairSync('ed25519'),catalogue=generateKeyPairSync('ed25519');
 const rawKey=k=>k.export({type:'spki',format:'der'}).subarray(-32).toString('base64');
+// The catalogue key is the root key the fixture pins (id fixture-key); it signs
+// the publisher list, which names the approval key and itself.
+const publisherList={list:{publishers:{approver:rawKey(approval.publicKey),'fixture-key':rawKey(catalogue.publicKey)},schema:'waf-profile-publishers/v1',version:1},root_key:'fixture-key'};
+publisherList.signature=sign(null,Buffer.from('waf-profile-publishers/v1\n'+canonical(publisherList.list)),catalogue.privateKey).toString('base64');
 const hash=b=>createHash('sha256').update(b).digest('hex');
 const run=(cmd,args)=>{const r=spawnSync(cmd,args,{encoding:'utf8'});assert.equal(r.status,0,r.stderr+r.stdout);return r.stdout;};
 const issues=new Map(),errors=[],steps=[],fixtureLog=[];let githubWrites=0,mode='ok',submitted='',servedPayload=null,servedHeaders=null,browser,fixture,overflow=0;
-const instance=new Miniflare({modules:true,modulesRules:[{type:'ESModule',include:['**/*.js'],fallthrough:true}],scriptPath:resolve('community-broker/.dry-run/worker.js'),compatibilityDate:'2026-07-30',bindings:{ENABLED:'true',GITHUB_REPO:'example/private-intake',GITHUB_TOKEN:'synthetic-test-token',RATE_KEY:'synthetic-rate-key-of-at-least-32-characters',AUDIENCE:'test-broker-instance',APPROVAL_PUBLIC_KEY:rawKey(approval.publicKey)},durableObjects:{INTAKE:{className:'Intake',useSQLite:true}},durableObjectsPersist:join(temp,'do'),outboundService:async req=>{
+const instance=new Miniflare({modules:true,modulesRules:[{type:'ESModule',include:['**/*.js'],fallthrough:true}],scriptPath:resolve('community-broker/.dry-run/worker.js'),compatibilityDate:'2026-07-30',bindings:{ENABLED:'true',GITHUB_REPO:'example/private-intake',GITHUB_TOKEN:'synthetic-test-token',RATE_KEY:'synthetic-rate-key-of-at-least-32-characters',AUDIENCE:'test-broker-instance',PUBLISHER_LIST:JSON.stringify(publisherList)},durableObjects:{INTAKE:{className:'Intake',useSQLite:true}},durableObjectsPersist:join(temp,'do'),outboundService:async req=>{
  const u=new URL(req.url);assert.equal(u.origin,'https://api.github.com');
  if(u.pathname==='/repos/example/private-intake')return Response.json({private:true,full_name:'example/private-intake'});
  if(req.method==='POST'){githubWrites++;const v={number:githubWrites,...await req.json()};issues.set(v.number,v);return Response.json(v,{status:201});}
@@ -96,11 +101,8 @@ try{
  await writeFile(join(temp,'artifact.json'),canonical(artifact));await writeFile(join(temp,'challenge.json'),canonical(challenge));await writeFile(join(temp,'approval.pem'),approval.privateKey.export({type:'pkcs8',format:'pem'}));
  const envelope=run(process.execPath,['community-broker/tools/sign-approval.mjs',join(temp,'artifact.json'),join(temp,'challenge.json'),'1',join(temp,'approval.pem'),'--approve-diff',challenge.diff_hash]);
  const accepted=await instance.dispatchFetch('https://broker.invalid/v1/approve',{method:'POST',headers:{'Content-Type':'application/json'},body:envelope});assert.equal(accepted.status,200,await accepted.text());
- const base={schema:'waf-profile-catalogue/v1',version:0,issued_at:0,expires_at:0,profiles:[{schema_version:1,id:'mattermost',name:'Mattermost',version:bundledMM,homepage:'https://mattermost.com',detect:{paths:[]},methods:'website',exceptions:[]}]};
- const baseBytes=canonical(base);await writeFile(join(temp,'baseline.json'),baseBytes);await writeFile(join(temp,'envelope.json'),envelope);await writeFile(join(temp,'approval-public.txt'),rawKey(approval.publicKey));
- run(catalogueBin,['prepare','-input',join(temp,'baseline.json'),'-approve-sha256',hash(baseBytes),'-artifact',join(temp,'artifact.json'),'-approval',join(temp,'envelope.json'),'-audience','test-broker-instance','-key',join(temp,'approval-public.txt'),'-version','1','-expires',String(Math.floor(Date.now()/1000)+3600),'-out',join(temp,'catalogue.json')]);
- servedPayload=await readFile(join(temp,'catalogue.json'));await writeFile(join(temp,'catalogue.pem'),catalogue.privateKey.export({type:'pkcs8',format:'pem'}));
- run(catalogueBin,['sign','-input',join(temp,'catalogue.json'),'-approve-sha256',hash(servedPayload),'-key',join(temp,'catalogue.pem'),'-key-id','fixture-key','-out',join(temp,'headers.json')]);servedHeaders=JSON.parse(await readFile(join(temp,'headers.json'),'utf8'));
+ // The maintainer's dialog builds the catalogue on top of nothing published and signs it.
+ ({payload:servedPayload,headers:servedHeaders}=await signViaDialog({bin:catalogueBin,temp,publishers:publisherList,rootId:'fixture-key',key:catalogue,items:[{issue:1,artifact,challenge,recommend:'approve'}]}));
  const before=await state();await frame.locator('#community-check').click();await frame.locator('#community-catalogue-status').filter({hasText:'Verified catalogue v1'}).waitFor();assert.deepEqual(await state(),before);await row(saved.id).getByText('In catalogue',{exact:true}).waitFor();await pair('06-in-catalogue','#community-shared-card');
  // The community update is a host update like a plugin one: a row here and a task in To do
  // too; it adds the reviewed line to the bundled profile instead of replacing it.
@@ -111,16 +113,25 @@ try{
  const review=frame.locator('#profile-page .profile-review[data-profile="mattermost"][data-host="chat.example"]');await review.filter({hasText:'942151'}).waitFor();assert.deepEqual(await state(),before);
  assert.equal(await review.locator('h3').innerText(),'Mattermost profile update · chat.example');assert.match(await review.locator('.profile-summary').innerText(),/^\d+ new exceptions · 1 unchanged$/,'the old line has the scope of a bundled line');
  await pair('07-community-update-review','#profile-page');
- await review.getByRole('checkbox').check();await review.getByRole('button',{name:'Apply update',exact:true}).click();await review.filter({hasText:'profile applied'}).waitFor();const after=await state();assert.equal(after.hosts['chat.example'].profiles[0].version,bundledMM+1);assert.deepEqual(after.hosts['other.example'],before.hosts['other.example']);assert.equal(after.exceptions.some(e=>e.id==='old-profile'),false);
+ const updateCount=frame.locator('[data-count="updates"] strong'),menuStatus=frame.locator('#settings-menu [data-status="community"]');
+ const reviewUpdates=frame.locator('#community-updates .shield-offer button');
+ assert.equal(await updateCount.textContent(),'1');assert.equal(await menuStatus.textContent(),'Active · 1 update');assert.deepEqual(await reviewUpdates.allTextContents(),['Review update']);
+ const communityUnavailable=r=>r.fulfill({status:503,body:'Fixture: Community refresh unavailable'});
+ await page.route('**/api/community',communityUnavailable);
+ await review.getByRole('checkbox').check();await review.getByRole('button',{name:'Apply update',exact:true}).click();await review.locator('.inline-notice[role]').waitFor();const after=await state();assert.equal(after.hosts['chat.example'].profiles[0].version,bundledMM+1);assert.deepEqual(after.hosts['other.example'],before.hosts['other.example']);assert.equal(after.exceptions.some(e=>e.id==='old-profile'),false);
+ assert.equal(await updateCount.textContent(),'0','a saved update clears the Community count even if Community refresh is unavailable');assert.equal(await menuStatus.textContent(),'Active');assert.equal(await reviewUpdates.count(),0);
+ assert.match(await review.locator('.inline-notice[role="status"]').textContent(),/profile applied/);
+ await page.unroute('**/api/community',communityUnavailable);
  const lines=after.exceptions.filter(e=>e.host==='chat.example'&&e.source===`profile:mattermost@${bundledMM+1}`);assert.ok(lines.some(e=>e.rule_id===942151&&e.argument==='json.message'),'the reviewed line');
  assert.ok(lines.length>40,`the bundled Mattermost lines stay (${lines.length})`);for(const m of ['PUT','PATCH','DELETE'])assert.ok(after.hosts['chat.example'].methods.includes(m),m);
  await frame.locator('#profile-back').click();
- // Applying the catalogue version changes the submitted base version; explicitly keep that new
- // local record out of this transport drill so each clock step targets one item.
+ // The reviewed line is now applied. Shield must keep the original exception
+ // without queuing a new proposal or requiring the admin to opt it out.
  await openShield();await refresh();
- if((await community()).entries.find(e=>e.exception_id===saved.id).state!=='sent'){
-  await row(saved.id).getByRole('button',{name:"Don't share",exact:true}).click();await row(saved.id).getByText('Local — you chose not to share',{exact:true}).waitFor();
- }
+ const covered=await waitItem(saved.id,e=>e.state==='local'&&e.reason==='Already in the app profile');
+ assert.ok(!covered.body&&!covered.fingerprint&&!covered.excluded);
+ assert.deepEqual(after.exceptions.find(e=>e.id===saved.id),saved);
+ await row(saved.id).getByText('Local — Already in the app profile',{exact:true}).waitFor();
  // Add manual unknown / refused / waiting / future examples through the real UI.
  const add=async(name,path,host='chat.example',field='json.message')=>{await frame.locator('[data-tab="exceptions"]').click();await frame.locator('#exception-add').click();for(const [id,value] of Object.entries({'exception-rule':'942151','exception-host':host,'exception-path':path,'exception-method':'POST','exception-argument':field,'exception-reason':name}))await frame.locator('#'+id).fill(value);await frame.locator('#exception-never').check();await frame.getByRole('button',{name:'Save exception',exact:true}).click();await frame.locator('#exception-editor').waitFor({state:'hidden'});const ex=(await state()).exceptions.find(e=>e.reason===name);assert.ok(ex);return ex;};
  const future=await add('Never share before app recognition','/api/future','future.example');await openShield();await row(future.id).getByRole('button',{name:'Never share',exact:true}).click();await waitItem(future.id,e=>e.excluded);await refresh();assert.equal(await row(future.id).getByRole('button',{name:'Share',exact:true}).count(),0);await row(future.id).locator('> details > summary').click();

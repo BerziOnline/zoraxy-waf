@@ -43,23 +43,66 @@ func shieldAllowed(c config.Config, ex config.Exception, services []string, choi
 	return slices.Compact(allowed)
 }
 
+// shieldAppliedPatterns uses the saved scope of the applied lines; a local
+// Hide choice must not turn a literal profile line into a wildcard match.
+func shieldAppliedPatterns(c config.Config, host, serviceID string, opt ShareOptions) map[string]bool {
+	for _, ap := range c.Hosts[host].Profiles {
+		if ap.ID != serviceID {
+			continue
+		}
+		source := profileSource(ap.ID, ap.Version)
+		patterns := map[string]bool{}
+		for _, ex := range c.Exceptions {
+			// Use the ID list only when a record lacks its own provenance.
+			if ex.Host != host || (ex.Source != source && (ex.Source != "" || !slices.Contains(ap.ExceptionIDs, ex.ID))) {
+				continue
+			}
+			p, err := savedProposal(c, ex.ID, serviceID, opt)
+			if err != nil {
+				continue
+			}
+			if _, fp, err := community.Preview(p); err == nil {
+				patterns[fp] = true
+			}
+		}
+		return patterns
+	}
+	return nil
+}
+
 func (s *Service) shieldCandidates(c config.Config, choices map[string]community.ShieldChoice) []community.ShieldCandidate {
 	items := []community.ShieldCandidate{}
 	opt := s.shareOptions(nil)
 	services := s.community.Status().Services
-	for _, ex := range c.Exceptions {
-		if strings.HasPrefix(ex.Source, "profile:") {
-			continue
-		}
-		fromProfile := false
-		for _, h := range c.Hosts {
-			for _, p := range h.Profiles {
-				if slices.Contains(p.ExceptionIDs, ex.ID) {
-					fromProfile = true
-				}
+	profileExceptionIDs := map[string]bool{}
+	for _, h := range c.Hosts {
+		for _, p := range h.Profiles {
+			for _, id := range p.ExceptionIDs {
+				profileExceptionIDs[id] = true
 			}
 		}
-		if fromProfile {
+	}
+
+	// Build the index only for app profiles with a proposal to compare, and
+	// reuse it when multiple local exceptions use the same host and app.
+	type profileKey struct{ host, service string }
+	profilePatterns := map[profileKey]map[string]bool{}
+	covered := func(host string, p community.Proposal) bool {
+		key := profileKey{host, p.Service}
+		patterns, ok := profilePatterns[key]
+		if !ok {
+			patterns = shieldAppliedPatterns(c, host, p.Service, opt)
+			profilePatterns[key] = patterns
+		}
+		if len(patterns) == 0 {
+			return false
+		}
+		_, fp, err := community.Preview(p)
+		return err == nil && patterns[fp]
+	}
+
+	for _, ex := range c.Exceptions {
+		if profileExceptionIDs[ex.ID] || strings.HasPrefix(ex.Source, "profile:") {
 			continue
 		}
 		choice := choices[ex.ID]
@@ -80,10 +123,13 @@ func (s *Service) shieldCandidates(c config.Config, choices map[string]community
 				item.Reason = "Choose which app this pattern belongs to (optional)"
 			}
 		} else {
-			opt.Hide = choice.Hide
-			p, err := savedProposal(c, ex.ID, serviceID, opt)
+			localOpt := opt
+			localOpt.Hide = choice.Hide
+			p, err := savedProposal(c, ex.ID, serviceID, localOpt)
 			if err != nil {
 				item.Reason = shieldReason(err)
+			} else if covered(ex.Host, p) {
+				item.Reason = "Already in the app profile"
 			} else {
 				item.Proposal = p
 			}

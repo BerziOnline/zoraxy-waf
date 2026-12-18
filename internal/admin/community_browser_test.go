@@ -73,7 +73,7 @@ func TestCommunityBrowserFixture(t *testing.T) {
 	}
 	var clock atomic.Int64
 	clock.Store(time.Now().Unix())
-	s, err := service.New(service.Options{DataDir: dir, MaintenanceEvery: -1, Community: &community.OperatorSettings{Clock: func() time.Time { return time.Unix(clock.Load(), 0).In(time.Local) }, BrokerURL: tlsBroker.URL + "/v1/proposals", CatalogueURL: tlsBroker.URL + "/catalogue", Keys: map[string]string{"fixture-key": os.Getenv("WAF_COMMUNITY_FIXTURE_PUBLIC_KEY")}, MinimumVersion: 1}, CommunityTransport: tlsBroker.Client().Transport})
+	s, err := service.New(service.Options{DataDir: dir, MaintenanceEvery: -1, Community: &community.OperatorSettings{Clock: func() time.Time { return time.Unix(clock.Load(), 0).In(time.Local) }, BrokerURL: tlsBroker.URL + "/v1/proposals", CatalogueURL: tlsBroker.URL + "/catalogue", Keys: map[string]string{"fixture-key": os.Getenv("WAF_COMMUNITY_FIXTURE_PUBLIC_KEY")}, MinimumListVersion: 1}, CommunityTransport: tlsBroker.Client().Transport})
 	if err != nil {
 		t.Fatal(err)
 	}

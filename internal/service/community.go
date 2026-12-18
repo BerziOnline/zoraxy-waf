@@ -187,12 +187,24 @@ func offered(fn func(profiles.Profile) error) func(profiles.Profile) error {
 }
 func (s *Service) PreviewCommunityProfile(host, id, token string) (ProfilePreview, error) {
 	var out ProfilePreview
-	err := s.community.WithProfile(id, token, offered(func(p profiles.Profile) error {
+	err := s.community.WithProfile(id, token, func(p profiles.Profile) error {
+		o, added, ok := community.CatalogueOffer(p)
+		if !ok {
+			return errSuperseded
+		}
 		var err error
-		out, err = s.previewProfileData(host, p)
+		if out, err = s.previewProfileData(host, o); err != nil {
+			return err
+		}
 		out.Source, out.CatalogueToken = "community", token
-		return err
-	}))
+		// The whole community share of the offer, not only what is new on this
+		// host: several small updates add up, and the admin sees the sum.
+		out.Community = added
+		if bundled, ok := profiles.Get(id); ok {
+			out.ShippedVersion = bundled.Version
+		}
+		return nil
+	})
 	return out, err
 }
 

@@ -41,7 +41,7 @@ func TestBundledCRSProfileInventory(t *testing.T) {
 
 func TestRejectBroadExceptions(t *testing.T) {
 	p, _ := Get("mattermost")
-	for name, change := range map[string]func(*Exception){"method": func(e *Exception) { e.Method = "" }, "path": func(e *Exception) { e.Path = "/*" }, "wildcard": func(e *Exception) { e.Path = "/a/x*/b" }, "field": func(e *Exception) { e.Argument = "" }, "collection": func(e *Exception) { e.Argument = "ARGS:.*" }, "unknown": func(e *Exception) { e.Rules = []int{932999} }, "score": func(e *Exception) { e.Rules = []int{949110} }, "method-rule": func(e *Exception) { e.Rules = []int{911100} }, "reason": func(e *Exception) { e.Reason = "" },
+	for name, change := range map[string]func(*Exception){"method": func(e *Exception) { e.Method = "" }, "path": func(e *Exception) { e.Path = "/*" }, "wildcard": func(e *Exception) { e.Path = "/a/x*/b" }, "attached-star": func(e *Exception) { e.Path = "/api/v4/posts*" }, "field": func(e *Exception) { e.Argument = "" }, "collection": func(e *Exception) { e.Argument = "ARGS:.*" }, "unknown": func(e *Exception) { e.Rules = []int{932999} }, "score": func(e *Exception) { e.Rules = []int{949110} }, "method-rule": func(e *Exception) { e.Rules = []int{911100} }, "reason": func(e *Exception) { e.Reason = "" },
 		// Whole-request exceptions: only protocol rules, exact path, GET or HEAD.
 		"whole-sqli": func(e *Exception) {
 			e.Argument, e.Method, e.Path, e.Rules, e.TargetClass = "", "GET", "/api/v4/posts", []int{942100}, "sqli"

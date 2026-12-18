@@ -1,5 +1,5 @@
 import {initSignals,purgeSignals,observeSignal,invalidSourceRetry,verifyMaintainerSignature} from './signals.mjs';
-import {initCatalogue,getCatalogue,postCatalogue,MAX_ENVELOPE} from './catalogue.mjs';
+import {initCatalogue,getCatalogue,postCatalogue,publicKeys,deployedList,currentList,signedByPublisher,MAX_ENVELOPE} from './catalogue.mjs';
 import { canonical, parseProposal, fingerprint, changeFor, diffHash, exactKeys } from './contract.mjs';
 
 // These are hard ceilings, not attacker-controlled deployment knobs.
@@ -46,7 +46,10 @@ async function clientHash(ip,secret,day) {
 function configured(env) {
   return validRepo(env.GITHUB_REPO) && typeof env.GITHUB_TOKEN==='string' && env.GITHUB_TOKEN.length>0 &&
     typeof env.RATE_KEY==='string' && env.RATE_KEY.length>=32 && typeof env.AUDIENCE==='string' && /^[a-z0-9-]{8,64}$/.test(env.AUDIENCE) &&
-    typeof env.APPROVAL_PUBLIC_KEY==='string' && /^[A-Za-z0-9+/]{43}=$/.test(env.APPROVAL_PUBLIC_KEY);
+    publishersConfigured(env);
+}
+function publishersConfigured(env) {
+  try{publicKeys(env);return true;}catch{return false;}
 }
 export default {
   async fetch(request,env) {
@@ -65,7 +68,10 @@ export default {
       const ip=request.headers.get('CF-Connecting-IP');
       if(!ip || ip.length>64)return reply(400,'source_required');
       const catalogue=url.pathname==='/v1/catalogue';
-      const cacheKey=new Request(url.origin+'/v1/catalogue',{method:'GET'});
+      // The deployed list is part of the cache key: deploying another list
+      // stops serving cached catalogues of the old one at once.
+      let listKey='none';try{listKey=[...new Uint8Array(await crypto.subtle.digest('SHA-256',utf8.encode(canonical(deployedList(env).list))))].slice(0,8).map(b=>b.toString(16).padStart(2,'0')).join('');}catch{}
+      const cacheKey=new Request(url.origin+'/v1/catalogue?list='+listKey,{method:'GET'});
       if(catalogue&&request.method==='GET') {
         try { const hit=await caches.default.match(cacheKey); if(hit)return hit; } catch { /* A cache outage falls back to bounded durable reads. */ }
       }
@@ -149,7 +155,7 @@ export class Intake {
      const read=request.method==='GET';
      const retry=await this.admit(request.headers.get('X-Client-Hash'),now,read?'catalogue-read-limits':'catalogue-write-limits',read?CATALOGUE_READ_LIMITS:CATALOGUE_WRITE_LIMITS);
      if(retry)return reply(429,'rate_limited',retry);
-     if(request.method==='GET')return getCatalogue(this.ctx.storage.sql,Math.floor(now/1000));
+     if(request.method==='GET')return getCatalogue(this.ctx.storage.sql,this.env);
      let raw;try{raw=await boundedText(request.body,MAX_ENVELOPE);}catch{return reply(413,'invalid_body');}
      return postCatalogue(this.ctx.storage.sql,raw,this.env,Math.floor(now/1000));
     }
@@ -162,6 +168,7 @@ export class Intake {
     }
     let wire;try{wire=await boundedText(request.body,2048);}catch{return reply(413,'invalid_body');}
     if(maintainer){
+      try{currentList(this.ctx.storage.sql,this.env);}catch(err){return err.message==='rollback'?reply(409,'publishers_rollback'):reply(503,'unavailable',60);}
       const invalid=path==='/v1/reject'?'invalid_rejection':'invalid_approval';
       try{await verifyMaintainerSignature(wire,path,this.env,now);}catch{return this.invalidMaintainer(request.headers.get('X-Client-Hash'),now,invalid);}
       const result=path==='/v1/approve'?await this.approve(wire,now):await this.reject(wire,now);
@@ -225,11 +232,13 @@ export class Intake {
       if(canonical(envelope)!==wire)throw Error('canonical');
       grant=envelope.grant;exactKeys(grant,['schema','audience','fingerprint','diff_hash','nonce','expires','issue_number']);
       if(grant.schema!=='waf-profile-rejection/v1'||grant.audience!==this.env.AUDIENCE||!validNumber(grant.issue_number)||!/^[0-9a-f]{64}$/.test(grant.fingerprint)||typeof envelope.signature!=='string'||!/^[A-Za-z0-9+/]{86}==$/.test(envelope.signature))throw Error('grant');
-      if(!Number.isSafeInteger(grant.expires)||grant.expires<=Math.floor(now/1000)||grant.expires>Math.floor(now/1000)+600)throw Error('stale');
       r=await this.getRecord(grant.fingerprint);
+      // A rejection is valid as long as its challenge and at least seven days
+      // from signing (it travels as a file; also for a challenge past its
+      // deadline). Replay is bound by the nonce; the record is deleted below.
       if(!r||r.challenge.nonce!==grant.nonce||r.challenge.diff_hash!==grant.diff_hash||r.challenge.fingerprint!==grant.fingerprint||(r.issue&&r.issue!==grant.issue_number))throw Error('binding');
-      const key=await crypto.subtle.importKey('raw',Uint8Array.from(atob(this.env.APPROVAL_PUBLIC_KEY),c=>c.charCodeAt(0)),{name:'Ed25519'},false,['verify']);
-      if(!await crypto.subtle.verify('Ed25519',key,Uint8Array.from(atob(envelope.signature),c=>c.charCodeAt(0)),utf8.encode('waf-profile-rejection/v1\n'+canonical(grant))))throw Error('signature');
+      if(!Number.isSafeInteger(grant.expires)||grant.expires<=Math.floor(now/1000)||grant.expires>Math.max(r.challenge.expires,Math.floor(now/1000)+7*86400+600))throw Error('stale');
+      if(!await signedByPublisher(this.env,'waf-profile-rejection/v1\n'+canonical(grant),envelope.signature))throw Error('signature');
     }catch{return reply(403,'invalid_rejection');}
     if(r.status==='approved')return reply(409,'already_consumed');
     try {
@@ -267,9 +276,7 @@ export class Intake {
       const p=parseProposal(canonical(artifact.proposal));
       if(canonical(artifact)!==r.artifact || canonical(artifact.diff)!==canonical(changeFor(p)) ||
         await fingerprint(p)!==grant.fingerprint || await diffHash(artifact.diff)!==grant.diff_hash)throw Error('artifact');
-      const key=await crypto.subtle.importKey('raw',Uint8Array.from(atob(this.env.APPROVAL_PUBLIC_KEY),c=>c.charCodeAt(0)),{name:'Ed25519'},false,['verify']);
-      const sig=Uint8Array.from(atob(envelope.signature),c=>c.charCodeAt(0));
-      if(!await crypto.subtle.verify('Ed25519',key,sig,utf8.encode('waf-profile-approval/v1\n'+canonical(grant))))throw Error('signature');
+      if(!await signedByPublisher(this.env,'waf-profile-approval/v1\n'+canonical(grant),envelope.signature))throw Error('signature');
     }catch{return reply(403,'invalid_approval');}
     if(r.status==='approved'||r.status==='rejecting')return reply(409,'already_consumed');
     if(r.issue && r.issue!==grant.issue_number)return reply(403,'issue_mismatch');

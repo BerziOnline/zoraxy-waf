@@ -30,11 +30,20 @@ func TestPrepareAndSignCatalogueExactApproval(t *testing.T) {
 	base := Catalogue{Schema: CatalogueSchema, Version: 0, Profiles: []profiles.Profile{{SchemaVersion: 1, ID: "mattermost", Name: "Mattermost", Version: 3, Homepage: "https://mattermost.com", Detect: profiles.Detect{Paths: []string{}}, Methods: json.RawMessage(`"website"`), Exceptions: []profiles.Exception{}}}}
 	base.Profiles[0].Version = q.ProfileVersion
 	baseline, _ := canonical(base)
-	payload, err := PrepareCatalogue(baseline, a, approval, SHA256(baseline), g.Audience, pub, 1, now, now.Unix()+3600)
+	// The root key (here also the catalogue key) lists both keys.
+	pubs, err := SignPublishers(PublisherList{Version: 1, Publishers: map[string]string{"test-key": base64.StdEncoding.EncodeToString(cp), "approver": base64.StdEncoding.EncodeToString(pub)}}, "test-key", ck)
 	if err != nil {
 		t.Fatal(err)
 	}
-	sig, err := SignCatalogue(payload, SHA256(payload), ck, now)
+	onlyCatalogueKey := selfPublished("test-key", ck)
+	payload, err := PrepareCatalogue(baseline, a, approval, SHA256(baseline), g.Audience, pubs, 1, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SignCatalogue(payload, SHA256(payload), "approver", ck, now); err == nil {
+		t.Fatal("a key must be signed under the id the list gives it")
+	}
+	sig, err := SignCatalogue(payload, SHA256(payload), "test-key", ck, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,34 +59,32 @@ func TestPrepareAndSignCatalogueExactApproval(t *testing.T) {
 	for _, tc := range []struct {
 		name, hash, audience string
 		artifact, approval   []byte
-		key                  ed25519.PublicKey
-		expires              int64
+		publishers           PublisherEnvelope
 	}{
-		{"wrong baseline hash", "00", g.Audience, a, approval, pub, now.Unix() + 3600},
-		{"wrong audience", SHA256(baseline), "other-instance", a, approval, pub, now.Unix() + 3600},
-		{"wrong key", SHA256(baseline), g.Audience, a, approval, cp, now.Unix() + 3600},
-		{"expired output", SHA256(baseline), g.Audience, a, approval, pub, now.Unix() - 1},
-		{"too long", SHA256(baseline), g.Audience, a, approval, pub, now.Unix() + 31*86400},
+		{"wrong baseline hash", "00", g.Audience, a, approval, pubs},
+		{"wrong audience", SHA256(baseline), "other-instance", a, approval, pubs},
+		{"approval key not on the list", SHA256(baseline), g.Audience, a, approval, onlyCatalogueKey},
+		{"no list", SHA256(baseline), g.Audience, a, approval, PublisherEnvelope{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if _, err := PrepareCatalogue(baseline, tc.artifact, tc.approval, tc.hash, tc.audience, tc.key, 1, now, tc.expires); err == nil {
+			if _, err := PrepareCatalogue(baseline, tc.artifact, tc.approval, tc.hash, tc.audience, tc.publishers, 1, now); err == nil {
 				t.Fatal("unsafe preparation")
 			}
 		})
 	}
-	if _, err := SignCatalogue(payload, "00", ck, now); err == nil {
+	if _, err := SignCatalogue(payload, "00", "test-key", ck, now); err == nil {
 		t.Fatal("unsigned full-payload approval")
 	}
 	base.Profiles[0].Methods = json.RawMessage(`"app"`)
 	bad, _ := canonical(base)
-	if _, err := PrepareCatalogue(bad, a, approval, SHA256(bad), g.Audience, pub, 1, now, now.Unix()+3600); err == nil {
+	if _, err := PrepareCatalogue(bad, a, approval, SHA256(bad), g.Audience, pubs, 1, now); err == nil {
 		t.Fatal("blanket method grant")
 	}
 	var altered ApprovedArtifact
 	json.Unmarshal(a, &altered)
 	altered.Diff.AddException.Argument = "json.secret"
 	bad, _ = canonical(altered)
-	if _, err := PrepareCatalogue(baseline, bad, approval, SHA256(baseline), g.Audience, pub, 1, now, now.Unix()+3600); err == nil {
+	if _, err := PrepareCatalogue(baseline, bad, approval, SHA256(baseline), g.Audience, pubs, 1, now); err == nil {
 		t.Fatal("changed approved diff")
 	}
 }

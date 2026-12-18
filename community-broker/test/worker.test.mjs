@@ -6,11 +6,12 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { generateKeyPairSync, sign } from 'node:crypto';
 import { canonical, fingerprint, changeFor, diffHash } from '../src/contract.mjs';
+import { publishers } from './publishers.mjs';
 
 const sample={schema:'waf-profile-proposal/v2',service:'mattermost',profile_version:3,kind:'exception',rules:[942100],target_class:'sqli',argument:'json.message',method:'POST',path:'/api/v4/posts'};
 const keys=generateKeyPairSync('ed25519');
 const publicKey=keys.publicKey.export({type:'spki',format:'der'}).subarray(-32).toString('base64');
-const bindings={ENABLED:'true',GITHUB_REPO:'example/private-intake',GITHUB_TOKEN:'synthetic-test-token',RATE_KEY:'synthetic-test-rate-key-at-least-32-characters',AUDIENCE:'test-broker-instance',APPROVAL_PUBLIC_KEY:publicKey};
+const bindings={ENABLED:'true',GITHUB_REPO:'example/private-intake',GITHUB_TOKEN:'synthetic-test-token',RATE_KEY:'synthetic-test-rate-key-at-least-32-characters',AUDIENCE:'test-broker-instance',PUBLISHER_LIST:JSON.stringify(publishers({approver:publicKey}))};
 // The Worker counts per minute and per day and resets a counter when its window
 // changes (src/worker.mjs admit). Budget tests that need several requests in one
 // window start right after a minute boundary when less than `need` ms remain.
@@ -40,6 +41,8 @@ export async function harness(t,overrides={}) {
   return {
     issues,calls,setMode:m=>{mode=m},
     async restart(){await instance.dispose();instance=create()},
+    // Deploy again with other bindings (e.g. a new publisher list), same storage.
+    async redeploy(changed){await instance.dispose();overrides={...overrides,...changed};instance=create()},
     async storage(){
       const ns=await instance.getDurableObjectNamespace('INTAKE');const stub=ns.get(ns.idFromName('intake-v1'));
       const run=async(op,key,value)=>(await stub.fetch('https://test.invalid/__fixture-storage',{method:'POST',body:JSON.stringify({op,key,value})})).json();
@@ -61,17 +64,22 @@ test('IPv6 /64, independent fetch budget, distinct day codes, signed reject dele
  assert.equal((await h.request('/v1/proposals',sample,{ip:'2001:db8:2::1'})).status,202);
  assert.match(h.issues.get(1).body,/Distinct day codes: 2/);
  const challenge=h.challenge();
- const grant={...challenge,schema:'waf-profile-rejection/v1',expires:Math.floor(Date.now()/1000)+300,issue_number:1};
+ const grant={...challenge,schema:'waf-profile-rejection/v1',issue_number:1};
  const envelope={grant,signature:sign(null,Buffer.from('waf-profile-rejection/v1\n'+canonical(grant)),keys.privateKey).toString('base64')};
  assert.equal((await h.request('/v1/reject',approval(challenge))).status,403,'approval cannot authorize deletion');
  h.setMode('patch-fail');assert.equal((await h.request('/v1/reject',envelope)).status,503);
  const storage=await h.storage();assert.ok(await storage.get('p:'+id),'do not free slot before GitHub readback');
- h.setMode('ok');await h.restart();assert.equal((await h.request('/v1/reject',envelope)).status,200);
+ // A publisher removed from the deployed list can no longer answer.
+ const other=generateKeyPairSync('ed25519').publicKey.export({type:'spki',format:'der'}).subarray(-32).toString('base64');
+ h.setMode('ok');await h.redeploy({PUBLISHER_LIST:JSON.stringify(publishers({other},2))});assert.equal((await h.request('/v1/reject',envelope)).status,403,'removed publisher');
+ // Deploying the older list again is a rollback: no answer counts until a newer list is deployed.
+ await h.redeploy({PUBLISHER_LIST:JSON.stringify(publishers({approver:publicKey}))});let back=await h.request('/v1/reject',envelope);assert.equal(back.status,409);assert.equal((await back.json()).error,'publishers_rollback');
+ await h.redeploy({PUBLISHER_LIST:JSON.stringify(publishers({approver:publicKey},3))});assert.equal((await h.request('/v1/reject',envelope)).status,200);
  assert.equal(h.issues.get(1).state,'closed');assert.equal(h.issues.get(1).body,'');assert.equal(await (await h.storage()).get('p:'+id),null);
  assert.equal((await h.request('/v1/approved/'+id)).status,404);
 });
 
-function rejection(challenge){const grant={...challenge,schema:'waf-profile-rejection/v1',expires:Math.floor(Date.now()/1000)+300,issue_number:1};return {grant,signature:sign(null,Buffer.from('waf-profile-rejection/v1\n'+canonical(grant)),keys.privateKey).toString('base64')}}
+function rejection(challenge){const grant={...challenge,schema:'waf-profile-rejection/v1',issue_number:1};return {grant,signature:sign(null,Buffer.from('waf-profile-rejection/v1\n'+canonical(grant)),keys.privateKey).toString('base64')}}
 test('approved cannot be rejected',async t=>{const h=await harness(t);await h.request('/v1/proposals',sample);const ch=h.challenge();assert.equal((await h.request('/v1/approve',approval(ch))).status,200);assert.equal((await h.request('/v1/reject',rejection(ch))).status,409);assert.notEqual(h.issues.get(1).body,'');});
 test('null body deletion readback',async t=>{const h=await harness(t);await h.request('/v1/proposals',sample);const ch=h.challenge();h.setMode('null-body');assert.equal((await h.request('/v1/reject',rejection(ch))).status,200);assert.equal(await (await h.storage()).get('p:'+await fingerprint(sample)),null);});
 test('approved slots and expired uncertain slots',async t=>{
@@ -180,4 +188,20 @@ test('default off, strict body/schema, no unsupported scopes or raw values leave
   assert.equal(h.calls.length,0);
   const golden=JSON.parse(await readFile('../community/testdata/privacy.json','utf8'))[0];
   assert.equal(canonical(golden.input),golden.output);assert.equal(await fingerprint(golden.input),golden.fingerprint);
+});
+// A rejection is valid as long as the proposal's challenge, like an approval:
+// it is bound to the challenge (nonce, expiry), not to a few minutes.
+test('rejection is valid until the challenge expires, not only for minutes',async t=>{
+ const h=await harness(t);await h.request('/v1/proposals',sample);const challenge=h.challenge();
+ const signed=grant=>({grant,signature:sign(null,Buffer.from('waf-profile-rejection/v1\n'+canonical(grant)),keys.privateKey).toString('base64')});
+ for(const expires of [Math.floor(Date.now()/1000)-1,Math.max(challenge.expires,Math.floor(Date.now()/1000)+7*86400+600)+5])assert.equal((await h.request('/v1/reject',signed({...challenge,schema:'waf-profile-rejection/v1',expires,issue_number:1}))).status,403,String(expires));
+ assert.equal((await h.request('/v1/reject',signed({...challenge,schema:'waf-profile-rejection/v1',issue_number:1}))).status,200);
+});
+// A proposal past its deadline can still be removed with a short rejection.
+test('a proposal whose challenge expired can still be rejected for seven days',async t=>{
+ const h=await harness(t);await h.request('/v1/proposals',sample);const challenge=h.challenge();
+ const st=await h.storage(),r=await st.get('p:'+challenge.fingerprint);await st.put('p:'+challenge.fingerprint,{...r,challenge:{...r.challenge,expires:Math.floor(Date.now()/1000)-10}});
+ const signed=grant=>({grant,signature:sign(null,Buffer.from('waf-profile-rejection/v1\n'+canonical(grant)),keys.privateKey).toString('base64')});
+ assert.equal((await h.request('/v1/reject',signed({...challenge,schema:'waf-profile-rejection/v1',expires:Math.floor(Date.now()/1000)+7*86400,issue_number:1}))).status,200);
+ assert.equal(h.issues.get(1).body,'');
 });

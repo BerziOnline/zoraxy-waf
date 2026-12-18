@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { Miniflare } from 'miniflare';
 import { createServer } from 'node:http';
-import { generateKeyPairSync, createHash } from 'node:crypto';
+import { generateKeyPairSync, createHash, sign } from 'node:crypto';
 import { readFile, writeFile, mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { spawn, spawnSync } from 'node:child_process';
 import { resolve, join } from 'node:path';
@@ -17,11 +17,15 @@ await mkdir(output,{recursive:true});
 const temp=await mkdtemp(join(tmpdir(),'community-journey-'));
 const approval=generateKeyPairSync('ed25519'), catalogue=generateKeyPairSync('ed25519');
 const rawKey=k=>k.export({type:'spki',format:'der'}).subarray(-32).toString('base64');
+// The catalogue key is the root key the fixture pins (id fixture-key); it signs
+// the publisher list, which names the approval key and itself.
+const publisherList={list:{publishers:{approver:rawKey(approval.publicKey),'fixture-key':rawKey(catalogue.publicKey)},schema:'waf-profile-publishers/v1',version:1},root_key:'fixture-key'};
+publisherList.signature=sign(null,Buffer.from('waf-profile-publishers/v1\n'+canonical(publisherList.list)),catalogue.privateKey).toString('base64');
 const issues=new Map();let githubWrites=0, mode='reject', servedPayload=null, servedHeaders=null, instance,fixture,browser;
 const errors=[],steps=[];let overflow=0,submitted='';
 const hash=b=>createHash('sha256').update(b).digest('hex');
 const run=(cmd,args)=>{const r=spawnSync(cmd,args,{encoding:'utf8',env:{...process.env,WRANGLER_SEND_METRICS:'false'}});assert.equal(r.status,0,`${cmd}: ${r.stderr} ${r.stdout}`);return r.stdout;};
-instance=new Miniflare({modules:true,modulesRules:[{type:'ESModule',include:['**/*.js'],fallthrough:true}],scriptPath:resolve('.dry-run/worker.js'),compatibilityDate:'2026-07-30',bindings:{ENABLED:'true',GITHUB_REPO:'example/private-intake',GITHUB_TOKEN:'synthetic-test-token',RATE_KEY:'synthetic-rate-key-of-at-least-32-characters',AUDIENCE:'test-broker-instance',APPROVAL_PUBLIC_KEY:rawKey(approval.publicKey)},durableObjects:{INTAKE:{className:'Intake',useSQLite:true}},durableObjectsPersist:join(temp,'do'),outboundService:async req=>{
+instance=new Miniflare({modules:true,modulesRules:[{type:'ESModule',include:['**/*.js'],fallthrough:true}],scriptPath:resolve('.dry-run/worker.js'),compatibilityDate:'2026-07-30',bindings:{ENABLED:'true',GITHUB_REPO:'example/private-intake',GITHUB_TOKEN:'synthetic-test-token',RATE_KEY:'synthetic-rate-key-of-at-least-32-characters',AUDIENCE:'test-broker-instance',PUBLISHER_LIST:JSON.stringify(publisherList)},durableObjects:{INTAKE:{className:'Intake',useSQLite:true}},durableObjectsPersist:join(temp,'do'),outboundService:async req=>{
  const u=new URL(req.url);assert.equal(u.origin,'https://api.github.com');
  if(u.pathname==='/repos/example/private-intake')return Response.json({private:true,full_name:'example/private-intake'});
  if(req.method==='POST'){githubWrites++;const v={number:githubWrites,...await req.json()};issues.set(v.number,v);return Response.json(v,{status:201});}
@@ -149,9 +153,9 @@ try {
  const approved=await instance.dispatchFetch('https://broker.invalid/v1/approved/'+fp);assert.equal(approved.status,200);assert.equal(await approved.text(),canonical(artifact));steps.push('07-exact-diff-signed-human-approval');
  // First catalogue uses a separately reviewed restricted baseline, not a silent
  // conversion of the broader bundled profile. The final replacement is reviewed again.
- const base={schema:'waf-profile-catalogue/v1',version:0,issued_at:0,expires_at:0,profiles:[{schema_version:1,id:'mattermost',name:'Mattermost',version:3,homepage:'https://mattermost.com',detect:{paths:[]},methods:'website',exceptions:[]}]};
- const baseBytes=canonical(base);await writeFile(join(temp,'baseline.json'),baseBytes);await writeFile(join(temp,'envelope.json'),envelope);await writeFile(join(temp,'approval-public.txt'),rawKey(approval.publicKey));
- const prepare=run(catalogueBin,['prepare','-input',join(temp,'baseline.json'),'-approve-sha256',hash(baseBytes),'-artifact',join(temp,'artifact.json'),'-approval',join(temp,'envelope.json'),'-audience','test-broker-instance','-key',join(temp,'approval-public.txt'),'-version','1','-expires',String(Math.floor(Date.now()/1000)+3600),'-out',join(temp,'catalogue.json')]);
+ const base={schema:'waf-profile-catalogue/v2',version:0,issued_at:0,profiles:[{schema_version:1,id:'mattermost',name:'Mattermost',version:3,homepage:'https://mattermost.com',detect:{paths:[]},methods:'website',exceptions:[]}]};
+ const baseBytes=canonical(base);await writeFile(join(temp,'baseline.json'),baseBytes);await writeFile(join(temp,'envelope.json'),envelope);await writeFile(join(temp,'publishers.json'),canonical(publisherList));
+ const prepare=run(catalogueBin,['prepare','-input',join(temp,'baseline.json'),'-approve-sha256',hash(baseBytes),'-artifact',join(temp,'artifact.json'),'-approval',join(temp,'envelope.json'),'-audience','test-broker-instance','-publishers',join(temp,'publishers.json'),'-version','1','-out',join(temp,'catalogue.json')]);
  servedPayload=await readFile(join(temp,'catalogue.json'));await writeFile(join(temp,'catalogue.pem'),catalogue.privateKey.export({type:'pkcs8',format:'pem'}));
  const signing=run(catalogueBin,['sign','-input',join(temp,'catalogue.json'),'-approve-sha256',hash(servedPayload),'-key',join(temp,'catalogue.pem'),'-key-id','fixture-key','-out',join(temp,'headers.json')]);servedHeaders=JSON.parse(await readFile(join(temp,'headers.json'),'utf8'));
  await writeFile(join(output,'operator-tool.log'),prepare+signing);steps.push('08-catalogue-prepared-and-signed-offline');
@@ -170,7 +174,7 @@ try {
  await frame.locator('#community-profile-review').getByRole('button',{name:'Apply profile',exact:true}).click();await frame.locator('#community-profile-review').filter({hasText:'profile applied'}).waitFor();
  const after=await state();assert.equal(after.hosts['chat.example'].profiles[0].version,4);assert.deepEqual(after.exceptions.find(e=>e.id==='other'),before.exceptions.find(e=>e.id==='other'));assert.deepEqual(after.hosts['other.example'],before.hosts['other.example']);assert.ok(after.exceptions.find(e=>e.id===saved.id));assert.equal(after.exceptions.some(e=>e.id==='old-profile'),false);await shot('12-explicit-host-apply');
  // A signed removal is a notice only, never an exception deletion.
- const removedCatalogue={schema:'waf-profile-catalogue/v1',version:2,issued_at:Math.floor(Date.now()/1000),expires_at:Math.floor(Date.now()/1000)+3600,profiles:[]};
+ const removedCatalogue={schema:'waf-profile-catalogue/v2',version:2,issued_at:Math.floor(Date.now()/1000),profiles:[],publishers:publisherList};
  servedPayload=Buffer.from(canonical(removedCatalogue));await writeFile(join(temp,'removed.json'),servedPayload);
  run(catalogueBin,['sign','-input',join(temp,'removed.json'),'-approve-sha256',hash(servedPayload),'-key',join(temp,'catalogue.pem'),'-key-id','fixture-key','-out',join(temp,'removed-headers.json')]);servedHeaders=JSON.parse(await readFile(join(temp,'removed-headers.json'),'utf8'));
  await frame.locator('#community-check').click();await frame.locator('#community-catalogue-status').filter({hasText:'Verified catalogue v2'}).waitFor();await frame.locator('#community-updates').filter({hasText:'is not offered in this catalogue'}).waitFor();await frame.locator('#community-updates').filter({hasText:'the new-service profile is not offered'}).waitFor();assert.deepEqual(await state(),after);assert.equal(await frame.locator('#community-profile-review .profile-review').count(),0);await shot('13-removal-notice-keeps-policy');

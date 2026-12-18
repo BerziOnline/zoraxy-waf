@@ -76,7 +76,11 @@ func newCommunityFixture(t *testing.T) *communityFixture {
 	f.pub, f.priv, _ = ed25519.GenerateKey(rand.Reader)
 	p := profiles.Profile{SchemaVersion: 1, ID: "mattermost", Name: "Mattermost", Version: bundledMattermostVersion() + 1, Homepage: "https://mattermost.com", Detect: profiles.Detect{Paths: []string{}}, Methods: json.RawMessage(`"website"`), Exceptions: []profiles.Exception{{Rules: []int{942151}, Method: "POST", Path: "/api/v4/posts", Argument: "json.message", TargetClass: "sqli", Reason: "This narrowly scoped exception requires explicit administrator review."}}}
 	now := time.Now().Unix()
-	f.payload, _ = json.Marshal(community.Catalogue{Schema: community.CatalogueSchema, Version: 1, IssuedAt: now - 1, ExpiresAt: now + 3600, Profiles: []profiles.Profile{p}})
+	list, err := community.SignPublishers(community.PublisherList{Version: 1, Publishers: map[string]string{"test-key": base64.StdEncoding.EncodeToString(f.pub)}}, "test-key", f.priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.payload, _ = json.Marshal(community.Catalogue{Schema: community.CatalogueSchema, Version: 1, IssuedAt: now - 1, Profiles: []profiles.Profile{p}, Publishers: list})
 	f.sig = ed25519.Sign(f.priv, append([]byte(community.CatalogueSchema+"\n"), f.payload...))
 	ts := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		f.hits.Add(1)
@@ -123,7 +127,7 @@ func newCommunityFixture(t *testing.T) *communityFixture {
 }
 func (f *communityFixture) start(t *testing.T) {
 	var err error
-	f.s, err = service.New(service.Options{DataDir: f.dir, MaintenanceEvery: -1, Build: func(config.Config) (engine.Engine, error) { return communityEngine{}, nil }, SetGCPercent: func(int) int { return 100 }, Community: &community.OperatorSettings{BrokerURL: f.endpoint + "/v1/proposals", CatalogueURL: f.endpoint + "/catalogue", Keys: map[string]string{"test-key": base64.StdEncoding.EncodeToString(f.pub)}, MinimumVersion: 1}, CommunityTransport: f.transport})
+	f.s, err = service.New(service.Options{DataDir: f.dir, MaintenanceEvery: -1, Build: func(config.Config) (engine.Engine, error) { return communityEngine{}, nil }, SetGCPercent: func(int) int { return 100 }, Community: &community.OperatorSettings{BrokerURL: f.endpoint + "/v1/proposals", CatalogueURL: f.endpoint + "/catalogue", Keys: map[string]string{"test-key": base64.StdEncoding.EncodeToString(f.pub)}, MinimumListVersion: 1}, CommunityTransport: f.transport})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -353,6 +357,17 @@ func TestCommunityUpdateAddsToBundledProfileAndIsAHostUpdate(t *testing.T) {
 	bundled, _ := profiles.Get("mattermost")
 	if string(pr.Profile.Methods) != string(bundled.Methods) || len(pr.MethodsAfter) <= len(pr.MethodsBefore) {
 		t.Fatalf("methods come from the bundled profile: %s %v", pr.Profile.Methods, pr.MethodsAfter)
+	}
+	// The review names the whole community share on top of the shipped version.
+	if pr.ShippedVersion != bundled.Version || len(pr.Community) == 0 {
+		t.Fatalf("community lines of the offer: shipped v%d, %+v", pr.ShippedVersion, pr.Community)
+	}
+	for _, line := range pr.Community {
+		for _, e := range bundled.Exceptions {
+			if e.Method == line.Method && e.Path == line.Path && e.Argument == line.Argument && e.Protocol == line.Protocol && slices.Equal(e.Rules, line.Rules) {
+				t.Fatalf("a shipped line counted as community: %+v", line)
+			}
+		}
 	}
 	req := map[string]any{"host": "chat.example", "id": "mattermost", "source": "community", "catalogue_token": st.CatalogueToken, "action": "apply", "confirm_methods": true, "revision": pr.Revision}
 	if w := f.request("POST", "/ui/api/profiles/change", req); w.Code != 200 {

@@ -1,10 +1,14 @@
 import policy from '../../community/privacy.json' with { type: 'json' };
 export { policy };
 const encoder = new TextEncoder();
+// Go's encoder always escapes U+2028 and U+2029; the canonical bytes do too, so
+// plugin, tool and community service write and expect the same bytes.
+const separators=s=>s.replace(/\u2028/g,'\\u2028').replace(/\u2029/g,'\\u2029');
 export function canonical(value) {
  if(Array.isArray(value))return '['+value.map(canonical).join(',')+']';
- if(value!==null&&typeof value==='object')return '{'+Object.keys(value).sort().map(k=>JSON.stringify(k)+':'+canonical(value[k])).join(',')+'}';
- return JSON.stringify(value);
+ if(value!==null&&typeof value==='object')return '{'+Object.keys(value).sort().map(k=>separators(JSON.stringify(k))+':'+canonical(value[k])).join(',')+'}';
+ const out=JSON.stringify(value);
+ return typeof out==='string'?separators(out):out;
 }
 export function exactKeys(obj,keys) {
  if(!obj||typeof obj!=='object'||Array.isArray(obj)||Object.keys(obj).sort().join(',')!==[...keys].sort().join(','))throw Error('schema');

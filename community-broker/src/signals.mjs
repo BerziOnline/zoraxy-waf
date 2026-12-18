@@ -1,4 +1,5 @@
 import {canonical,exactKeys} from './contract.mjs';
+import {signedByPublisher} from './catalogue.mjs';
 const dayMS=86400000;
 export function initSignals(sql){
  sql.exec('CREATE TABLE IF NOT EXISTS daily_codes (fingerprint TEXT, day INTEGER, code TEXT, PRIMARY KEY(fingerprint,day,code))');
@@ -43,6 +44,5 @@ export async function verifyMaintainerSignature(wire,path,env,now){
  const g=envelope.grant;exactKeys(g,['schema','audience','fingerprint','diff_hash','nonce','expires','issue_number']);
  const domain=path==='/v1/reject'?'waf-profile-rejection/v1':'waf-profile-approval/v1';
  if(g.schema!==domain||g.audience!==env.AUDIENCE||!/^[0-9a-f]{64}$/.test(g.fingerprint)||!/^[0-9a-f]{64}$/.test(g.diff_hash)||!/^[0-9a-f]{32}$/.test(g.nonce)||!Number.isSafeInteger(g.issue_number)||g.issue_number<1||!Number.isSafeInteger(g.expires)||g.expires<=Math.floor(now/1000)||typeof envelope.signature!=='string'||!/^[A-Za-z0-9+/]{86}==$/.test(envelope.signature))throw Error('grant');
- const key=await crypto.subtle.importKey('raw',Uint8Array.from(atob(env.APPROVAL_PUBLIC_KEY),c=>c.charCodeAt(0)),{name:'Ed25519'},false,['verify']);
- if(!await crypto.subtle.verify('Ed25519',key,Uint8Array.from(atob(envelope.signature),c=>c.charCodeAt(0)),new TextEncoder().encode(domain+'\n'+canonical(g))))throw Error('signature');
+ if(!await signedByPublisher(env,domain+'\n'+canonical(g),envelope.signature))throw Error('signature');
 }

@@ -87,7 +87,7 @@ func (countingBody) Close() error { return nil }
 func TestClientDownloadStreamingBoundAndDeadline(t *testing.T) {
 	pub, _, _ := ed25519.GenerateKey(rand.Reader)
 	n := atomic.Int64{}
-	settings := &OperatorSettings{CatalogueURL: "https://catalogue.example/current", MinimumVersion: 1, Keys: map[string]string{"test-key": base64.StdEncoding.EncodeToString(pub)}}
+	settings := &OperatorSettings{CatalogueURL: "https://catalogue.example/current", MinimumListVersion: 1, Keys: map[string]string{"test-key": base64.StdEncoding.EncodeToString(pub)}}
 	c := OpenClient(t.TempDir(), settings, clientTransport(func(r *http.Request) (*http.Response, error) {
 		if r.Header.Get("Cookie") != "" || r.Header.Get("Authorization") != "" {
 			t.Error("ambient credentials")

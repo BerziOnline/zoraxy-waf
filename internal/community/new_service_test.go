@@ -12,7 +12,7 @@ import (
 
 func TestPrepareNewService(t *testing.T) {
 	now := time.Now()
-	pub, key, _ := ed25519.GenerateKey(rand.Reader)
+	_, key, _ := ed25519.GenerateKey(rand.Reader)
 	p := sample()
 	p.Service = "new-service"
 	p.ProfileVersion = 0
@@ -32,7 +32,7 @@ func TestPrepareNewService(t *testing.T) {
 	// a metadata-only seed, never an installable profile.
 	seed := profiles.Profile{SchemaVersion: 1, ID: p.Service, Version: 0, Name: "New Service", Homepage: "https://service.example", Detect: profiles.Detect{Paths: []string{}}, Methods: json.RawMessage(`"website"`), Exceptions: []profiles.Exception{}}
 	base, _ := canonical(Catalogue{Schema: CatalogueSchema, Version: 0, Profiles: []profiles.Profile{seed}})
-	out, err := PrepareCatalogue(base, a, env, SHA256(base), g.Audience, pub, 1, now, now.Unix()+3600)
+	out, err := PrepareCatalogue(base, a, env, SHA256(base), g.Audience, selfPublished("approver", key), 1, now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,10 +42,10 @@ func TestPrepareNewService(t *testing.T) {
 	}
 	// A truly empty baseline requires a separately supplied reviewed identity.
 	empty, _ := canonical(Catalogue{Schema: CatalogueSchema, Version: 0, Profiles: []profiles.Profile{}})
-	if _, err = PrepareCatalogue(empty, a, env, SHA256(empty), g.Audience, pub, 1, now, now.Unix()+3600); err == nil {
+	if _, err = PrepareCatalogue(empty, a, env, SHA256(empty), g.Audience, selfPublished("approver", key), 1, now); err == nil {
 		t.Fatal("invented identity")
 	}
-	out, err = PrepareCatalogue(empty, a, env, SHA256(empty), g.Audience, pub, 1, now, now.Unix()+3600, seed)
+	out, err = PrepareCatalogue(empty, a, env, SHA256(empty), g.Audience, selfPublished("approver", key), 1, now, seed)
 	if err != nil {
 		t.Fatal("new service from empty baseline", err)
 	}

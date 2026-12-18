@@ -2,7 +2,6 @@ package community
 
 import (
 	"crypto/ed25519"
-	"crypto/rand"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -14,10 +13,7 @@ import (
 
 func catalogueTest(t *testing.T) (*CatalogueVerifier, ed25519.PrivateKey, string) {
 	t.Helper()
-	pub, key, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatal(err)
-	}
+	pub, key := testKey.Public().(ed25519.PublicKey), testKey
 	path := filepath.Join(t.TempDir(), "catalogue.json")
 	v, err := OpenCatalogueVerifier(path, map[string]ed25519.PublicKey{"current": pub}, 1)
 	if err != nil {
@@ -30,7 +26,7 @@ func catSample() Catalogue {
 	p := sample().runtimeProfile()
 	bundled, _ := profiles.Get(p.ID)
 	p.Version = bundled.Version + 1
-	return Catalogue{Schema: CatalogueSchema, Version: 1, IssuedAt: time.Now().Unix() - 10, ExpiresAt: time.Now().Unix() + 3600, Profiles: []profiles.Profile{p}}
+	return Catalogue{Schema: CatalogueSchema, Version: 1, IssuedAt: time.Now().Unix() - 10, Profiles: []profiles.Profile{p}, Publishers: selfPublished("current", testKey)}
 }
 func verifyCat(v *CatalogueVerifier, key ed25519.PrivateKey, c Catalogue) (Catalogue, error) {
 	b, _ := json.Marshal(c)
@@ -50,7 +46,7 @@ func TestCatalogueSignatureRuntimeGateAndLimits(t *testing.T) {
 		t.Fatal("tampered")
 	}
 	for name, mutate := range map[string]func(*Catalogue){
-		"expired": func(c *Catalogue) { c.ExpiresAt = c.IssuedAt }, "future": func(c *Catalogue) { c.IssuedAt = time.Now().Unix() + 100 },
+		"no list": func(c *Catalogue) { c.Publishers = PublisherEnvelope{} }, "future": func(c *Catalogue) { c.IssuedAt = time.Now().Unix() + 100 },
 		"schema": func(c *Catalogue) { c.Schema = "wrong" }, "wildcard": func(c *Catalogue) { c.Profiles[0].Exceptions[0].Path = "/*" },
 		"rule":       func(c *Catalogue) { c.Profiles[0].Exceptions[0].Rules = []int{949110} },
 		"reason":     func(c *Catalogue) { c.Profiles[0].Exceptions[0].Reason = "bad" },
@@ -96,17 +92,36 @@ func TestCataloguePersistentRollbackEquivocationRemoval(t *testing.T) {
 	defer v2.Close()
 	q := c
 	q.Version = 9
+	// An older or equivocating catalogue is refused before the attack test
+	// runs on it: Signed applies the same version check without remembering.
+	signed := func(c Catalogue) bool {
+		b, _ := json.Marshal(c)
+		_, ok := v2.Signed(b, "current", ed25519.Sign(key, append([]byte(CatalogueSchema+"\n"), b...)))
+		return ok
+	}
+	if !signed(c) {
+		t.Fatal("the remembered catalogue itself is worth testing")
+	}
+	if signed(q) {
+		t.Fatal("an older catalogue must not reach the attack test")
+	}
+	if e := c; func() bool { e.IssuedAt--; return signed(e) }() {
+		t.Fatal("an equivocating catalogue must not reach the attack test")
+	}
 	if _, err := verifyCat(v2, key, q); err != ErrRollback {
 		t.Fatal("rollback", err)
 	}
 	q = c
-	q.ExpiresAt++
+	q.IssuedAt--
 	if _, err := verifyCat(v2, key, q); err != ErrRollback {
 		t.Fatal("equivocation", err)
 	}
 	q = catSample()
 	q.Version = 11
 	q.Profiles[0].Exceptions[0].Reason = "This changed reason must increment the profile version."
+	if signed(q) {
+		t.Fatal("an entry that reuses its version must not reach the attack test")
+	}
 	if _, err := verifyCat(v2, key, q); err != ErrRollback {
 		t.Fatal("profile version reuse", err)
 	}
@@ -119,6 +134,9 @@ func TestCataloguePersistentRollbackEquivocationRemoval(t *testing.T) {
 	q = catSample()
 	q.Version = 12
 	q.Profiles[0].Version--
+	if signed(q) {
+		t.Fatal("an entry that goes back must not reach the attack test")
+	}
 	if _, err := verifyCat(v2, key, q); err != ErrRollback {
 		t.Fatal("removed pin lost", err)
 	}

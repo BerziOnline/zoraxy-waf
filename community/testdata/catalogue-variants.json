@@ -1,5 +1,10 @@
 [
  {"name":"different-protocol","variants":[{}, {"protocol":"body-form"}],"valid":true},
  {"name":"true-duplicate","variants":[{"protocol":"body-form"},{"protocol":"body-form"}],"valid":false},
- {"name":"legacy-duplicate","variants":[{},{}],"valid":false}
+ {"name":"legacy-duplicate","variants":[{},{}],"valid":false},
+ {"name":"tab-in-exception-reason","variants":[{"reason":"Notes quote SQL\tcode."}],"valid":true},
+ {"name":"empty-protocol-key","variants":[{"protocol":""}],"valid":false,"error":"not safe to publish"},
+ {"name":"null-protocol-key","variants":[{"protocol":null}],"valid":false,"error":"not safe to publish"},
+ {"name":"media-type-key","variants":[{"media_type":""}],"valid":false,"error":"schema"},
+ {"name":"line-separator-in-reason","variants":[{"reason":"Notes quote\u2028SQL code."}],"valid":true}
 ]

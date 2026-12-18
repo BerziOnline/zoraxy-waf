@@ -319,7 +319,7 @@ function renderStatus(sum){
  hero.className = 'hero state-' + (state==='ok'?'warn':state)+(hero.classList.contains('hero-quiet')?' hero-quiet':'');
  $('hero-headline').textContent = state === 'bad' ? 'Engine problem'
   : n && L.blocking === n ? (sum.uncovered?.length ? `Blocking attacks on ${n === 1 ? 'the inspected host' : `all ${n} inspected hosts`}` : `Blocking attacks on ${n === 1 ? 'the' : 'all ' + n} host${n === 1 ? '' : 's'}`)
-  : n && L.blocking ? `${L.blocking} of ${hs(n)} block${L.blocking === 1 ? 's' : ''} attacks`
+  : n && L.blocking ? `${L.blocking} of ${n}${c.uninspected ? ' inspected' : ''} host${n === 1 ? '' : 's'} block${L.blocking === 1 ? 's' : ''} attacks`
   : n && c.waiting ? 'Not blocking yet: decisions open' : n && c.restart ? 'Not blocking yet · learning must restart' : n && L.learning ? 'Learning: nothing is blocked yet'
   : n && L.report ? 'Report only: nothing is blocked'
   : n ? 'Inspection is off'
@@ -354,6 +354,9 @@ function renderTasks(){
  if(c.open)holds.push([`${c.open} decision${c.open===1?'':'s'} open`,(c.waiting?'Blocking waits for you on ':'On ')+hostList(rows.filter(r=>openCount(r)),r=>`${r.host} (${openCount(r)})`),'Make decisions',()=>{$('host-search').value='';$('host-filter').value='decisions';$('host-more').open=false;tab('hosts');renderHosts();},c.waiting?'hold':'']);
  if(c.restart)holds.push([`Learning must restart on ${c.restart} host${c.restart===1?'':'s'}`,`${hostList(rows.filter(r=>hostState(r)==='restart'),r=>r.host)}: blocking waits until learning has started again`,c.restart===1?'Open host':'Open first host',()=>{const r=hostsData.hosts.find(r=>hostState(r)==='restart');if(r)reviewUI.open(r.host);},'hold']);
  if(hero.dataset.noHost==='true')holds.push(['No host is inspected yet','Add the WAF tag to a route in Zoraxy (HTTP Proxy); hosts appear with their first request','Open HTTP Proxy in Zoraxy',()=>zoraxyTab('httprp'),'hold']);
+ // A withdrawn profile line stays until the admin removes it (Community Shield tab, one click).
+ const withdrawn=rows.flatMap(r=>(r.withdrawn||[]).map(w=>({host:r.host,line:w.line})));
+ if(withdrawn.length){const w=withdrawn[0];profileRows.push([withdrawn.length===1?`Withdrawn profile line on ${w.host}`:`${withdrawn.length} withdrawn profile lines`,withdrawn.length===1?w.line.reason:hostList(withdrawn,x=>`${x.line.service} on ${x.host}`),'Review',async()=>{document.querySelector('[data-tab="community"]').click();await communityUI.refresh(true);$('community-withdrawn').scrollIntoView({block:'start'});},undefined,withdrawn.map(x=>x.host+' '+x.line.path+' '+x.line.rules).join()]);}
  // A newer version of an applied profile is never applied on its own: only the admin can review and apply it.
  const updates=rows.flatMap(r=>(r.applied_profiles||[]).filter(p=>p.update_available).map(p=>({host:r.host,id:p.id,name:p.name,token:p.update_source==='community'?p.update_token:''})));
  if(updates.length){const u=updates[0];profileRows.push([updates.length===1?`Profile update for ${u.host}`:`${updates.length} profile updates`,updates.length===1?`${u.name}${u.token?' · community update':''}: review the changes and apply them`:hostList(updates,x=>`${x.name} on ${x.host}`),'Review update',async()=>{for(const [k,e] of profileReviews)if(e.target==='profile-page')profileReviews.delete(k);profilePageMode='update';await openProfile(u.host,u.id,'profile-page',u.token);tab('profile-page');},undefined,updates.map(x=>x.host+' '+x.id+' '+x.token).join()]);} // a new catalogue token redraws the button
@@ -1002,9 +1005,10 @@ function ipCell(ip) {
 // "SQL injection in field comment" first, method, path and rule below; never a value.
 function requestCell(ev) {
  const req = `${ev.method} ${ev.path}`;
- if(ev.count)return stack(el('div',familyName(ev.category)+(ev.where?' in '+ev.where.replace(/^Field /,'field '):'')),muted(`${req} · ${requests(ev.count)} · ${sourceLabel(ev)}`));
+ const where = ev.category === 'Method not allowed' && ev.where === 'method' ? '' : ev.where;
+ if(ev.count)return stack(el('div',familyName(ev.category)+(where?' in '+where.replace(/^Field /,'field '):'')),muted(`${req} · ${requests(ev.count)} · ${sourceLabel(ev)}`));
  if (!ev.rule) return stack(req, (ev.matches || []).length ? muted(ev.category) : null);
- return stack(el('div', ev.where ? `${ev.category} in ${ev.where}` : ev.category), muted(`${req} · rule ${ev.rule}`));
+ return stack(el('div', where ? `${ev.category} in ${where}` : ev.category), muted(`${req} · rule ${ev.rule}`));
 }
 const RESULT = {blocked: 'Blocked', would_block: 'Not blocked', error: 'Error', oversize: 'Body too large', allowed: 'Allowed'};
 // What a partly inspected request left uninspected (event field "partial").
@@ -1489,6 +1493,25 @@ function profileEntries(list, expiry, cls = '') {
  }
  return ul;
 }
+// A catalogue offer names its whole community share on top of the version the
+// plugin ships, not only what is new on this host: several small updates add up.
+function communityShare(pr, p) {
+ const fresh = l => pr.new.some(e => e.method === l.method && e.path === l.path && (e.argument || '') === (l.argument || '') && l.rules.includes(e.rule_id));
+ const n = pr.community.length, added = pr.community.filter(fresh).length, lines = n === 1 ? 'line' : 'lines';
+ const d = document.createElement('details'), s = document.createElement('summary'); d.className = 'profile-community';
+ // One label element: the summary lays out its children as separate items.
+ const label = el('span', pr.shipped_version ? `From the community: ${n} ${lines} on top of the version shipped with the plugin (v${pr.shipped_version})` : `From the community: all ${n} ${lines} (the plugin ships no ${p.name} profile)`);
+ if (added) label.append(' ', el('span', `· ${added} new in this update`, 'profile-community-count'));
+ s.append(label);
+ const ul = el('ul');
+ for (const l of pr.community) {
+  const head = el('strong', `${l.argument ? 'Field ' + l.argument : 'Whole request'} · ${ruleText(l.rules)}`); breakAfterDots(head);
+  const li = el('li'); li.append(stack(head, el('div', `${l.method} ${l.path}`), fresh(l) ? el('div', 'New in this update', 'profile-community-new') : null));
+  ul.append(li);
+ }
+ d.append(s, muted('Every line here was reviewed and passed the attack test of this plugin, counted together with all other lines for the same field.'), ul);
+ return d;
+}
 function profileReviewCard(entry) {
  const pr = entry.preview, p = pr.profile, key = profileKey(pr.host, p.id), box = el('div', '', 'profile-review');
  box.dataset.profile = p.id; box.dataset.host = pr.host;
@@ -1513,9 +1536,11 @@ function profileReviewCard(entry) {
   if (pr.kept.length) { const d = document.createElement('details'), s = document.createElement('summary'); d.className = 'profile-kept'; s.textContent = `Unchanged (${entries(pr.kept)})`; d.append(s, profileEntries(pr.kept, true)); box.append(d); }
  } else if (!pr.unchanged && pr.new.length) box.append(el('h4', 'Exceptions after Apply · expire in 1 year'), profileEntries(pr.new, false, 'profile-new'));
  if (!pr.added.length && !p.crs_plugin && !pr.unchanged) box.append(muted('No rule exceptions.'));
+ if (pr.source === 'community' && pr.community?.length) box.append(communityShare(pr, p));
  let consent = null;
  const extra = pr.methods_after.filter(m => !pr.methods_before.includes(m));
  if (extra.length && !pr.unchanged) { const l = el('label', '', 'profile-consent'); consent = document.createElement('input'); consent.type = 'checkbox'; consent.checked = !!entry.confirmMethods; l.append(consent, ` Also allow ${extra.join(', ')} on this host (needed to apply the profile)`); box.append(l); }
+ if (pr.blocked && !pr.unchanged) box.append(el('p', pr.blocked, 'warn-text profile-blocked'));
  const apply = button(pr.unchanged ? 'Applied' : update ? 'Apply update' : 'Apply profile', async () => {
   if (busy) return; busy = true; apply.disabled = true;
   let saved = false;
@@ -1523,6 +1548,7 @@ function profileReviewCard(entry) {
    if(!await confirmCopy(pr.host))return;
    const result = await api('api/profiles/change', {method:'POST', body:JSON.stringify({host:pr.host, id:p.id, action:'apply', confirm_methods:!!consent?.checked, revision:pr.revision, source:pr.source || '', catalogue_token:pr.catalogue_token || ''})});
    saved = true; config = result.config;
+   if (pr.source === 'community') communityUI.renderProfileUpdates();
    await refreshHosts();
    const host = hostsData.hosts.find(h => h.host === pr.host);
    const resolved = (host?.findings || []).filter(f => f.status === 'resolved' && result.resolved_keys.includes(f.key)).length;
@@ -1533,8 +1559,8 @@ function profileReviewCard(entry) {
    profileMessages.set(key, {text:saved ? 'Profile saved. Refresh failed; reload to see the decisions.' : e.message, error:true});
    if (saved) entry.preview = {...pr, unchanged:true};
   } finally { busy = false; renderLearning(); renderManualProfile(); renderCommunityReview(); renderProfilePage(); }
- }, pr.unchanged || (!!consent && !consent.checked), 'primary');
- if (consent) consent.addEventListener('change', () => { entry.confirmMethods = consent.checked; apply.disabled = !consent.checked || busy; });
+ }, pr.unchanged || !!pr.blocked || (!!consent && !consent.checked), 'primary');
+ if (consent) consent.addEventListener('change', () => { entry.confirmMethods = consent.checked; apply.disabled = !consent.checked || busy || !!pr.blocked; });
  box.append(apply);
  const msg = profileMessages.get(key); if (msg) { const n = el('div', msg.text, 'inline-notice ui message ' + (msg.error ? 'negative' : 'positive')); n.setAttribute('role', msg.error ? 'alert' : 'status'); box.append(n); }
  box.append(button(update && !pr.unchanged ? 'Not now' : pr.source === 'community' ? 'Keep current policy' : 'Close review', () => { profileReviews.delete(key); profileMessages.delete(key); renderLearning(); renderManualProfile(); renderCommunityReview(); if (entry.target === 'profile-page') tab('overview'); }));
@@ -1591,7 +1617,7 @@ function appliedProfilesCell(r) {
  )));
 }
 
-const communityUI = initCommunity({api, getConfig: () => config, profileName: id => profileCatalogue.find(p => p.id === id)?.name || id, isBundled: id => profileCatalogue.some(p => p.id === id), getSuggestions: host => hostsData?.hosts?.find(h=>h.host===host)?.suggested_profiles || [], reviewProfile: (host, id, token) => openProfile(host, id, 'community-profile-review', token), invalidateReviews: token => {
+const communityUI = initCommunity({api, getConfig: () => config, profileName: id => profileCatalogue.find(p => p.id === id)?.name || id, isBundled: id => profileCatalogue.some(p => p.id === id), getSuggestions: host => hostsData?.hosts?.find(h=>h.host===host)?.suggested_profiles || [], reviewProfile: (host, id, token) => openProfile(host, id, 'community-profile-review', token), removeExceptions: async (ids, message) => { await save(c => { c.exceptions = c.exceptions.filter(e => !ids.includes(e.id)); }, message); await refreshHosts(); }, invalidateReviews: token => {
  for (const [key, entry] of profileReviews) if (entry.target === 'community-profile-review' && entry.preview.catalogue_token !== token) { profileReviews.delete(key); profileMessages.delete(key); }
  renderCommunityReview();
 }});

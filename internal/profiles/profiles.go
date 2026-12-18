@@ -79,6 +79,18 @@ func ValidPath(p string) bool {
 	return pathscope.Valid(p) && p != "/" && p != "/*" && !strings.Contains(p, "\t")
 }
 
+// attachedStar: a star joined to other characters (/download*), the legacy
+// prefix form. Profile lines use whole-segment stars only, which the attack
+// test can intersect exactly.
+func attachedStar(p string) bool {
+	for _, s := range strings.Split(p, "/") {
+		if strings.Contains(s, "*") && s != "*" {
+			return true
+		}
+	}
+	return false
+}
+
 // ExtraMethods returns only methods outside the always-allowed CRS defaults.
 func (p Profile) ExtraMethods() ([]string, error) {
 	var preset string
@@ -191,7 +203,7 @@ func (p Profile) Validate() error {
 		if len(StoredReason(p, e)) > 500 {
 			return bad("reason and accepted blind spots together exceed 500 characters")
 		}
-		if !methodRX.MatchString(e.Method) || e.Method == "TRACE" || e.Method == "CONNECT" || !ValidPath(e.Path) {
+		if !methodRX.MatchString(e.Method) || e.Method == "TRACE" || e.Method == "CONNECT" || !ValidPath(e.Path) || attachedStar(e.Path) {
 			return bad("exceptions require method, narrow path and named argument")
 		}
 		if (e.Protocol != "" || e.MediaType != "") && e.TargetClass == ClassSecret {

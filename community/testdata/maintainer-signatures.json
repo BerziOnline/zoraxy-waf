@@ -1,0 +1,11 @@
+{
+ "key_seed_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+ "artifact": "{\"diff\":{\"add_exception\":{\"argument\":\"json.message\",\"method\":\"POST\",\"path\":\"/api/*/posts\",\"reason\":\"This narrowly scoped exception requires explicit administrator review.\",\"rules\":[942100],\"target_class\":\"sqli\"},\"base_version\":0,\"next_version\":1,\"schema\":\"waf-profile-change/v1\",\"service\":\"new-service\"},\"proposal\":{\"argument\":\"json.message\",\"kind\":\"exception\",\"method\":\"POST\",\"path\":\"/api/*/posts\",\"profile_version\":0,\"rules\":[942100],\"schema\":\"waf-profile-proposal/v2\",\"service\":\"new-service\",\"target_class\":\"sqli\"}}",
+ "challenge": "{\"audience\":\"test-instance\",\"diff_hash\":\"067d8c03f38dcc603f5c1ceed5b21300e44f6388920c7c9b00ea0484ff4f63af\",\"expires\":4102444800,\"fingerprint\":\"8017d5370722c0b8e1340df72d35af365f6d4e3a71ccfbcbb5b5e89ac08523ed\",\"nonce\":\"1234567890abcdef1234567890abcdef\",\"schema\":\"waf-profile-approval/v1\"}",
+ "issue": 7,
+ "approve_diff": "067d8c03f38dcc603f5c1ceed5b21300e44f6388920c7c9b00ea0484ff4f63af",
+ "approval": "{\"grant\":{\"audience\":\"test-instance\",\"diff_hash\":\"067d8c03f38dcc603f5c1ceed5b21300e44f6388920c7c9b00ea0484ff4f63af\",\"expires\":4102444800,\"fingerprint\":\"8017d5370722c0b8e1340df72d35af365f6d4e3a71ccfbcbb5b5e89ac08523ed\",\"issue_number\":7,\"nonce\":\"1234567890abcdef1234567890abcdef\",\"schema\":\"waf-profile-approval/v1\"},\"signature\":\"5vsX6p2mEsrMfKW3WNZK5S5e5cT2MVSdIkRFM5rp3RSCgFLNV8JsIqvxaDfJSueFea1K4RMwTGGw4QIdmXGHAw==\"}",
+ "rejection_now": 1800000000,
+ "rejection_fingerprint": "8017d5370722c0b8e1340df72d35af365f6d4e3a71ccfbcbb5b5e89ac08523ed",
+ "rejection": "{\"grant\":{\"audience\":\"test-instance\",\"diff_hash\":\"067d8c03f38dcc603f5c1ceed5b21300e44f6388920c7c9b00ea0484ff4f63af\",\"expires\":4102444800,\"fingerprint\":\"8017d5370722c0b8e1340df72d35af365f6d4e3a71ccfbcbb5b5e89ac08523ed\",\"issue_number\":7,\"nonce\":\"1234567890abcdef1234567890abcdef\",\"schema\":\"waf-profile-rejection/v1\"},\"signature\":\"GEa25pc6gB+nWL9OKDBuqYDzlonSUyC+IvCEUT9IkYlDw9Us/CbQL6zP1t8GBrKZJGQq08OPJEDQrTXC/+pFBw==\"}"
+}

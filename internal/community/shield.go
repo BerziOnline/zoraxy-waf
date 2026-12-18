@@ -112,14 +112,29 @@ func (q *Queue) StartShield() error {
 	if b != nil {
 		state.Enabled = state.Enabled && q.state.Enabled
 	}
-	q.shield = &shieldStore{store: store, state: state}
-	// Adopt legacy transport receipts before the spool is reused.
+	// Adopt transport receipts before the spool is reused.
 	for _, entry := range q.state.Entries {
 		if entry.State == "sent" {
-			q.shield.state.Receipts[entry.Fingerprint] = entry.Created
+			state.Receipts[entry.Fingerprint] = entry.Created
 		}
 	}
-	trimReceipts(q.shield.state.Receipts, q.shield.state.Entries)
+	// The spool can have the confirmed send while the ledger still contains
+	// the rebased proposal, if the process stopped between the two writes.
+	for _, entry := range q.state.Entries {
+		if entry.State != "sent" || entry.ExceptionID == "" {
+			continue
+		}
+		// The spool validates the proposal and fingerprint, not its stored body.
+		wire, _, err := Preview(entry.Proposal)
+		if err != nil || string(wire) != entry.Body {
+			continue
+		}
+		for i := range state.Entries {
+			state.restoreConfirmedRebase(&state.Entries[i], entry)
+		}
+	}
+	trimReceipts(state.Receipts, state.Entries)
+	q.shield = &shieldStore{store: store, state: state}
 	q.state.Enabled = state.Enabled
 	if err := q.persistShield(); err != nil {
 		store.close()
@@ -233,6 +248,15 @@ func (q *Queue) schedule(at time.Time) int64 {
 	}
 	return result
 }
+
+func onlyProfileVersionChanged(a, b Proposal) bool {
+	if a.ProfileVersion == b.ProfileVersion {
+		return false
+	}
+	b.ProfileVersion = a.ProfileVersion
+	return reflect.DeepEqual(a, b)
+}
+
 func (q *Queue) Reconcile(candidates []ShieldCandidate) (err error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -279,6 +303,12 @@ func (q *Queue) Reconcile(candidates []ShieldCandidate) (err error) {
 			fp = ""
 		} else if err != nil {
 			return err
+		}
+		if e.Fingerprint != "" && candidate.Reason == "" && e.Reason == "" && candidate.Revision == e.Revision &&
+			(e.LastSent == e.Fingerprint || state.Receipts[e.Fingerprint] > 0) && onlyProfileVersionChanged(e.Proposal, candidate.Proposal) {
+			// The receipt belongs to the original wire bytes, not the new base version.
+			fp = e.Fingerprint
+			e.Next = 0
 		}
 		if fp != e.Fingerprint || candidate.Reason != e.Reason || candidate.Revision != e.Revision || !exists {
 			e.Revision = candidate.Revision
@@ -419,16 +449,32 @@ func (q *Queue) reserveShield(entry QueueEntry) error {
 	}
 	return q.persistShield()
 }
+
+// Restore the exact acknowledged bytes without replacing current choices.
+func (state *shieldState) restoreConfirmedRebase(e *QueueEntry, entry QueueEntry) {
+	if entry.State != "sent" || e.ExceptionID != entry.ExceptionID || e.Fingerprint == entry.Fingerprint ||
+		e.Reason != "" || e.Revision != entry.Revision || e.LastSent == e.Fingerprint ||
+		state.Receipts[e.Fingerprint] > 0 || !onlyProfileVersionChanged(entry.Proposal, e.Proposal) {
+		return
+	}
+	e.Proposal, e.Fingerprint, e.Body = entry.Proposal, entry.Fingerprint, entry.Body
+	e.LastSent, e.State, e.Next = entry.Fingerprint, "sent", 0
+	e.Attempts, e.Failure = entry.Attempts, entry.Failure
+}
+
 func (q *Queue) finishShield(entry QueueEntry) {
 	state := &q.shield.state
 	state.PauseUntil = q.state.PauseUntil
 	if entry.State == "sent" {
 		state.Receipts[entry.Fingerprint] = q.now().Unix()
-		trimReceipts(state.Receipts, state.Entries)
 	}
 	for i := range state.Entries {
 		e := &state.Entries[i]
-		if e.ExceptionID != entry.ExceptionID || e.Fingerprint != entry.Fingerprint {
+		if e.ExceptionID != entry.ExceptionID {
+			continue
+		}
+		if e.Fingerprint != entry.Fingerprint {
+			state.restoreConfirmedRebase(e, entry)
 			continue
 		}
 		if entry.State == "sent" {
@@ -442,6 +488,9 @@ func (q *Queue) finishShield(entry QueueEntry) {
 			due = state.PauseUntil
 		}
 		e.Next = q.schedule(time.Unix(due, 0).In(q.now().Location()))
+	}
+	if entry.State == "sent" {
+		trimReceipts(state.Receipts, state.Entries)
 	}
 }
 func (q *Queue) ShieldStatus() (bool, []QueueEntry) {

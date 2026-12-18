@@ -56,7 +56,7 @@ function broadWhy(parts,a){
 }
 function narrow(parts,a){
  const fields=new Set(parts.filter(p=>p.argument).map(p=>p.argument));
- if(fields.size)return `The exception is narrow: ${fields.size===1?'one field':plural(fields.size,'field')} at this one address; all other checks stay.`;
+ if(fields.size)return `The exception is narrow: ${fields.size===1?'one field':plural(fields.size,'field')} at this one address.`;
  if(parts.some(p=>p.protocol))return 'The exception is narrow: this one address, and the content is still checked.';
  return 'The setting covers this one address only.';
 }

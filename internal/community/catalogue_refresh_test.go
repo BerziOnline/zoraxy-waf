@@ -29,7 +29,7 @@ func TestClientFetchesTheCatalogueOnItsOwn(t *testing.T) {
 	bundled, _ := profiles.Get("immich")
 	entry := addition("immich", bundled.Version).runtimeProfile()
 	now := time.Now().Unix()
-	payload, _ := json.Marshal(Catalogue{Schema: CatalogueSchema, Version: 1, IssuedAt: now - 1, ExpiresAt: now + 3600, Profiles: []profiles.Profile{entry}})
+	payload, _ := json.Marshal(Catalogue{Schema: CatalogueSchema, Version: 1, IssuedAt: now - 1, Publishers: selfPublished("k", key), Profiles: []profiles.Profile{entry}})
 	sig := base64.StdEncoding.EncodeToString(ed25519.Sign(key, append([]byte(CatalogueSchema+"\n"), payload...)))
 	var hits, failing, none atomic.Int32
 	none.Store(1)
@@ -46,7 +46,7 @@ func TestClientFetchesTheCatalogueOnItsOwn(t *testing.T) {
 		h.Set("X-WAF-Catalogue-Signature", sig)
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(payload)), Header: h, ContentLength: int64(len(payload)), Request: r}, nil
 	})
-	c := OpenClient(t.TempDir(), &OperatorSettings{CatalogueURL: "https://broker.example/v1/catalogue", Keys: map[string]string{"k": base64.StdEncoding.EncodeToString(pub)}, MinimumVersion: 1}, rt)
+	c := OpenClient(t.TempDir(), &OperatorSettings{CatalogueURL: "https://broker.example/v1/catalogue", Keys: map[string]string{"k": base64.StdEncoding.EncodeToString(pub)}, MinimumListVersion: 1}, rt)
 	defer c.Close()
 	wait := func(cond func() bool, what string) {
 		t.Helper()

@@ -57,6 +57,13 @@ type ProfilePreview struct {
 	// Open findings of the host, and how many of them applying resolves.
 	Open   int `json:"open"`
 	Covers int `json:"covers"`
+	// A catalogue offer: every community line it holds on top of the version
+	// the plugin ships (ShippedVersion 0: the plugin ships no profile for it).
+	Community      []profiles.Exception `json:"community,omitempty"`
+	ShippedVersion int                  `json:"shipped_version,omitempty"`
+	// Blocked: why Apply is refused on this host (lines of two app profiles
+	// would meet, one of them from the community).
+	Blocked string `json:"blocked,omitempty"`
 }
 
 func profileSource(id string, version int) string { return fmt.Sprintf("profile:%s@%d", id, version) }
@@ -172,6 +179,13 @@ func (s *Service) previewProfileData(host string, p profiles.Profile) (ProfilePr
 	now := s.opts.Now()
 	s.seedAlias(&c, host)
 	pr := profilePreview(c, host, p, now)
+	if !pr.Unchanged {
+		sim := c.Clone()
+		applyProfileTo(&sim, host, p, pr)
+		if err := profileOverlap(c, config.WithPathSyntax(sim)); err != nil {
+			pr.Blocked = err.Error()
+		}
+	}
 	// What applying does to the host's open findings, counted the same way
 	// as afterwards: the configuration as it would be saved.
 	routes, info := s.routeSnapshot(0)

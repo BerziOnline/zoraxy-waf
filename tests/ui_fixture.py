@@ -139,6 +139,15 @@ def main():
             seed(data)
             from budget_fixture import seed as budget_seed
             budget_seed(data)
+        if seed_file := os.environ.get("WAF_FIXTURE_SEED"):
+            # Any seed file: seed(data) fills the data directory and may return
+            # replacement routes (Zoraxy's route list JSON as bytes).
+            import importlib.util
+            spec = importlib.util.spec_from_file_location("fixture_seed", seed_file)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            if routes := module.seed(data):
+                ROUTES = routes
         try:
             server = http.server.ThreadingHTTPServer(("127.0.0.1", 18483), Proxy)
         except OSError as err:

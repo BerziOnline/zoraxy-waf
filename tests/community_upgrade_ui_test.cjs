@@ -83,9 +83,62 @@ const errors=[],csp=[],shots=[],checks=[],geometry=[];
  await check('info button accessible disclosure and exact example',async()=>{assert.equal(await frame.locator('#community-info').getAttribute('aria-expanded'),'true');assert.ok(await frame.locator('#community-privacy').isVisible());await frame.locator('#community-privacy details summary').click();assert.equal(await frame.locator('#community-example').textContent(),JSON.stringify(example,null,2));});
  await shot('what-is-shared','Open disclosure: Shared / Never shared, all facts, Immich exact example and provider','#community-share-card',true);
  await frame.locator('#community-info').click();
- state={...state,catalogue_ready:true,catalogue_version:7,verified_at:1795482000,expires_at:1795568400,catalogue_token:'synthetic-token',profiles:[{id:'mattermost',name:'Mattermost',version:4}],offers:[{id:'mattermost',name:'Mattermost',version:4}]};await refresh();
+ const offer={id:'mattermost',name:'Mattermost',version:require('../profiles/mattermost.json').version+1};
+ state={...state,catalogue_ready:true,catalogue_version:7,verified_at:1795482000,catalogue_token:'synthetic-token',profiles:[offer],offers:[offer]};await refresh();
  await shot('updates-available','Verified catalogue and per-host update picker; no automatic Apply','#community-updates-card',true);
  await check('verified update count',async()=>{assert.equal(await frame.locator('[data-count="updates"] strong').innerText(),'1');assert.equal(await frame.locator('[data-count="updates"] small').innerText(),'Ready to apply');});
+ // The review of a catalogue offer names the whole community share on top of the
+ // shipped version (here two lines, one new), not only what is new on the host.
+ await check('offer review shows all community lines on top of the shipped version',async()=>{
+  const offer=frame.locator('#community-updates [data-offer="mattermost"]');
+  const host=await offer.locator('select option').nth(1).getAttribute('value');assert.ok(host,'a host to preview');
+  const line=(method,path,argument,rules)=>({method,path,argument,rules,target_class:'sqli',reason:'Synthetic community line.'});
+  const fresh={host,method:'POST',path:'/api/v4/files/*/search',argument:'json.query',rule_id:932380,source:'profile:mattermost@6',reason:'Mattermost v6: Synthetic community line.'};
+  const preview={source:'community',catalogue_token:'synthetic-token',revision:1,host,profile:{schema_version:1,id:'mattermost',name:'Mattermost',version:6,exceptions:[]},methods_before:['GET','POST'],methods_after:['GET','POST'],added:[fresh],removed:[],new:[fresh],kept:[],dropped:[],unchanged:false,open:0,covers:0,community:[line('POST','/api/v4/posts','json.message',[942151]),line('POST','/api/v4/files/*/search','json.query',[932380])],shipped_version:5};
+  const route=r=>r.fulfill({json:preview});await page.route('**/api/profiles/preview?*',route);
+  await offer.locator('select').selectOption(host);await offer.getByRole('button',{name:'Preview for this host',exact:true}).click();
+  const share=frame.locator('#community-profile-review .profile-community');await share.waitFor();
+  assert.equal(await share.locator('summary').innerText(),'From the community: 2 lines on top of the version shipped with the plugin (v5) · 1 new in this update');
+  await share.locator('summary').click();
+  assert.equal(await share.locator('li').count(),2);assert.equal(await share.locator('.profile-community-new').count(),1);
+  assert.match(await share.locator('li').nth(1).innerText(),/Field json\.query · Rule 932380[\s\S]*POST \/api\/v4\/files\/\*\/search[\s\S]*New in this update/);
+  await page.unroute('**/api/profiles/preview?*',route);
+ });
+ await shot('offer-community-share','Offer review: all community lines on top of the shipped version','#community-profile-review',true);
+ // A signed entry the plugin's attack test refused, and a withdrawn line a host still has.
+ const withdrawnLine={service:'mattermost',method:'POST',path:'/api/v4/posts',argument:'json.message',rules:[942100],reason:'The app evaluates this field since version 9.'};
+ state={...state,refused:[{id:'notes',name:'Notes',version:3,reason:'Not offered: this plugin\'s attack test refused the update. POST /api/notes json.text: no SQL injection attack of the test set is blocked any more.'}],withdrawn:[withdrawnLine],withdrawn_hits:[{host:'app.example',exception_ids:['withdrawn-1'],line:withdrawnLine}]};await refresh();
+ await check('refused update shown with its reason, never offered',async()=>{assert.equal(await frame.locator('#community-updates .shield-refused').count(),1);assert.match(await frame.locator('#community-updates .shield-refused').innerText(),/Notes v3: Not offered: this plugin's attack test refused the update/);assert.equal(await frame.locator('[data-count="updates"] strong').innerText(),'1');assert.equal(await frame.locator('#community-updates [data-offer="notes"]').count(),0);});
+ await shot('withdrawn','Withdrawn profile line with its reason and one-click removal','#community-withdrawn',true);
+ await check('withdrawn line: removal is one click and saves without the exception',async()=>{
+  assert.ok(await frame.locator('#community-withdrawn').isVisible());assert.match(await frame.locator('#community-withdrawn').innerText(),/app\.example · Mattermost[\s\S]*POST \/api\/v4\/posts json\.message\s· rule\s942100[\s\S]*The app evaluates this field since version 9\./);
+  // The host list after the save names the line too: it becomes a task (next check).
+  await page.route('**/api/hosts',async r=>{const response=await r.fetch(),data=await response.json();if(data.hosts?.[0])data.hosts[0].withdrawn=[{host:data.hosts[0].host,exception_ids:['withdrawn-1'],line:withdrawnLine}];await r.fulfill({response,json:data});});
+  // The save stays in the browser: the fixture keeps its configuration for the checks that follow.
+  let put=null;const saveRoute=async r=>{if(r.request().method()!=='PUT')return r.fallback();put=r.request().postDataJSON();await r.fulfill({json:{...put,revision:put.revision+1}});};await page.route('**/api/config',saveRoute);
+  const cleared=()=>{state={...state,withdrawn_hits:[]};};page.once('request',r=>{if(r.method()==='PUT')cleared();});
+  await frame.getByRole('button',{name:'Remove from app.example',exact:true}).click();
+  for(let i=0;i<100&&!put;i++)await new Promise(r=>setTimeout(r,50));
+  assert.ok(put,'no save');assert.equal(put.exceptions.some(e=>e.id==='withdrawn-1'),false);assert.equal(put.exceptions.some(e=>e.id==='local'),true);
+  await frame.locator('#community-withdrawn').waitFor({state:'hidden'});await page.unroute('**/api/config',saveRoute);
+ });
+ await check('withdrawn line is a task in To do',async()=>{
+  state={...state,withdrawn_hits:[{host:'app.example',exception_ids:['withdrawn-1'],line:withdrawnLine}]};
+  await tab('overview');await frame.locator('.task-title',{hasText:'Withdrawn profile line on'}).waitFor();
+  assert.match(await frame.locator('.task',{hasText:'Withdrawn profile line on'}).innerText(),/The app evaluates this field since version 9\./);
+  await frame.locator('.task',{hasText:'Withdrawn profile line on'}).getByRole('button').click();await frame.locator('#community-withdrawn').waitFor();
+  await page.unroute('**/api/hosts');state={...state,refused:[],withdrawn:[],withdrawn_hits:[]};await refresh();
+ });
+ await check('questions and answers: grouped, closed, readable at both widths',async()=>{
+  const faq=frame.locator('#community-faq');assert.deepEqual(await faq.locator('h4').allTextContents(),['What it does','How it works','Privacy','Security']);
+  assert.equal(await faq.locator('details').count(),12);assert.equal(await faq.locator('details[open]').count(),0);
+  const q=faq.locator('details',{hasText:"Couldn't someone sneak in a harmful one?"});await q.locator('summary').click();
+  assert.match(await q.innerText(),/sends attacks through every field the update touches/);
+  for(const width of [1280,390]){await page.setViewportSize({width,height:900});assert.equal(await frame.evaluate(()=>Math.max(0,document.documentElement.scrollWidth-innerWidth)),0);const tap=await faq.locator('summary').evaluateAll(es=>Math.min(...es.map(e=>e.getBoundingClientRect().height)));assert.ok(tap>=44,'summary tap height '+tap);}
+  await page.setViewportSize({width:1280,height:900});
+ });
+ await shot('faq','Questions and answers with the security answer open','#community-faq',true);
+ await frame.locator('#community-faq details[open] summary').click();
  await frame.locator('#community-switch').focus();await page.keyboard.press('Space');await frame.locator('#community-refresh:enabled').waitFor();
  await check('off preserves list and updates; pill and dot follow switch',async()=>{assert.equal(state.enabled,false);assert.equal(await frame.locator('#community-active-state').innerText(),'Off');assert.equal(await frame.locator('#community-header-label').innerText(),'Community Shield · Off');assert.equal(await frame.locator('#community-queue > li').count(),6);assert.equal(await frame.locator('[data-count="updates"] strong').innerText(),'1');assert.ok(await frame.locator('#community-check').isEnabled());assert.equal(await frame.locator('[data-tab="community"] .shield-dot').isVisible(),false);});
  await viewportShot('off','Community Shield top while off; same list retained');
@@ -109,7 +162,7 @@ const errors=[],csp=[],shots=[],checks=[],geometry=[];
   assert.equal(await frame.locator('.shield-facts li').count(),await frame.locator('.shield-facts li > svg').count());
  });
  await check('equal statistics and short captions',async()=>{
-  assert.deepEqual(await frame.locator('#community-stats small').allTextContents(),['Sent for review','Shared at night','Not shared','None right now']);
+  assert.deepEqual(await frame.locator('#community-stats small').allTextContents(),['Sent to the community','Shared at night','Not shared','None right now']);
   for(const width of [1280,390]){await page.setViewportSize({width,height:900});const m=await frame.locator('#community-stats .card').evaluateAll(es=>es.map(e=>{const c=e.querySelector('small'),l=e.querySelector('.shield-stat-label');return {height:e.getBoundingClientRect().height,baseline:l.getBoundingClientRect().bottom-e.getBoundingClientRect().top,font:parseFloat(getComputedStyle(c).fontSize),lines:c.getBoundingClientRect().height/parseFloat(getComputedStyle(c).lineHeight),color:getComputedStyle(e.querySelector('.shield-stat-icon')).color};}));assert.equal(new Set(m.map(x=>x.height)).size,1);assert.equal(new Set(m.map(x=>x.baseline)).size,1);assert.equal(new Set(m.map(x=>x.color)).size,4);assert.ok(m.every(x=>x.font>=12&&x.lines===1));geometry.push({fix:'stat-geometry',width,tiles:m});}
  });
  await check('fixed right action columns and ghost danger',async()=>{

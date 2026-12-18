@@ -16,42 +16,77 @@ real workerd Durable Objects with SQLite persistence and a synthetic outbound
 GitHub service; no provider account credentials are needed. The fixture-only
 `test/entry.mjs` is never bundled in the production entry point.
 
-## Signed rejection and deletion
+## Review and publish a batch
 
-After inspecting the private issue, copy its challenge and sign an explicit rejection offline:
+1. From `community-broker/`, prepare `items.json` as an array of 1–64 items.
+   For a proposal, include `issue` (the issue number), `artifact` and `challenge`
+   (the two JSON objects from the private issue). For a new app, also provide its
+   `name` and HTTPS `homepage`. A withdrawal item contains a `withdraw` object
+   in the [withdrawn-line format](../community/CONTRACT.md#catalogue-delivery).
+   Set `BROKER_ORIGIN` to the broker's HTTPS origin, without `/v1` or any other path.
 
-    node tools/sign-rejection.mjs challenge.json 123 approval.pem --reject-fingerprint <reviewed-fingerprint> > rejection-request.json
+       node tools/maintainer-package.mjs pack --broker "$BROKER_ORIGIN" --publishers publishers.json --items items.json --out review.json
 
-Submit the canonical file to `POST /v1/reject` with `Content-Type: application/json` only after authorization. The signature uses a separate rejection domain and expires after five minutes. Approval signatures cannot delete. The endpoint verifies repository, fingerprint, nonce, diff hash and issue number; closes the issue, clears its body and labels, and replaces its title. Only after an exact GET readback does it delete the private intake record and free the slot. A failed or uncertain PATCH retains the slot and can be retried with a fresh signature. This is not a promise to erase provider backups or GitHub's edit history.
+   Send the resulting `waf-review-package/v1` file to the maintainer. It includes
+   the signed publisher list and the catalogue exactly as served, if any.
+2. On the maintainer's own device, run `catalogue-tool review.json`. The tool
+   asks for the key folder on first use and remembers it. For each proposal,
+   choose `y` to approve, `n` to reject or `l` to decide later; withdrawals ask
+   for `y` or `n`. Approve only after reproducing the false alarm with the real app
+   and reviewing the exact scope. The tool builds and tests any new catalogue on
+   that device. A final yes writes `review-signed.json` beside the package.
+   Return only the answer file, never the private keys.
+3. Upload the answer from `community-broker/`:
+
+       node tools/maintainer-package.mjs send --broker "$BROKER_ORIGIN" --answer review-signed.json
+
+   This sends approvals first, then any new catalogue and finally rejections.
+   If an approval fails, the catalogue is held back. The tool reads the catalogue
+   back and compares its exact bytes and signature headers.
+
+## Manual fallback for one intake issue
+
+These commands work offline with a listed publisher's private key, not the root
+key. They sign an intake answer, not a catalogue. No label, issue edit or tally
+counts as approval.
+
+**Approve:** Copy the artifact and challenge from the issue into separate files.
+Use the published catalogue payload as `current.json`, or replace `-catalogue
+current.json` with `-nothing-published` if the broker returns 404 for the catalogue. First show the
+change, field totals and test result without signing:
+
+    catalogue-tool approve -artifact artifact.json -challenge challenge.json -issue 123 -catalogue current.json
+
+After reviewing the change, run the same command with `-approve-diff`, `-key` and
+`-out`. Set `REVIEWED_DIFF_HASH` to the exact change hash shown by the first run:
+
+    catalogue-tool approve -artifact artifact.json -challenge challenge.json -issue 123 -catalogue current.json -approve-diff "$REVIEWED_DIFF_HASH" -key publisher-ed25519.pem -out approval-request.json
+
+Send the file unchanged as `application/json` to `POST /v1/approve`. Read back
+`GET /v1/approved/<fingerprint>` and compare its exact canonical bytes with the
+reviewed artifact. An expired challenge cannot be approved. Approval leaves the
+private issue open and makes the sanitized artifact available; it does not
+publish a catalogue or apply an exception.
+
+**Reject:** After reviewing the issue, set `REVIEWED_FINGERPRINT` to its exact
+proposal fingerprint and sign the rejection:
+
+    catalogue-tool reject -challenge challenge.json -issue 123 -reject-fingerprint "$REVIEWED_FINGERPRINT" -key publisher-ed25519.pem -out rejection-request.json
+
+Send the file unchanged as `application/json` to `POST /v1/reject`. A rejection
+is valid until the later of challenge expiry or seven days after signing.
+Approval signatures cannot be used to reject. The broker checks the private
+issue, clears its body and labels, replaces its title and closes it. Only after
+reading back the cleared body, closed state and new title does it remove the
+private intake record and free its slot. A failed or uncertain update retains
+the slot and can be retried. This does not erase provider backups or issue edit
+history.
 
 Only unresolved intake records count toward the 256 slots. Approved artifacts are retained separately; approved records cannot be rejected later (409). Uncertain records without a known issue number expire after seven days. A lost GitHub POST response can leave an orphan private issue requiring maintainer review; known issue numbers are persisted before readback. Clearing an issue body accepts either an empty string or null on readback.
 
-Source budgets group IPv6 by /64. Approved-artifact fetches have a separate budget. Maintainer signatures are verified before budgeting, and only invalid requests count against a per-source budget (no shared invalid-request ceiling). Today's distinct daily codes are kept in SQLite, with an expiry alarm at the next UTC midnight; the issue shows a dated capped count and a count of distinct reporting days, not identities or installation counts. Legacy per-pattern code arrays are discarded. At 1,024 codes additional distinct sources receive 202 without increasing the count or pausing the plugin. Failed issue count updates are caught up before approval/rejection. Blank-line formatting remains stable.
+Source budgets group IPv6 by /64. Approved-artifact fetches have a separate budget. Maintainer intake signatures are verified before budgeting, and only invalid intake answers count against a per-source budget (no shared invalid-request ceiling). Today's distinct daily codes are kept in SQLite, with an expiry alarm at the next UTC midnight; the issue shows a dated capped count and a count of distinct reporting days, not identities or installation counts. Legacy per-pattern code arrays are discarded. At 1,024 codes additional distinct sources receive 202 without increasing the count or pausing the plugin. Failed issue count updates are caught up before approval/rejection. Blank-line formatting remains stable.
 
 Keep the plugin's sharing off until the Worker is deployed and verified.
-
-## Manual exact-diff approval
-
-1. Read the complete artifact in the PRIVATE issue. Check service behavior and
-   each proposed rule/field scope; the fixed reason is not a safety proof.
-2. Copy the artifact and approval challenge JSON separately into local files.
-   Record the exact diff hash that you consciously approve.
-3. With an operator-held Ed25519 private PEM key, emit an unsigned-network request:
-
-       node tools/sign-approval.mjs artifact.json challenge.json 123 approval.pem --approve-diff <reviewed-diff-hash> > approval-request.json
-
-   This offline helper validates the artifact/challenge binding and signs it. It
-   performs no network operation. Its stdout has no trailing newline, as required
-   by the canonical protocol. Key paths and key contents never enter the Worker.
-4. After authorization to publish that exact artifact, submit the file unchanged
-   as `application/json` to the external broker's `/v1/approve`. This is a separate
-   operator step, not a plugin action. Read back `/v1/approved/<fingerprint>` and
-   compare its exact canonical bytes with the reviewed artifact.
-
-No GitHub label, timestamp, issue edit or tally is approval. An expired challenge
-is not usable. Editing an issue body invalidates exact readback. A successful
-approval exposes only that sanitized artifact; it neither makes a catalogue
-release nor applies an exception.
 
 ## Deployment
 
@@ -61,9 +96,9 @@ enabling it. The ordinary config has no public route; both configurations are
 disabled by default.
 
 No accounts/repos/hosts are provisioned here. Before any deployment, supply the
-Cloudflare route/account and cost controls; a private GitHub repo and restricted
-Issues/Metadata token; random RATE_KEY; AUDIENCE; and the raw Ed25519 public approval
-key. Store token and RATE_KEY as deployment secrets, never client configuration.
-The Worker does not hold the private approval or catalogue-signing key. Keep
-`ENABLED=false` until you have tested it with the real account. See CONTRACT.md for
-exact required formats, provider metadata limits and failure reconciliation.
+Cloudflare route and cost controls; a private intake repository and a restricted
+Issues/Metadata token; a random `RATE_KEY`; an `AUDIENCE`; and `PUBLISHER_LIST`
+(the maintainer's signed `publishers.json`, unchanged). Store the token and
+`RATE_KEY` as deployment secrets, never in the plugin configuration. The Worker
+holds no private key. Keep `ENABLED=false` until you have tested the deployment.
+See the [contract](../community/CONTRACT.md) for exact formats and failure handling.

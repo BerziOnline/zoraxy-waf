@@ -30,7 +30,17 @@ module.exports = async (page, assert) => {
  await page.locator('[data-tab="hosts"]').click();await row().locator('.host-link').click();await page.locator('#host-profile').click();await page.locator('#host-profile-options .profile-option[data-profile="immich"]').click();assert(/No profile/.test(await page.locator('#host-profile').innerText()),'Review is not yet applied');await page.locator('#host-profile-review .profile-review').filter({hasText:/Immich profile · /}).waitFor();
  await page.locator('#host-profile-review').getByRole('button',{name:'Apply profile',exact:true}).click();await page.locator('#host-profile-review .inline-notice').filter({hasText:/Immich profile applied\./}).waitFor();
  assert((await state()).hosts['chat.example.test'].profiles.some(p=>p.id==='immich'),'Manual profile did not persist');
+ // A community line of another app on this host: the Mattermost review says why it cannot be applied, and Apply stays off.
+ const cfg=await state();cfg.exceptions.push({id:'c0ffee00c0ffee00c0ffee00c0ffee00',rule_id:942100,host:'chat.example.test',method:'POST',path:'/api/v4/posts',argument:'json.message',reason:'Community line for the smoke test.',source:'profile:examplechat@1',created_at:new Date().toISOString(),expires_at:new Date(Date.now()+30*864e5).toISOString()});
+ const viaUI=(path,body,method)=>page.evaluate(async([p,b,m])=>{const t=document.querySelector('meta[name="waf-csrf"]').content;const r=await fetch(p,{method:m,headers:{'Content-Type':'application/json','X-WAF-CSRF':t,'X-CSRF-Token':t},body:JSON.stringify(b)});return r.ok?'ok':r.status+' '+await r.text();},[path,body,method]);
+ const put=await viaUI('api/config',cfg,'PUT');assert(put==='ok','Community line not saved: '+put);
+ await page.goto(base);await page.locator('#notice').waitFor({state:'hidden'});await page.locator('[data-tab="hosts"]').click();await row().locator('.host-link').click();await page.locator('#host-profile').click();await page.locator('#host-profile-options .profile-option[data-profile="mattermost"]').click();
+ const blocked=page.locator('#host-profile-review .profile-blocked');await blocked.waitFor();assert(/examplechat/.test(await blocked.innerText())&&/json\.message/.test(await blocked.innerText()),'The review must name the other app and the field');
+ const mmApply=page.locator('#host-profile-review').getByRole('button',{name:'Apply profile',exact:true});assert(await mmApply.isDisabled(),'Apply must stay off while the lines would meet');
+ const consentBox=page.locator('#host-profile-review input[type="checkbox"]');if(await consentBox.count()){await consentBox.check();assert(await mmApply.isDisabled(),'Confirming the methods must not switch Apply on');}
+ const refused=await viaUI('api/profiles/change',{host:'chat.example.test',id:'mattermost',action:'apply',confirm_methods:true,revision:(await state()).revision},'POST');assert(/Profile change rejected/.test(refused)&&/examplechat/.test(refused),'The server must refuse and say why: '+refused);
+ assert(!(await state()).hosts['chat.example.test'].profiles.some(p=>p.id==='mattermost'),'Mattermost must not be applied');
  await page.setViewportSize({width:390,height:844});assert(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'Mobile profiles overflow');
  assert(errors.length===0,'Profile page errors: '+errors.join('; '));
- return {passed:true,page_errors:errors.length,profile_smoke:true,atomic_writes:writes.length,resolved_findings:2,dismissal_persistent:true};
+ return {passed:true,page_errors:errors.length,profile_smoke:true,community_overlap_refused:true,atomic_writes:writes.length,resolved_findings:2,dismissal_persistent:true};
 };

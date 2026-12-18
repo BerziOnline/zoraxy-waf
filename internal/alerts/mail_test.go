@@ -384,7 +384,7 @@ func TestMailLoginPeerHelloAndLongRecipientList(t *testing.T) {
 		to = append(to, fmt.Sprintf("\"%s %d\" <%s%d@example.com>", strings.Repeat("N", 40), i, strings.Repeat("a", 40), i))
 	}
 	a := testAlert
-	a.Title = strings.Repeat("a long title with an umlaut ä ", 30) // 900 bytes: the subject must be folded
+	a.Title = strings.Repeat("a long title with an accent é ", 30) // 900 bytes: the subject must be folded
 	a.Message = "first line\r\nsecond line\rthird line"
 	if err := sendMail(context.Background(), srv.settings("none"), strings.Join(to, ", "), a, nil); err != nil {
 		t.Fatal(err)

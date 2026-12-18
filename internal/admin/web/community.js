@@ -13,8 +13,11 @@ export const shieldLabel = e => shieldSent(e) ? (e.display_state==='In catalogue
 export const shieldBadge = e => shieldSent(e)?(e.display_state==='In catalogue'?'In catalogue':'Shared ✓'):e?.excluded?'Local':e?.display_state==='In catalogue'?'In catalogue':e?.display_state==='Shared tonight'?'Queued for tonight':e?.display_state==='Later night'?'Later night':e?.display_state==='Paused'?'Paused':e?.display_state==='Waiting'?'Waiting':e?.display_state==='Not sent'?'Not sent':'Local';
 // Receipt precedence is identical for badges, rows and both count views.
 export const shieldTone = e => shieldSent(e)||e.display_state==='In catalogue' ? 'shared' : e.excluded ? 'local' : e.state==='failed'||e.failure ? 'attention' : ['Shared tonight','Later night','Waiting'].includes(e.display_state) ? 'tonight' : 'local';
-export function shieldCounts(s) {
- const counts={shared:0,tonight:0,local:0,updates:s.catalogue_ready?(s.offers||[]).length:0};
+const exactHosts = hosts => Object.entries(hosts||{}).filter(([name])=>name!=='/'&&!name.includes('*'));
+const updateHosts = (hosts,p) => hosts.filter(([,h])=>(h.profiles||[]).some(x=>x.id===p.id&&x.version<p.version));
+export function shieldCounts(s,hosts) {
+ const counts={shared:0,tonight:0,local:0,updates:0};
+ if(s.catalogue_ready){const saved=exactHosts(hosts);for(const p of s.offers||[])counts.updates+=updateHosts(saved,p).length;}
  for(const e of s.entries||[]){const tone=shieldTone(e);counts[tone==='shared'?'shared':tone==='tonight'?'tonight':'local']++;}
  return counts;
 }
@@ -52,15 +55,15 @@ export function overviewText(entries) {
 
 // Community controls do not save WAF policy. Automatic sharing is driven by
 // the server, not browser navigation or an open tab.
-export function initCommunity({api, getConfig, reviewProfile, invalidateReviews, profileName=id=>id, isBundled=()=>false}) {
+export function initCommunity({api, getConfig, reviewProfile, invalidateReviews, removeExceptions, profileName=id=>id, isBundled=()=>false}) {
  const $=id=>document.getElementById(id);
  const node=(tag,text,cls)=>{const n=document.createElement(tag);if(text!==undefined)n.textContent=text;if(cls)n.className=cls;return n;};
  const icon=name=>{const svg=document.createElementNS('http://www.w3.org/2000/svg','svg'),use=document.createElementNS(svg.namespaceURI,'use');svg.classList.add('shield-icon');svg.setAttribute('aria-hidden','true');use.setAttribute('href',`shield-icons.svg#${name}`);svg.append(use);return svg;};
  const empty=(tag,text,name)=>{const box=node(tag,undefined,'shield-empty');box.append(icon(name),node('span',text));return box;};
- const metrics=[['shared','Shared','check','Sent for review'],['tonight','Queued','clock','Shared at night'],['local','Stays local','local','Not shared'],['updates','Community updates','updates','']];
+ const metrics=[['shared','Shared','check','Sent to the community'],['tonight','Queued','clock','Shared at night'],['local','Stays local','local','Not shared'],['updates','Community updates','updates','']];
  let state=null,working=false,refreshing=null,refreshAgain=false,generation=0,overviewAllowed=false;
  function presence(s){
-  const available=!!(s.configured&&s.broker_url),on=available&&!!s.enabled,paused=on&&!!s.error,active=on&&!paused,counts=shieldCounts(s),label=paused?'Paused':active?'Active':'Off';
+  const available=!!(s.configured&&s.broker_url),on=available&&!!s.enabled,paused=on&&!!s.error,active=on&&!paused,counts=shieldCounts(s,getConfig()?.hosts),label=paused?'Paused':active?'Active':'Off';
   $('community-share-card').classList.toggle('is-active',active);
   for(const id of ['community-active-state','community-overview-state']){const chip=$(id);if(chip){chip.hidden=!available||id==='community-active-state';chip.textContent=label;chip.classList.toggle('is-active',active);chip.classList.toggle('is-paused',paused);}}
   const pill=$('community-header-pill');if(pill){pill.hidden=!available;pill.classList.toggle('is-active',active);pill.classList.toggle('is-paused',paused);$('community-header-label').textContent='Community Shield · '+label;const dot=pill.querySelector('.shield-live-dot');dot.hidden=!on;dot.classList.toggle('is-paused',paused);$('community-brand-plus').hidden=!active;$('brand-title').setAttribute('aria-label',active?'Zoraxy WAF plus Community Shield':'Zoraxy WAF');}
@@ -169,23 +172,42 @@ export function initCommunity({api, getConfig, reviewProfile, invalidateReviews,
   $('community-example').textContent=s.example?prettyProposal(s.example):'';
   $('community-status').textContent=available?(s.error||''):'';
   renderApps(s);renderEntries();overview();badges();
-  $('community-catalogue-status').textContent=s.catalogue_ready?`Verified catalogue v${s.catalogue_version}. Checked ${communityDate(s.verified_at)}. Expires ${communityDate(s.expires_at)}.`:'';
+  $('community-catalogue-status').textContent=s.catalogue_ready?`Verified catalogue v${s.catalogue_version}. Checked ${communityDate(s.verified_at)}.`:'';
+  renderWithdrawn(s);
+  renderOffers(s);
+  $('community-check').disabled=working||!s.configured||!s.catalogue_url;
+ }
+ function renderOffers(s){
   const updates=$('community-updates');updates.replaceChildren();
+  // Signed, but refused by this plugin's own attack test: shown, never offered.
+  for(const r of s.catalogue_ready?(s.refused||[]):[]){const row=node('p',undefined,'shield-refused');row.append(icon('info'),node('span',`${r.name} v${r.version}: ${r.reason}`));updates.append(row);}
   // What this plugin can apply (a bundled app: its profile plus the reviewed additions).
   const offers=s.catalogue_ready?(s.offers||[]):[];
-  if(!offers.length)updates.append(empty('div','No verified updates right now.','updates'));
+  if(!offers.length&&!(s.catalogue_ready&&s.refused?.length))updates.append(empty('div','No verified updates right now.','updates'));
   if(s.catalogue_ready){const offered=new Set(offers.map(p=>p.id));for(const [name,h] of Object.entries(getConfig()?.hosts||{}))for(const p of h.profiles||[])if(!offered.has(p.id)&&!isBundled(p.id))updates.append(node('p',`${name}: the ${p.id} profile is not offered in this catalogue. Your policy is unchanged. Keep it, or review removal in Hosts.`));}
-  const hosts=Object.entries(getConfig()?.hosts||{}).filter(([name])=>name!=='/'&&!name.includes('*'));
+  const hosts=exactHosts(getConfig()?.hosts);
   for(const p of offers){
    const box=node('div',undefined,'card');box.dataset.offer=p.id;
    // Hosts with an older version: the update is also a task in To do.
-   for(const [name] of hosts.filter(([,h])=>(h.profiles||[]).some(x=>x.id===p.id&&x.version<p.version))){const row=node('div',undefined,'shield-offer');row.append(node('span',`${p.name} update for ${name}`),button('Review update',()=>reviewProfile(name,p.id,s.catalogue_token)));box.append(row);}
+   for(const [name] of updateHosts(hosts,p)){const row=node('div',undefined,'shield-offer');row.append(node('span',`${p.name} update for ${name}`),button('Review update',()=>reviewProfile(name,p.id,s.catalogue_token)));box.append(row);}
    const others=hosts.filter(([,h])=>!(h.profiles||[]).some(x=>x.id===p.id));
    if(others.length){const label=node('label',`${p.name} profile for another host `),host=node('select');host.setAttribute('aria-label',`${p.name} profile host`);host.add(new Option('Choose an exact saved host',''));for(const [name] of others)host.add(new Option(name,name));
     const b=button('Preview for this host',()=>reviewProfile(host.value,p.id,s.catalogue_token));b.disabled=true;host.addEventListener('change',()=>{b.disabled=!host.value;});label.append(host);box.append(label,b);}
    updates.append(box);
   }
-  $('community-check').disabled=working||!s.configured||!s.catalogue_url;
+ }
+ // A withdrawn line is a line of an app profile that turned out to be wrong.
+ // Nothing is removed on its own: the admin removes it here with one click.
+ function renderWithdrawn(s){
+  const box=$('community-withdrawn'),list=$('community-withdrawn-list'),hits=s.catalogue_ready?(s.withdrawn_hits||[]):[];
+  box.hidden=!hits.length;list.replaceChildren();
+  for(const h of hits){
+   const l=h.line,row=node('li',undefined,'shield-withdrawn-row'),text=node('div');
+   text.append(node('strong',`${h.host} · ${profileName(l.service)}`),node('span',`${l.method} ${l.path} ${l.argument||'whole request'}\u00a0· rule${l.rules.length===1?'':'s'}\u00a0${l.rules.join(', ')}`,'shield-withdrawn-scope'),node('span',l.reason,'shield-withdrawn-reason'));
+   const remove=button(`Remove from ${h.host}`,async()=>{await removeExceptions(h.exception_ids,`Removed the withdrawn ${profileName(l.service)} line from ${h.host}.`);await refresh(true);});remove.classList.add('primary');
+   row.append(text,remove);
+   list.append(row);
+  }
  }
  async function refresh(fresh=false){
   if(refreshing){if(fresh)refreshAgain=true;return refreshing;}
@@ -214,6 +236,8 @@ export function initCommunity({api, getConfig, reviewProfile, invalidateReviews,
  presence({});controls();
  return {
   refresh,
+  // The saved host config changed, not the verified catalogue.
+  renderProfileUpdates(){if(state){presence(state);renderOffers(state);}},
   async saved(ids=[]){generation++;try{await refresh(true);const entries=ids.map(item);if(!state?.configured)return 'Sharing is not configured; these patterns stay local.';if(!state.enabled)return 'Sharing is off; nothing is sent while it stays off.';if(entries.length&&entries.every(e=>e?.display_state==='Shared tonight'))return 'Queued for tonight.';if(entries.length&&entries.every(e=>['Shared tonight','Later night'].includes(e?.display_state)))return 'Queued for a later night, at least 12 hours after saving.';return 'Check the sharing status in Community Shield.';}catch(e){message(e.message,true);return 'Sharing status could not be loaded; check Community Shield.';}},
   overview(allowed=true){overviewAllowed=allowed;if(!allowed){const box=$('community-overview-notice');if(box)box.hidden=true;}void refresh().catch(()=>{});},
   badge(ids){ids=Array.isArray(ids)?ids:[ids];const b=button(groupLabel(ids),async()=>{document.querySelector('[data-tab="community"]').click();await showItems(ids);});b.className='community-status-pill';b.dataset.shieldException=ids[0];b.dataset.shieldIds=JSON.stringify(ids);b.disabled=working||!state;return b;},

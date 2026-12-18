@@ -1,34 +1,46 @@
 # Zoraxy WAF
 
-A web application firewall for [Zoraxy](https://github.com/tobychui/zoraxy), as a plugin.
-Coraza + OWASP Core Rule Set, embedded – no external service, no rule downloads.
-Every request is inspected before Zoraxy routes it; attacks get a 403, clean traffic continues untouched.
+A web application firewall (WAF) plugin for [Zoraxy](https://github.com/tobychui/zoraxy). It learns how your apps are used, helps you resolve possible false alarms, then blocks attacks before they reach your apps. Coraza and the OWASP Core Rule Set are built in: no external service or rule downloads required.
 
-![Overview](docs/images/overview.png)
+**Overview** puts decisions that need your attention at the top, with protection status and hourly and daily attack charts below.
 
-## What you get
+![Overview showing one open decision, host protection and attack charts](docs/images/overview.png)
 
-- **Learns first, then blocks on its own.** After installing, the WAF can only be switched on with a learning period (7 days by default, adjustable) or, at your own risk, with blocking right away. Each host learns from its first request and switches to blocking when its period is over and no finding points at your real users. Hosts you add later learn first, too. Findings recorded in report mode carry over when you switch to learning; the period itself starts again.
-- **Your hosts, straight from Zoraxy.** The host list is read from Zoraxy's HTTP proxy rules (read-only plugin API), including aliases, and shows which routes are inspected and which are not.
-- **Methods per host.** Websites keep the OWASP default (GET, HEAD, POST, OPTIONS). Web apps with an API get PUT, PATCH and DELETE on their host only, suggested by the plugin after it saw them a few times. Never globally.
-- **Scoped exceptions.** A false positive becomes an exception for exactly that rule, host and path – one click from the event. It expires after a year unless you pick another date or "never"; the overview warns beforehand, and one setting decides whether an expired exception keeps applying (marked for review) or its rule checks again.
-- **Dashboard in Zoraxy's style.** Attacks per hour and day, attack types, top targets, rules and sources, protection checklist. A compact card for Zoraxy's own Status page is ready as well; it shows up once Zoraxy can render plugin status cards (this needs a small change in Zoraxy itself that no release has yet).
-- **Change history with restore.** Every saved revision shows what changed; any earlier revision can be restored.
-- **Alerts, if you want them.** Attack bursts, engine health and expiring or expired exceptions to a JSON webhook, a Mattermost/Slack hook or by e-mail (your SMTP server; certificate verified, a login only encrypted). Off by default and free when off.
-- **Help with every finding.** Each open finding shows what the rule looks for, what the stored requests say (login header, private or public senders, how often) and a short verdict – “Likely app behaviour”, “Looks like an attack” or “Check” – with the matching button first. No AI involved; the rule texts come from the embedded rule set.
-- **Bounded inspection, nothing hidden.** Field and body limits per host and per path (1000 fields and 64 KiB by default). A fresh install records overflows during learning and rejects them afterwards; every request that hits a limit is reported, and the event offers "check up to N fields here" with the measured cost.
-- **Stays responsive under load.** Short requests get their own lane, so a flood of large bodies does not delay or skip them; when inspection cannot keep up, the host's failure policy decides, and it is counted.
-- **Self-test per host.** One click sends a harmless request and an SQL injection through the host's real policy, without touching events or counters.
-- **Community Shield (preview).** Exceptions can be shared as cleaned patterns (no hosts, addresses, values or IDs) so others get reviewed profiles for the same apps. It needs a configured community service; release builds ship without one, so nothing is sent.
-- **Speed setting with measured numbers.** Trade RAM for throughput; the table in the UI shows what each level costs and gains (same rules, same decisions).
+## Should I allow this request?
 
-![Hosts with their learning state and methods](docs/images/hosts.png)
+The decision aid explains what triggered a rule, how often it happened and what is known about the sender. Before allowing anything, you see exactly which checks would be skipped and where. Other checks stay active. No AI involved: the rule texts come from the embedded rule set, the evidence from your own stored events.
 
-![Status page card (needs the plugin status card change in Zoraxy)](docs/images/status-widget.png)
+![Decision aid suggesting a one-year exception for the shop’s page editor and showing its scope](docs/images/decision.png)
 
-![Live events](docs/images/events.png)
+*Here, the shop’s page editor triggers a rule. The suggested exception covers only its content field for one page on that host.*
 
-![Community Shield: shared, queued and local exception patterns, a verified profile update](docs/images/community-shield.png)
+## Learn first, then block per host
+
+Hosts come straight from Zoraxy’s HTTP proxy rules, including aliases. Tag the routes you want to protect. Each hostname learns from its first request (7 days by default), then starts blocking once its learning period is over and its open findings are resolved. New hosts learn too. Allow extra HTTP methods only on hosts that need them, or review an app profile with curated exceptions.
+
+![Hosts showing blocking, learning and an untagged route](docs/images/hosts.png)
+
+*See which hosts block, which are still learning and which aren’t inspected.*
+
+## See what was blocked
+
+Filter live events by result or host, or search for a path, IP address or rule. Similar requests are grouped. Request details show why the rules matched and let you review a narrow exception without turning off protection for the whole app. The overview also ranks attack types, targets, rules and sources.
+
+![Live events grouping blocked requests by host and attack](docs/images/events.png)
+
+## Community Shield (preview)
+
+Share cleaned exception patterns for known apps, not request values or client IPs. A person reviews each proposed change before it can enter the signed catalogue. For an app the plugin ships, a verified update keeps the bundled profile and adds reviewed community lines. You review and apply updates per host. Patterns already in the applied profile stay local, and a sent proposal is not sent again just because the profile version changes. Release builds ship without a configured community service, so nothing is sent by default.
+
+![Community Shield showing which patterns are shared, queued or kept local](docs/images/community-shield.png)
+
+[Community Shield FAQ: what is shared, how updates are checked and how to opt out](docs/COMMUNITY-SHIELD.md).
+
+## More controls
+
+- **Exceptions and change history:** Exceptions default to a one-year review date; choose another date or no expiry. Decide whether an overdue exception stays active until review or its check runs again. Saved revisions can be restored.
+- **Alerts and self-tests:** Send alerts for attack bursts, engine health and due exceptions by webhook or SMTP (off by default). Run a host self-test without adding events or changing counters.
+- **Inspection under load:** Set body and field limits per host and path (64 KiB and 1,000 fields by default). Short requests have a separate queue from large bodies. A speed control shows the memory and throughput trade-off without changing rules.
 
 ## Requirements
 
@@ -44,9 +56,11 @@ Until both are in a Zoraxy release, build Zoraxy from the branch [`pr/sniff-body
 1. Download `zoraxy-waf-plugin` (Linux, amd64) from the [releases page](https://github.com/BerziOnline/zoraxy-waf/releases) and compare it with `SHA256SUMS` there (or build it, see below). Other Linux platforms: `waf_linux_arm64`, `waf_linux_arm`, `waf_linux_386`, `waf_linux_riscv64`, `waf_linux_mipsle`.
 2. Put it into `<zoraxy>/plugins/zoraxy-waf/zoraxy-waf-plugin` and make it executable.
 3. Enable **Zoraxy WAF** in Plugin Manager and open it from the sidebar.
-4. Start the learning period on the overview. Resolve open findings on the *Learning* tab (allow a method, add an exception, or mark it as an attack); each host then blocks on its own.
+4. Start the learning period on the overview. Open **Make decisions** in **To do** to resolve findings (allow a method, add an exception, or mark it as an attack). Each host then blocks on its own once its learning period is over.
 
 Updating from 0.4.0: the plugin ID changed to `io.github.berzionline.zoraxy.waf`. Replace the binary, restart Zoraxy, then add **Zoraxy WAF** to your route tag again in Plugin Manager – until then no traffic goes through the WAF. Settings, exceptions and history stay when the new binary replaces the old one in the same plugin folder.
+
+Updating from 0.5.0: replace the binary in the same plugin folder; nothing else changes for most installations. Only if you set up `community-operator.json` for a Community Shield service yourself: its `keys` now hold your root key, and `minimum_version` is replaced by `minimum_list_version` (see `community/CONTRACT.md`). Plugins of 0.5.0 and older cannot read catalogues of this version.
 
 Everything is configured in the plugin UI (authenticated Zoraxy session, CSRF-checked). State lives in `<plugin dir>/data/`: config, change history, 30-day counters and redacted events (no bodies, passwords or cookie values).
 
@@ -77,7 +91,7 @@ To add a profile, open a pull request with `profiles/<service>.json`, generic de
 
 - Failure policy defaults to fail-open; choose fail-closed per host where traffic must be rejected when inspection fails. The core keeps the last approved policy across plugin crashes and restarts.
 - Body inspection is bounded (prefix size and timeout are settings). On new installs longer bodies (structured data and uploads) are rejected while a host blocks; for upload paths you choose, the start is inspected and the rest let through with partial coverage. Installs from before keep their setting. Zoraxy reads the prefix size when it starts: after raising it, restart Zoraxy (the overview reminds you).
-- A finding is *open* when the requests the rules would block carried a login (cookie, Authorization or a token header) – most likely from one of your users. Findings without a login are treated as scanners and do not hold a host back. Only header names are used for this, never values.
+- An unresolved finding can hold a host in learning when it concerns an inspection limit, carries a login header or comes from a confirmed local source. A login header is only a signal, not proof of a valid session: only header names are used for that signal, never values.
 - Learning, methods and findings work per hostname, the identity Zoraxy's dynamic capture hands to plugins (it sends no route ID). An alias learns on its own.
 - The host list needs the plugin's read-only API permission; Zoraxy hands over only its port, so the plugin tries loopback first and then this machine's own addresses (for a web UI bound to one LAN address). Zoraxy reads plugin permissions only when it starts, so restart Zoraxy once after installing or updating the plugin; until then the list shows hosts from traffic.
 - Request phases only: no response-body inspection, no brute-force detection by failed logins, no malware or file scanning. WebSocket handshakes are inspected, frames after the upgrade are not.

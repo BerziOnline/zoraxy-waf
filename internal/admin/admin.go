@@ -518,8 +518,9 @@ func safeConfigError(err error) string {
 	// Validation strings contain configuration keys/IDs but not credentials.
 	// Compilation/IO/remote errors are intentionally not returned to clients.
 	var invalid config.ValidationError
+	var meet service.ProfilesMeetError
 	if errors.Is(err, errConflict) || errors.Is(err, service.ErrActivationRequired) || errors.Is(err, service.ErrProfileConflict) ||
-		errors.As(err, &invalid) || errors.Is(err, config.ErrNotInHistory) {
+		errors.As(err, &invalid) || errors.Is(err, config.ErrNotInHistory) || errors.As(err, &meet) {
 		return err.Error()
 	}
 	return "check field limits, host identities, engine settings and exception scope/expiry; previous configuration remains active"

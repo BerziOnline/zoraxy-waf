@@ -3,15 +3,16 @@ import assert from 'node:assert/strict';
 import {generateKeyPairSync,sign} from 'node:crypto';
 import {canonical} from '../src/contract.mjs';
 import {harness,freshMinute} from './worker.test.mjs';
+import {publishers} from './publishers.mjs';
 const keys=generateKeyPairSync('ed25519');
 const pub=keys.publicKey.export({type:'spki',format:'der'}).subarray(-32).toString('base64');
 const sample={schema:'waf-profile-proposal/v2',service:'mattermost',profile_version:3,kind:'exception',rules:[942100],target_class:'sqli',argument:'json.message',method:'POST',path:'/api/v4/posts'};
-function signed(version=1,life=3600){
+function signed(version=1){
  const now=Math.floor(Date.now()/1000);
- const payload=canonical({schema:'waf-profile-catalogue/v1',version,issued_at:now-5,expires_at:now+life,profiles:[]});
- return {payload,key_id:'cache-test',signature:sign(null,Buffer.from('waf-profile-catalogue/v1\n'+payload),keys.privateKey).toString('base64')};
+ const payload=canonical({schema:'waf-profile-catalogue/v2',version,issued_at:now-5,profiles:[],publishers:publishers({'cache-test':pub})});
+ return {payload,key_id:'cache-test',signature:sign(null,Buffer.from('waf-profile-catalogue/v2\n'+payload),keys.privateKey).toString('base64')};
 }
-const setup=t=>harness(t,{CATALOGUE_PUBLIC_KEYS:JSON.stringify({'cache-test':pub})});
+const setup=t=>harness(t,{PUBLISHER_LIST:JSON.stringify(publishers({'cache-test':pub}))});
 test('cache miss then hits preserve exact bytes and headers without DO admission',async t=>{
  const h=await setup(t),one=signed();
  await freshMinute();
@@ -69,12 +70,13 @@ test('separate global catalogue ceilings leave proposal ledger intact',async t=>
  assert.equal(await storage.get('limits'),null);
  assert.equal((await h.request('/v1/proposals',sample)).status,202);
 });
-test('cache lifetime cannot outlive signed expiry',async t=>{
- const h=await setup(t),e=signed(1,10);
+test('cache lifetime is the short fixed TTL: a catalogue has no expiry',async t=>{
+ const h=await setup(t),e=signed(1);
  assert.equal((await h.request('/v1/catalogue',e)).status,201);
  const r=await h.request('/v1/catalogue');assert.equal(r.status,200);
- const ttl=Number(r.headers.get('Cache-Control').match(/max-age=(\d+)/)[1]);assert.ok(ttl>0&&ttl<=10);
+ assert.equal(r.headers.get('Cache-Control'),'public, max-age=60');
 });
+
 test('refuted empty nonprotocol proposal is refused by actual Worker without intake writes',async t=>{
  const h=await setup(t);
  assert.equal((await h.request('/v1/proposals',{...sample,argument:''})).status,400);

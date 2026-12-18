@@ -1,0 +1,483 @@
+[
+ {
+  "name": "field line",
+  "valid": true,
+  "withdrawal": {
+   "service": "mattermost",
+   "method": "POST",
+   "path": "/api/v4/posts",
+   "argument": "json.message",
+   "rules": [
+    942100,
+    942190
+   ],
+   "reason": "The app evaluates this field since version 9."
+  }
+ },
+ {
+  "name": "whole-request protocol line",
+  "valid": true,
+  "withdrawal": {
+   "service": "immich",
+   "method": "GET",
+   "path": "/api/server/version",
+   "protocol": "empty-body",
+   "rules": [
+    920420
+   ],
+   "reason": "Withdrawn after a review of the shipped profile."
+  }
+ },
+ {
+  "name": "64 rules of a shipped line",
+  "valid": true,
+  "withdrawal": {
+   "service": "notes",
+   "method": "POST",
+   "path": "/api/*/notes",
+   "argument": "json.text",
+   "rules": [
+    932100,
+    932101,
+    932102,
+    932103,
+    932104,
+    932105,
+    932106,
+    932107,
+    932108,
+    932109,
+    932110,
+    932111,
+    932112,
+    932113,
+    932114,
+    932115,
+    932116,
+    932117,
+    932118,
+    932119,
+    932120,
+    932121,
+    932122,
+    932123,
+    932124,
+    932125,
+    932126,
+    932127,
+    932128,
+    932129,
+    932130,
+    932131,
+    932132,
+    932133,
+    932134,
+    932135,
+    932136,
+    932137,
+    932138,
+    932139,
+    932140,
+    932141,
+    932142,
+    932143,
+    932144,
+    932145,
+    932146,
+    932147,
+    932148,
+    932149,
+    932150,
+    932151,
+    932152,
+    932153,
+    932154,
+    932155,
+    932156,
+    932157,
+    932158,
+    932159,
+    932160,
+    932161,
+    932162,
+    932163
+   ],
+   "reason": "Withdrawn together with the whole line."
+  }
+ },
+ {
+  "name": "65 rules",
+  "valid": false,
+  "withdrawal": {
+   "service": "notes",
+   "method": "POST",
+   "path": "/api/notes",
+   "argument": "json.text",
+   "rules": [
+    932100,
+    932101,
+    932102,
+    932103,
+    932104,
+    932105,
+    932106,
+    932107,
+    932108,
+    932109,
+    932110,
+    932111,
+    932112,
+    932113,
+    932114,
+    932115,
+    932116,
+    932117,
+    932118,
+    932119,
+    932120,
+    932121,
+    932122,
+    932123,
+    932124,
+    932125,
+    932126,
+    932127,
+    932128,
+    932129,
+    932130,
+    932131,
+    932132,
+    932133,
+    932134,
+    932135,
+    932136,
+    932137,
+    932138,
+    932139,
+    932140,
+    932141,
+    932142,
+    932143,
+    932144,
+    932145,
+    932146,
+    932147,
+    932148,
+    932149,
+    932150,
+    932151,
+    932152,
+    932153,
+    932154,
+    932155,
+    932156,
+    932157,
+    932158,
+    932159,
+    932160,
+    932161,
+    932162,
+    932163,
+    932164
+   ],
+   "reason": "Too many rules in one withdrawal."
+  }
+ },
+ {
+  "name": "rules not ascending",
+  "valid": false,
+  "withdrawal": {
+   "service": "notes",
+   "method": "POST",
+   "path": "/api/notes",
+   "rules": [
+    942190,
+    942100
+   ],
+   "reason": "Rules must be in ascending order."
+  }
+ },
+ {
+  "name": "duplicate rule",
+  "valid": false,
+  "withdrawal": {
+   "service": "notes",
+   "method": "POST",
+   "path": "/api/notes",
+   "rules": [
+    942100,
+    942100
+   ],
+   "reason": "Rules must not repeat."
+  }
+ },
+ {
+  "name": "no rules",
+  "valid": false,
+  "withdrawal": {
+   "service": "notes",
+   "method": "POST",
+   "path": "/api/notes",
+   "rules": [],
+   "reason": "A withdrawal names its rules."
+  }
+ },
+ {
+  "name": "lower-case method",
+  "valid": false,
+  "withdrawal": {
+   "service": "notes",
+   "method": "post",
+   "path": "/api/notes",
+   "rules": [
+    942100
+   ],
+   "reason": "Methods are upper case."
+  }
+ },
+ {
+  "name": "relative path",
+  "valid": false,
+  "withdrawal": {
+   "service": "notes",
+   "method": "POST",
+   "path": "api/notes",
+   "rules": [
+    942100
+   ],
+   "reason": "Paths start with a slash."
+  }
+ },
+ {
+  "name": "space in path",
+  "valid": false,
+  "withdrawal": {
+   "service": "notes",
+   "method": "POST",
+   "path": "/api/my notes",
+   "rules": [
+    942100
+   ],
+   "reason": "Paths have no spaces."
+  }
+ },
+ {
+  "name": "invalid service id",
+  "valid": false,
+  "withdrawal": {
+   "service": "Notes",
+   "method": "POST",
+   "path": "/api/notes",
+   "rules": [
+    942100
+   ],
+   "reason": "Service ids are lower case."
+  }
+ },
+ {
+  "name": "reason too short",
+  "valid": false,
+  "withdrawal": {
+   "service": "notes",
+   "method": "POST",
+   "path": "/api/notes",
+   "rules": [
+    942100
+   ],
+   "reason": "Short."
+  }
+ },
+ {
+  "name": "reason without full stop",
+  "valid": false,
+  "withdrawal": {
+   "service": "notes",
+   "method": "POST",
+   "path": "/api/notes",
+   "rules": [
+    942100
+   ],
+   "reason": "The reason must end with a full stop"
+  }
+ },
+ {
+  "name": "reason with two sentences",
+  "valid": false,
+  "withdrawal": {
+   "service": "notes",
+   "method": "POST",
+   "path": "/api/notes",
+   "rules": [
+    942100
+   ],
+   "reason": "First sentence. Second sentence."
+  }
+ },
+ {
+  "name": "reason with a line break",
+  "valid": false,
+  "withdrawal": {
+   "service": "notes",
+   "method": "POST",
+   "path": "/api/notes",
+   "rules": [
+    942100
+   ],
+   "reason": "Two lines\nin one reason."
+  }
+ },
+ {
+  "name": "reason with a question",
+  "valid": false,
+  "withdrawal": {
+   "service": "notes",
+   "method": "POST",
+   "path": "/api/notes",
+   "rules": [
+    942100
+   ],
+   "reason": "Is this a reason? No."
+  }
+ },
+ {
+  "name": "empty argument key",
+  "valid": false,
+  "withdrawal": {
+   "service": "notes",
+   "method": "POST",
+   "path": "/api/notes",
+   "argument": "",
+   "rules": [
+    942100
+   ],
+   "reason": "An empty field is left out, not empty."
+  }
+ },
+ {
+  "name": "unknown key",
+  "valid": false,
+  "withdrawal": {
+   "service": "notes",
+   "method": "POST",
+   "path": "/api/notes",
+   "rules": [
+    942100
+   ],
+   "reason": "Unknown keys are refused.",
+   "host": "chat.example"
+  }
+ },
+ {
+  "name": "next-line character in path",
+  "valid": false,
+  "withdrawal": {
+   "service": "mattermost",
+   "method": "POST",
+   "path": "/api/v4/posts",
+   "argument": "json.message",
+   "rules": [
+    942100
+   ],
+   "reason": "The app evaluates this field since version 9."
+  }
+ },
+ {
+  "name": "byte order mark in argument",
+  "valid": false,
+  "withdrawal": {
+   "service": "mattermost",
+   "method": "POST",
+   "path": "/api/v4/posts",
+   "argument": "json.mess﻿age",
+   "rules": [
+    942100
+   ],
+   "reason": "The app evaluates this field since version 9."
+  }
+ },
+ {
+  "name": "non-ASCII path",
+  "valid": false,
+  "withdrawal": {
+   "service": "mattermost",
+   "method": "POST",
+   "path": "/api/v4/p☃sts",
+   "argument": "json.message",
+   "rules": [
+    942100
+   ],
+   "reason": "The app evaluates this field since version 9."
+  }
+ },
+ {
+  "name": "tab in reason",
+  "valid": false,
+  "withdrawal": {
+   "service": "mattermost",
+   "method": "POST",
+   "path": "/api/v4/posts",
+   "argument": "json.message",
+   "rules": [
+    942100
+   ],
+   "reason": "The app evaluates\tthis field since version 9."
+  }
+ },
+ {
+  "name": "control character in reason",
+  "valid": false,
+  "withdrawal": {
+   "service": "mattermost",
+   "method": "POST",
+   "path": "/api/v4/posts",
+   "argument": "json.message",
+   "rules": [
+    942100
+   ],
+   "reason": "The app evaluates\u0001this field since version 9."
+  }
+ },
+ {
+  "name": "null argument",
+  "valid": false,
+  "withdrawal": {
+   "service": "mattermost",
+   "method": "POST",
+   "path": "/api/v4/posts",
+   "argument": null,
+   "rules": [
+    942100
+   ],
+   "reason": "The app evaluates this field since version 9."
+  }
+ },
+ {
+  "name": "null protocol",
+  "valid": false,
+  "withdrawal": {
+   "service": "mattermost",
+   "method": "POST",
+   "path": "/api/v4/posts",
+   "argument": "json.message",
+   "rules": [
+    942100
+   ],
+   "reason": "The app evaluates this field since version 9.",
+   "protocol": null
+  }
+ },
+ {
+  "name": "service id with a private part",
+  "valid": false,
+  "withdrawal": {
+   "service": "3f2a9c1",
+   "method": "POST",
+   "path": "/api/v4/posts",
+   "argument": "json.message",
+   "rules": [
+    942100
+   ],
+   "reason": "The app evaluates this field since version 9."
+  }
+ }
+]

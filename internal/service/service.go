@@ -316,6 +316,9 @@ func (s *Service) apply(note string, reset learnReset, mutate func(*config.Confi
 		return config.Config{}, err
 	}
 	c = config.WithPathSyntax(c)
+	if err := profileOverlap(before, c); err != nil {
+		return config.Config{}, err
+	}
 	c.Revision++
 	if err := c.Validate(); err != nil {
 		return config.Config{}, err

@@ -317,20 +317,23 @@ type LearnState struct {
 
 // HostStatus is one row of the host list.
 type HostStatus struct {
-	Host      string               `json:"host"`
-	Route     string               `json:"route,omitempty"` // Zoraxy rule when Host is an alias
-	InZoraxy  bool                 `json:"in_zoraxy"`
-	Protected bool                 `json:"protected"` // a tag sends it through the WAF
-	Disabled  bool                 `json:"disabled"`
-	Wildcard  bool                 `json:"wildcard"`
-	Tags      []string             `json:"tags,omitempty"`
-	SeenOnly  bool                 `json:"seen_only"` // known from traffic, not from Zoraxy
-	Mode      string               `json:"mode"`      // effective
-	Inherited bool                 `json:"inherited"`
-	Override  *config.HostOverride `json:"override,omitempty"`
-	Methods   []string             `json:"methods"`
-	Learning  *LearnState          `json:"learning,omitempty"`
-	Requests  uint64               `json:"requests"`
+	Host  string `json:"host"`
+	Route string `json:"route,omitempty"` // Zoraxy rule when Host is an alias
+	// Withdrawn: lines of a profile this host still has that the verified
+	// community catalogue has withdrawn since (a task until removed).
+	Withdrawn []community.WithdrawnHit `json:"withdrawn,omitempty"`
+	InZoraxy  bool                     `json:"in_zoraxy"`
+	Protected bool                     `json:"protected"` // a tag sends it through the WAF
+	Disabled  bool                     `json:"disabled"`
+	Wildcard  bool                     `json:"wildcard"`
+	Tags      []string                 `json:"tags,omitempty"`
+	SeenOnly  bool                     `json:"seen_only"` // known from traffic, not from Zoraxy
+	Mode      string                   `json:"mode"`      // effective
+	Inherited bool                     `json:"inherited"`
+	Override  *config.HostOverride     `json:"override,omitempty"`
+	Methods   []string                 `json:"methods"`
+	Learning  *LearnState              `json:"learning,omitempty"`
+	Requests  uint64                   `json:"requests"`
 	// PartialH24: requests of the last 24 hours that reached the host partly inspected.
 	PartialH24 *history.Partial   `json:"partial_h24,omitempty"`
 	Findings   []FindingView      `json:"findings"`
@@ -542,7 +545,14 @@ func (s *Service) HostStatuses(maxAge time.Duration) ([]HostStatus, RouteInfo) {
 			}
 		}
 	}
+	withdrawn := map[string][]community.WithdrawnHit{}
+	if shield != nil && shield.CatalogueReady {
+		for _, h := range withdrawnHits(c, shield.Withdrawn) {
+			withdrawn[h.Host] = append(withdrawn[h.Host], h)
+		}
+	}
 	for i := range rows {
+		rows[i].Withdrawn = withdrawn[rows[i].Host]
 		if len(offers) > 0 {
 			communityProfiles(&rows[i], c, offers, shield.CatalogueToken, now)
 		}
