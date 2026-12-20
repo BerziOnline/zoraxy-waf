@@ -48,9 +48,11 @@ func TestClientFetchesTheCatalogueOnItsOwn(t *testing.T) {
 	})
 	c := OpenClient(t.TempDir(), &OperatorSettings{CatalogueURL: "https://broker.example/v1/catalogue", Keys: map[string]string{"k": base64.StdEncoding.EncodeToString(pub)}, MinimumListVersion: 1}, rt)
 	defer c.Close()
+	// Generous: each fetched catalogue passes the attack test first, which
+	// takes seconds under -race on a busy machine (5 s were too short there).
 	wait := func(cond func() bool, what string) {
 		t.Helper()
-		for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+		for end := time.Now().Add(60 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
 			if cond() {
 				return
 			}

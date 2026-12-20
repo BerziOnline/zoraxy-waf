@@ -61,7 +61,7 @@ const req = (host, uri, ip, extra = {}) => ({ method: 'GET', host, hostname: hos
 
   await tabTo('hosts'); await page.locator('#host-list').filter({ hasText: 'www.api.example' }).waitFor({ timeout: 15000 });
   await shot('Hosts tab', 'click tab "Hosts"', { name: 'hosts', mobile: true, full: true });
-  const apiRow = page.locator('#host-list tr').filter({ has: page.locator('td', { hasText: /^api\.example$/ }) });
+  const apiRow = page.locator('#host-list tr[data-host="api.example"]');
   await apiRow.locator('.host-link').click(); await page.waitForTimeout(400);
   await shot('Open a host', 'click the host name api.example', { name: 'host-settings' });
   await page.locator('#host-advanced > summary').click();

@@ -5,6 +5,7 @@ package fieldbudget
 import (
 	"fmt"
 	"math"
+	"strings"
 )
 
 type Cost struct {
@@ -117,4 +118,35 @@ func (s Suggestion) Notice() string {
 		text += " " + s.ByteWarning
 	}
 	return text
+}
+
+// AlertNotice is the next step a limit notice offers for one request on this
+// path: the budget that would check more fields (when it is above the limit
+// in force), the safe-budget warning, and the byte note for a cut body. A
+// program can be asked to split its deliveries; an app or a browser cannot,
+// so its admin is pointed at the app itself.
+func (s Suggestion) AlertNotice(limit int, cut, program bool) string {
+	var parts []string
+	if limit <= 0 || s.N > limit {
+		t := fmt.Sprintf("To check more fields here, open the request in the WAF and choose '%s'", s.Label())
+		if s.Cost.Source == "measured" {
+			t += fmt.Sprintf(" (≈ %.0f ms).", s.MS)
+		} else {
+			t += ". " + s.CostLine
+		}
+		parts = append(parts, t)
+	}
+	switch {
+	case s.Warning != "" && program:
+		parts = append(parts, s.Warning)
+	case s.Warning != "":
+		first, _, _ := strings.Cut(s.Warning, " Ask the sender")
+		parts = append(parts, first+" If the sender is an app of yours, check whether it can send less, for example by switching off the feature that sends it.")
+	case len(parts) == 0:
+		parts = append(parts, fmt.Sprintf("This machine should not check more than %d fields per request here, so the limit stays.", s.Cap))
+	}
+	if cut && s.ByteWarning != "" {
+		parts = append(parts, s.ByteWarning)
+	}
+	return strings.Join(parts, " ")
 }

@@ -21,6 +21,10 @@ type limitInput struct {
 	ContentClass      string
 	Incomplete        bool
 	BodyFieldCapped   bool
+	// For the notice: the stored event of this request (empty when none is
+	// stored under one ID) and the status the client got or would get.
+	EventID string
+	Status  int
 }
 
 // Duplicate case variants or multiple values are ambiguous, regardless of

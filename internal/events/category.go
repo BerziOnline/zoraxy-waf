@@ -65,6 +65,31 @@ func (ev Event) FirstRule() (m engine.Match, ok bool) {
 	return engine.Match{}, false
 }
 
+// CapacityExhausted starts the error of a request that was turned away or
+// passed on because inspection capacity ran out (no inspection took place).
+const CapacityExhausted = "Inspection capacity exhausted"
+
+// Error texts of the capacity paths before events carried NotInspected.
+var uninspectedErrors = []string{CapacityExhausted, "Not started:", "Client share exceeded:", "Additional rejections in the same minute:"}
+
+// Uninspected: the event stands for a request that was turned away or passed
+// on without inspection (capacity, client share, deadline). It is stored as
+// blocked or would-block, but it is no attack: the rankings do not count it.
+func (ev Event) Uninspected() bool {
+	if ev.NotInspected {
+		return true
+	}
+	if ev.Coverage != "unknown" || len(ev.Matches) > 0 {
+		return false
+	}
+	for _, p := range uninspectedErrors {
+		if strings.HasPrefix(ev.Error, p) {
+			return true
+		}
+	}
+	return false
+}
+
 // Category of an event: the first detection rule's family, else what happened.
 func (ev Event) Category() string {
 	switch ev.Action {

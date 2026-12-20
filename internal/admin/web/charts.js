@@ -24,7 +24,7 @@ export function bars(container, points, series, opts = {}) {
  const max = nice(Math.max(...totals, 0)), sum = totals.reduce((a, b) => a + b, 0), peak = totals.indexOf(Math.max(...totals));
  // Screen readers get the numbers, not only the chart's name.
  const said = sum ? `${opts.label || 'Chart'}: ${fmt(sum)} in total, most at ${points[peak].label} (${fmt(totals[peak])}).` : `${opts.label || 'Chart'}: none.`;
- const svg = el('svg', {viewBox: `0 0 ${W} ${H}`, class: 'chart bars', role: 'img', 'aria-label': said});
+ const svg = el('svg', {viewBox: `0 0 ${W} ${H}`, class: 'chart bars', role: opts.pick ? 'group' : 'img', 'aria-label': said});
  for (const frac of [0, .5, 1]) {
   const y = padT + innerH - innerH * frac;
   svg.append(el('line', {x1: padL, x2: W - padR, y1: y, y2: y, class: 'grid'}));
@@ -42,6 +42,13 @@ export function bars(container, points, series, opts = {}) {
    svg.append(r);
   });
   if (totals[i] === 0) { const z = el('rect', {x, y: padT + innerH - 1, width: bw, height: 1, class: 'zero'}); z.append(title(`${p.label}: 0`)); svg.append(z); }
+  // opts.pick(point): the whole column opens what it counts.
+  else if (opts.pick && totals[i] > 0) {
+   const hit = el('rect', {x: padL + i * slot, y: padT, width: slot, height: innerH, class: 'pick', tabindex: 0, role: 'link', 'aria-label': `${p.label}: ${fmt(totals[i])}, show the events`});
+   hit.append(title(`${p.label}: ${p.values.map((v, si) => `${fmt(v)} ${series[si].name}`).join(' · ')}. Click for the events.`));
+   const go = e => { if (e.type === 'click' || e.key === 'Enter') { e.preventDefault(); opts.pick(p); } };
+   hit.addEventListener('click', go); hit.addEventListener('keydown', go); svg.append(hit);
+  }
   if ((opts.every && i % opts.every === 0 && i + opts.every <= points.length - 1) || i === points.length - 1) { const last = i === points.length - 1; const t = el('text', {x: last ? x + bw : x + bw / 2, y: H - 6, class: 'axis', 'text-anchor': last ? 'end' : 'middle'}); t.textContent = p.label; svg.append(t); }
  });
  const legend = document.createElement('div'); legend.className = 'legend';
@@ -77,7 +84,9 @@ export function donut(container, items, opts = {}) {
  const legend = document.createElement('ul'); legend.className = 'legend-list';
  items.forEach((it, i) => {
   const li = document.createElement('li'); if (!it.value) li.className = 'zero'; const sw = document.createElement('i'); sw.style.background = it.color || PALETTE[i % PALETTE.length];
-  const name = document.createElement('span'); name.textContent = it.label;
+  let name = document.createElement('span'); name.textContent = it.label;
+  // opts.pick(item): the legend entry opens what it counts.
+  if (opts.pick && it.value > 0) { name = document.createElement('a'); name.className = 'linkish'; name.href = '#events'; name.textContent = it.label; name.title = `Show the events: ${it.label}`; name.addEventListener('click', e => { e.preventDefault(); opts.pick(it); }); }
   const val = document.createElement('b'); val.textContent = total ? `${fmt(it.value)} · ${Math.round(100 * it.value / total)} %` : '0';
   li.append(sw, name, val); legend.append(li);
  });

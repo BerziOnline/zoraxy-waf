@@ -154,7 +154,8 @@ func (s *Service) qosRejected(snap *snapshot, e config.Effective, p wire.Inspect
 	ev.Action = action
 	ev.Status = status
 	ev.InspectionLimit = string(o)
-	ev.Error = "Inspection capacity exhausted"
+	ev.Error = events.CapacityExhausted
+	ev.NotInspected = true
 	ev.CoalescedCount = 1
 	in := limitInput{WaitMS: float64(s.opts.InspectionNow().Sub(entry)) / 1e6, BodyBytes: len(p.Body), Incomplete: true, ContentClass: "unknown"}
 	stampLimits(&ev, e, in, "unknown")

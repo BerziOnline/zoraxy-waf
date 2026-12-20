@@ -138,6 +138,14 @@ func (n *Notifier) deliverTargets(ctx context.Context, s Settings, a Alert,
 	if a.Time.IsZero() {
 		a.Version, a.Time, a.Source = 1, n.now().UTC(), n.source
 	}
+	n.mu.Lock()
+	if a.Instance == "" {
+		a.Instance = n.instance
+	}
+	if a.Link == "" && a.Key == "report" {
+		a.Link = n.linkerLocked().tabURL("overview")
+	}
+	n.mu.Unlock()
 	defer func() { n.recordReportDeliveries(s.SMTP, receivers) }()
 	var failures []error
 	for i := range receivers {

@@ -2,7 +2,7 @@ module.exports = async (page, assert) => {
  const errors=[];page.on('pageerror',e=>errors.push(e.message));
  const base='http://127.0.0.1:18483/plugin.ui/io.github.berzionline.zoraxy.waf/';
  const state=async()=> (await (await page.request.get(base+'api/state')).json()).config;
- const row=()=>page.locator('#host-list tbody tr').filter({has:page.locator('td',{hasText:/^chat\.example\.test$/})}).first();
+ const row=()=>page.locator('#host-list tbody tr[data-host="chat.example.test"]').first();
  await page.goto(base); await page.locator('#notice').waitFor({state:'hidden'});
  await page.locator('[data-tab="hosts"]').click();await page.locator('[data-tab="learning"]').click();
  const suggestion=()=>page.locator('.profile-suggestion[data-profile="mattermost"]');

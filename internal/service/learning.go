@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"slices"
 	"sort"
 	"strings"
@@ -345,11 +346,28 @@ type HostStatus struct {
 	DroppedLogin int `json:"dropped_login,omitempty"`
 	// LocalIgnored: many findings come from private addresses, so Zoraxy
 	// probably sees no real client addresses; they do not hold the host.
-	LocalIgnored      bool                `json:"local_ignored,omitempty"`
-	UpstreamPorts     []int               `json:"upstream_ports,omitempty"`
+	LocalIgnored  bool  `json:"local_ignored,omitempty"`
+	UpstreamPorts []int `json:"upstream_ports,omitempty"`
+	// Upstreams: where Zoraxy forwards the host, each with the addresses its
+	// name resolves to (shown beside the host name; empty while unknown).
+	Upstreams         []Upstream          `json:"upstreams,omitempty"`
 	SuggestedProfiles []ProfileSuggestion `json:"suggested_profiles"`
 	AppliedProfiles   []ProfileState      `json:"applied_profiles"`
 	DismissedProfiles []string            `json:"dismissed_profiles"`
+}
+
+// Upstream is one origin of a host as Zoraxy forwards to it.
+type Upstream struct {
+	Address string   `json:"address"`       // as set in Zoraxy (host:port)
+	IPs     []string `json:"ips,omitempty"` // what its host part resolves to
+}
+
+func upstreams(list []string) []Upstream {
+	out := make([]Upstream, 0, len(list))
+	for _, a := range list {
+		out = append(out, Upstream{Address: a})
+	}
+	return out
 }
 
 // LearningSummary counts the hosts the WAF inspects by learning state.
@@ -512,6 +530,16 @@ func (s *Service) HostStatuses(maxAge time.Duration) ([]HostStatus, RouteInfo) {
 	routes, info := s.routeSnapshot(maxAge)
 	now := s.opts.Now()
 	rows := hostStatuses(c, routes, info, s.learn.Snapshot(), now)
+	for i := range rows {
+		for j := range rows[i].Upstreams {
+			u := &rows[i].Upstreams[j]
+			host := u.Address
+			if h, _, err := net.SplitHostPort(host); err == nil {
+				host = h
+			}
+			u.IPs = s.opts.Names.Addrs(host)
+		}
+	}
 	// Counted under the key the policy resolved for the request (host or
 	// Zoraxy rule), which is also the row's name.
 	partial := map[string]history.Partial{}
@@ -590,6 +618,7 @@ func hostStatuses(c config.Config, routes []zoraxy.Route, info RouteInfo, rec ma
 		r := add(rt.Host)
 		r.InZoraxy, r.Protected, r.Disabled, r.Tags, r.Route = true, rt.Protected, rt.Disabled, slices.Clone(rt.Tags), ""
 		r.UpstreamPorts = slices.Clone(rt.UpstreamPorts)
+		r.Upstreams = upstreams(rt.Upstreams)
 	}
 	for _, rt := range routes {
 		for _, h := range rt.Aliases {
@@ -599,6 +628,7 @@ func hostStatuses(c config.Config, routes []zoraxy.Route, info RouteInfo, rec ma
 			r := add(h)
 			r.InZoraxy, r.Protected, r.Disabled, r.Tags, r.Route = true, rt.Protected, rt.Disabled, slices.Clone(rt.Tags), rt.Host
 			r.UpstreamPorts = slices.Clone(rt.UpstreamPorts)
+			r.Upstreams = upstreams(rt.Upstreams)
 		}
 	}
 	for h := range c.Hosts {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"net/url"
 	"sort"
 	"strings"
 	"time"
@@ -104,7 +105,8 @@ func (n *Notifier) RecordFieldOutlier(host, method, path string, count, learnedM
 	}
 	a := &Alert{Key: key, Severity: "warning", Title: "Unusual field count",
 		Message: fmt.Sprintf("%s %s %s: %d fields; learned maximum %d; effective limit %d. Action taken: %s.", Code(host), Code(method), Code(p), count, learnedMax, limit, action),
-		Fields:  map[string]string{"host": strings.Clone(host), "method": strings.Clone(method), "path": p, "count": fmt.Sprint(count), "learned_max": fmt.Sprint(learnedMax), "limit": fmt.Sprint(limit), "action": action}}
+		Fields:  map[string]string{"host": strings.Clone(host), "method": strings.Clone(method), "path": p, "count": fmt.Sprint(count), "learned_max": fmt.Sprint(learnedMax), "limit": fmt.Sprint(limit), "action": action},
+		Link:    n.linkerLocked().eventsURL(url.Values{"host": {host}, "method": {method}, "path": {p}, "limit_kind": {"fields"}})}
 	o.keys[key] = &fieldOutlier{host: strings.Clone(host), at: now, pending: a, generation: n.settingsGeneration}
 	o.hosts[host]++
 	select {

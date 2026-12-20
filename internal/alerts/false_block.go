@@ -133,7 +133,7 @@ func (n *Notifier) falseBlockAlertsLocked(now time.Time, list []FalseBlock, s Se
 		out := make([]Alert, 0, len(fresh))
 		for _, b := range fresh {
 			offer(falseBlockKey(b.Key), []FalseBlock{b})
-			out = append(out, falseBlockAlert(b))
+			out = append(out, n.withLink(falseBlockAlert(b), n.linkerLocked().falseBlockURL(b)))
 		}
 		return out
 	}

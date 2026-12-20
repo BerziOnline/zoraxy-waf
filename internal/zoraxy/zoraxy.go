@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -37,6 +38,8 @@ type Route struct {
 	// plugin (Zoraxy plugin groups). Untagged routes are never inspected.
 	Protected     bool  `json:"protected"`
 	UpstreamPorts []int `json:"upstream_ports,omitempty"`
+	// Upstreams: the origin addresses (host:port) Zoraxy forwards to.
+	Upstreams []string `json:"upstreams,omitempty"`
 }
 
 // Client calls the Zoraxy plugin API of the local Zoraxy with the plugin's
@@ -188,6 +191,9 @@ func (c *Client) Routes(ctx context.Context) ([]Route, []string, error) {
 		rt := Route{Host: host, Tags: append([]string{}, r.Tags...), Disabled: r.Disabled}
 		ports := map[int]bool{}
 		for _, origin := range r.ActiveOrigins {
+			if o := strings.TrimSpace(origin.OriginIpOrDomain); o != "" && len(o) <= 300 && !slices.Contains(rt.Upstreams, o) {
+				rt.Upstreams = append(rt.Upstreams, o)
+			}
 			if _, p, err := net.SplitHostPort(origin.OriginIpOrDomain); err == nil {
 				if n, err := strconv.Atoi(p); err == nil && n > 0 && n <= 65535 {
 					ports[n] = true

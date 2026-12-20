@@ -82,6 +82,8 @@ type eventRow struct {
 	Category string `json:"category"`
 	Where    string `json:"where,omitempty"` // part of the request the attack was in
 	Rule     int    `json:"rule,omitempty"`  // first detection rule
+	// ClientName: host name of an own-network client (reverse DNS), when known.
+	ClientName string `json:"client_name,omitempty"`
 }
 
 func Handler(s *service.Service) http.Handler {
@@ -378,7 +380,7 @@ func Handler(s *service.Service) http.Handler {
 		budgets := s.FieldBudgetsForEvents(list)
 		for _, ev := range list {
 			m, _ := ev.FirstRule()
-			row := eventRow{Unconfirmed: learning.IsLocal(ev.ClientIP) && !ev.ClientIPVerified, Scanner: scannerEvent(ev), Trusted: learning.VerifiedLocalEvent(ev), LimitText: ev.LimitExplanation(), Event: ev, Category: ev.Category(), Where: ev.Where(), Rule: m.RuleID}
+			row := eventRow{Unconfirmed: learning.IsLocal(ev.ClientIP) && !ev.ClientIPVerified, Scanner: scannerEvent(ev), Trusted: learning.VerifiedLocalEvent(ev), LimitText: ev.LimitExplanation(), Event: ev, Category: ev.Category(), Where: ev.Where(), Rule: m.RuleID, ClientName: s.Names().Name(ev.ClientIP)}
 			if v, ok := budgets[service.BudgetEventKey(ev)]; ok && ev.ContentClass == "structured" && ev.LimitKind() == "fields" {
 				row.FieldBudget = &v
 				row.LimitText = ev.LimitMeasurement()
@@ -386,6 +388,36 @@ func Handler(s *service.Service) http.Handler {
 			out = append(out, row)
 		}
 		service.JSON(w, out)
+	})
+	// The plugin page address alerts link to: GET reads it; POST
+	// {"base":…,"learn":true} records the address the page was opened with
+	// (ignored while one is pinned), {"base":…} pins one, {"base":""} unpins.
+	mux.HandleFunc("/ui/api/alert-link", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "GET" {
+			service.JSON(w, s.AlertLink())
+			return
+		}
+		if !method(w, r, "POST") {
+			return
+		}
+		var in struct {
+			Base  string `json:"base"`
+			Learn bool   `json:"learn"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&in); err != nil {
+			http.Error(w, "Invalid request", 400)
+			return
+		}
+		set := s.SetAlertLink
+		if in.Learn {
+			set = s.LearnAlertLink
+		}
+		l, err := set(in.Base)
+		if err != nil {
+			http.Error(w, err.Error(), 400)
+			return
+		}
+		service.JSON(w, l)
 	})
 	mux.HandleFunc("/ui/api/events-retention", func(w http.ResponseWriter, r *http.Request) {
 		if !method(w, r, "GET") {
@@ -412,7 +444,39 @@ func Handler(s *service.Service) http.Handler {
 			return
 		}
 		w.Header().Set("Content-Type", "application/x-ndjson")
+		// Grouped list: the export holds the groups it shows (count, newest
+		// request of each), not the newest single events.
+		if r.URL.Query().Get("grouped") == "1" {
+			w.Header().Set("Content-Disposition", `attachment; filename="waf-event-groups.jsonl"`)
+			enc := json.NewEncoder(w)
+			for _, g := range decisions.groups(s, r.URL.Query()) {
+				if err := enc.Encode(g); err != nil {
+					log.Printf("group export cut short: %v", err)
+					return
+				}
+			}
+			return
+		}
 		w.Header().Set("Content-Disposition", `attachment; filename="waf-events.jsonl"`)
+		// The export holds what the list shows: without scanners when they are hidden.
+		if r.URL.Query().Get("hide_scanners") == "1" {
+			enc := json.NewEncoder(w)
+			n := 0
+			for _, ev := range decisions.read(s.Events()).rows {
+				if !f.Matches(ev) || scannerEvent(ev) {
+					continue
+				}
+				if f.Limit > 0 && n >= f.Limit {
+					break
+				}
+				if err := enc.Encode(ev); err != nil {
+					log.Printf("event export cut short: %v", err)
+					return
+				}
+				n++
+			}
+			return
+		}
 		if err := s.Events().Export(w, f); err != nil {
 			log.Printf("event export cut short: %v", err)
 		}
@@ -434,7 +498,7 @@ func Handler(s *service.Service) http.Handler {
 		}
 		if !suggestions {
 			m, _ := ev.FirstRule()
-			row := eventRow{Event: ev, LimitText: ev.LimitExplanation(), Category: ev.Category(), Where: ev.Where(), Rule: m.RuleID}
+			row := eventRow{Event: ev, LimitText: ev.LimitExplanation(), Category: ev.Category(), Where: ev.Where(), Rule: m.RuleID, ClientName: s.Names().Name(ev.ClientIP)}
 			if ev.ContentClass == "structured" && ev.LimitKind() == "fields" {
 				v := s.FieldBudget(ev.Host, ev.Method, ev.Path)
 				row.FieldBudget = &v
@@ -543,6 +607,26 @@ func filter(r *http.Request) (events.Filter, error) {
 	if f.PathPattern != "" && !pathscope.Valid(f.PathPattern) {
 		return f, errors.New("Invalid path pattern")
 	}
+	if x := q.Get("id"); x != "" {
+		if len(x) < 8 || len(x) > 64 || strings.Trim(x, "0123456789abcdef") != "" {
+			return f, errors.New("Invalid event ID")
+		}
+		f.ID = x
+	}
+	f.Attacks = q.Get("attacks") == "1"
+	if x := q.Get("category"); x != "" {
+		if len(x) > 64 {
+			return f, errors.New("Invalid attack type")
+		}
+		f.Category = x
+	}
+	if x := q.Get("first_rule"); x != "" {
+		v, e := strconv.Atoi(x)
+		if e != nil || v < 1 {
+			return f, errors.New("Invalid rule ID")
+		}
+		f.FirstRule = v
+	}
 	if x := q.Get("rule_ids"); x != "" {
 		parts := strings.Split(x, ",")
 		if len(parts) > 100 {
@@ -584,8 +668,18 @@ func filter(r *http.Request) (events.Filter, error) {
 		}
 		f.Until = v
 	}
+	if x := q.Get("before"); x != "" {
+		v, e := time.Parse(time.RFC3339Nano, x)
+		if e != nil {
+			return f, errors.New("Invalid before timestamp")
+		}
+		f.Before = v
+	}
 	if !f.Since.IsZero() && !f.Until.IsZero() && f.Since.After(f.Until) {
 		return f, errors.New("Since must not be after until")
+	}
+	if !f.Since.IsZero() && !f.Before.IsZero() && !f.Since.Before(f.Before) {
+		return f, errors.New("Since must be before the end of the period")
 	}
 	return f, nil
 }

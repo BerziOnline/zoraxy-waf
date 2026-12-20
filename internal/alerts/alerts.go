@@ -23,6 +23,8 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/netip"
+	"net/url"
 	"slices"
 	"sort"
 	"strings"
@@ -107,14 +109,18 @@ type Sink struct {
 
 // Alert is the payload every sink receives (json sinks verbatim).
 type Alert struct {
-	LimitReport      *LimitReport      `json:"limit_report,omitempty"`
-	Version          int               `json:"v"`
-	Time             time.Time         `json:"time"`
-	Source           string            `json:"source"`
-	Key              string            `json:"key"`      // stable id of the condition, e.g. "burst", "engine", "exception:<id>"
-	Severity         string            `json:"severity"` // "warning", "critical", "info"
-	Title            string            `json:"title"`
-	Message          string            `json:"message"`
+	LimitReport *LimitReport `json:"limit_report,omitempty"`
+	Version     int          `json:"v"`
+	Time        time.Time    `json:"time"`
+	Source      string       `json:"source"`
+	Key         string       `json:"key"`      // stable id of the condition, e.g. "burst", "engine", "exception:<id>"
+	Severity    string       `json:"severity"` // "warning", "critical", "info"
+	Title       string       `json:"title"`
+	Message     string       `json:"message"`
+	// Instance names the WAF that sent the alert (its host name); Link opens
+	// the matching place on the plugin page (absent without a known address).
+	Instance         string            `json:"instance,omitempty"`
+	Link             string            `json:"link,omitempty"`
 	Fields           map[string]string `json:"fields,omitempty"`
 	InspectionLimits []InspectionLimit `json:"inspection_limits,omitempty"`
 }
@@ -277,7 +283,12 @@ type Notifier struct {
 	fieldBudgetNotice        func(LimitRow) string
 	source                   string
 	now                      func() time.Time
-	client                   *http.Client
+	// Links: the plugin page address (empty: no links), this WAF's name and
+	// the time zone alert times are shown in. Guarded by mu.
+	linkBase string
+	instance string
+	loc      *time.Location
+	client   *http.Client
 	// mailRoots verifies the mail server's certificate (nil: system roots).
 	mailRoots *x509.CertPool
 
@@ -331,7 +342,7 @@ func New(source string, now func() time.Time) *Notifier {
 	if now == nil {
 		now = time.Now
 	}
-	return &Notifier{source: source, now: now, client: &http.Client{Timeout: 5 * time.Second}, lastSent: map[string]time.Time{}}
+	return &Notifier{source: source, now: now, loc: time.Local, client: &http.Client{Timeout: 5 * time.Second}, lastSent: map[string]time.Time{}}
 }
 
 // Apply installs new settings (called under the service's apply lock).
@@ -442,6 +453,7 @@ func (n *Notifier) Tick(ctx context.Context, p Probe) {
 	n.fieldBudgetNotice = budgetNotice
 	s := n.settings
 	now := n.now()
+	lk := n.linkerLocked()
 	blocked := n.blocked.Load() // before attacks: blocked never exceeds attacks
 	total := n.attacks.Load()
 	n.samples = append(n.samples, sample{at: now, count: total, blocked: blocked})
@@ -474,7 +486,8 @@ func (n *Notifier) Tick(ctx context.Context, p Probe) {
 				// between the two counter updates can be one off: clamp.
 				b.Blocked = min(int(blocked-n.samples[0].blocked), int(delta))
 				b.NotBlocked = int(delta) - b.Blocked
-				pending = append(pending, burstAlert(delta, s.BurstWindowMin, usual, p.UsualKnown, b))
+				pending = append(pending, n.withLink(burstAlert(delta, s.BurstWindowMin, usual, p.UsualKnown, b),
+					lk.eventsURL(url.Values{"since": {now.Add(-window).UTC().Truncate(time.Second).Format(time.RFC3339)}, "until": {now.UTC().Add(time.Second).Truncate(time.Second).Format(time.RFC3339)}})))
 			}
 		case !n.burstAt.IsZero() && now.Sub(n.burstLastAt) >= window:
 			// A whole window without the burst condition: the burst is over.
@@ -529,7 +542,7 @@ func (n *Notifier) Tick(ctx context.Context, p Probe) {
 						after = "it keeps applying afterwards and is marked for review."
 					}
 					pending = append(pending, Alert{Key: key, Severity: "warning", Title: "Exception expires soon",
-						Message: fmt.Sprintf("%s expires in %s; %s", e.Label, humanDuration(left), after), Fields: fields})
+						Message: fmt.Sprintf("%s expires in %s; %s", e.Label, humanDuration(left), after), Fields: fields, Link: lk.tabURL("exceptions")})
 				case left <= 0 && -left <= expiredAlertWindow:
 					// Once when the date has passed. Older ones stay on the
 					// dashboard only, so a restart months later sends nothing.
@@ -538,7 +551,7 @@ func (n *Notifier) Tick(ctx context.Context, p Probe) {
 						msg = "%s has passed its expiry date and still applies. Review it: extend it, let it never expire, or remove it."
 					}
 					pending = append(pending, Alert{Key: "exception:" + id + "@" + at + ":expired", Severity: "warning", Title: "Exception expired",
-						Message: fmt.Sprintf(msg, e.Label), Fields: fields})
+						Message: fmt.Sprintf(msg, e.Label), Fields: fields, Link: lk.tabURL("exceptions")})
 				}
 			}
 		}
@@ -549,6 +562,12 @@ func (n *Notifier) Tick(ctx context.Context, p Probe) {
 	if s.Enabled && s.EngineHealth {
 		ok := p.EngineOK
 		n.engineOK = &ok
+	}
+	// Every alert opens the page; the specific ones were set above.
+	for i := range pending {
+		if pending[i].Link == "" {
+			pending[i].Link = lk.tabURL("overview")
+		}
 	}
 	// Queue immutable events and retry only their unconfirmed destinations.
 	n.queueAlertsLocked(pending, s, now)
@@ -562,8 +581,9 @@ func (n *Notifier) Tick(ctx context.Context, p Probe) {
 func (n *Notifier) Test(ctx context.Context) error {
 	n.mu.Lock()
 	s := n.settings.Clone()
+	lk := n.linkerLocked()
 	n.mu.Unlock()
-	_, err := n.deliverTargets(ctx, s, Alert{Key: "test", Severity: "info", Title: "Test alert", Message: "Zoraxy WAF alerting works. This message was sent manually from the plugin UI."}, nil, nil, nil, nil)
+	_, err := n.deliverTargets(ctx, s, Alert{Key: "test", Severity: "info", Title: "Test alert", Message: "Zoraxy WAF alerting works. This message was sent manually from the plugin UI.", Link: lk.tabURL("overview")}, nil, nil, nil, nil)
 	return err
 }
 
@@ -618,6 +638,9 @@ func (n *Notifier) deliver(ctx context.Context, sinks []Sink, a Alert) (sent int
 	a.Version, a.Time, a.Source = 1, n.now().UTC(), n.source
 	n.mu.Lock()
 	server := n.settings.SMTP
+	if a.Instance == "" {
+		a.Instance = n.instance
+	}
 	n.mu.Unlock()
 	for _, k := range sinks {
 		var err error
@@ -682,9 +705,9 @@ func (n *Notifier) post(ctx context.Context, k Sink, a Alert) error {
 	var body []byte
 	switch k.Format {
 	case "text":
-		text := fmt.Sprintf("**%s – %s** (%s)\n%s", a.Source, a.Title, a.Severity, a.Message)
+		text := fmt.Sprintf("**%s – %s** (%s)\n%s", a.origin(), a.Title, a.Severity, a.withLinkLine())
 		if a.Key == "report" {
-			text = fmt.Sprintf("#### %s – %s\n%s", a.Source, a.Title, a.Message)
+			text = fmt.Sprintf("#### %s – %s\n%s", a.origin(), a.Title, a.withLinkLine())
 		} else if k.Mention != "" && (a.Severity == "critical" || a.Severity == "warning") {
 			text = k.Mention + " " + text
 		}
@@ -800,11 +823,37 @@ func tops(t []Top, fromRequest bool) string {
 	for i, x := range t {
 		k := x.Key
 		if fromRequest {
-			k = Code(k)
+			k = ipCode(k)
 		}
 		out[i] = fmt.Sprintf("%s %d", k, x.Count)
 	}
 	return strings.Join(out, " · ")
+}
+
+var nameOf atomic.Pointer[func(string) string]
+
+// SetNames lets messages add the host name of an own-network client IP
+// (nil: names off). The function must not wait for a lookup.
+func SetNames(f func(string) string) {
+	if f == nil {
+		nameOf.Store(nil)
+		return
+	}
+	nameOf.Store(&f)
+}
+
+// ipCode is Code, plus the host name when the value is an IP that has one:
+// `10.0.0.41` (`nas.home.arpa`).
+func ipCode(s string) string {
+	c := Code(s)
+	if f := nameOf.Load(); f != nil {
+		if _, err := netip.ParseAddr(s); err == nil {
+			if n := (*f)(s); n != "" {
+				c += " (" + Code(n) + ")"
+			}
+		}
+	}
+	return c
 }
 
 // Code shows a value from a request (path, host, IP) as inline code: chat

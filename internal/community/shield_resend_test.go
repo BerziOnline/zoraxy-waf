@@ -156,8 +156,10 @@ func TestShieldProfileVersionKeepsLocalReason(t *testing.T) {
 }
 
 func TestShieldProfileVersionDoesNotResendAfterRestart(t *testing.T) {
-	for _, format := range []string{"current", "legacy", "crash-after-spool-write"} {
+	for _, format := range []string{"current", "legacy", "crash-after-spool-write", "crash-after-spool-write-same-version"} {
 		t.Run(format, func(t *testing.T) {
+			// Both crash cases stop after the spool write and before the ledger write.
+			crash := format == "crash-after-spool-write" || format == "crash-after-spool-write-same-version"
 			candidate := resendCandidate()
 			wire, fp, err := Preview(candidate.Proposal)
 			if err != nil {
@@ -181,15 +183,19 @@ func TestShieldProfileVersionDoesNotResendAfterRestart(t *testing.T) {
 			original := shieldEntries(q)[0]
 			ledgerPath := filepath.Join(filepath.Dir(path), "shield-state.json")
 			var pendingLedger []byte
-			if format == "crash-after-spool-write" {
+			if crash {
 				q.client.Transport = clientTransport(func(r *http.Request) (*http.Response, error) {
-					// While v5 is in flight, Reconcile persists the unconfirmed v14 entry.
-					updated := candidate
-					updated.Proposal.ProfileVersion = 14
-					reconcileResend(t, q, updated)
+					want := 5
+					if format == "crash-after-spool-write" {
+						// While v5 is in flight, Reconcile persists the unconfirmed v14 entry.
+						updated := candidate
+						updated.Proposal.ProfileVersion = 14
+						reconcileResend(t, q, updated)
+						want = 14
+					}
 					pending := q.shield.state.Entries[0]
-					if pending.State != "pending" || pending.Proposal.ProfileVersion != 14 || pending.LastSent != "" || len(q.shield.state.Receipts) != 0 {
-						t.Fatalf("expected the unconfirmed v14 ledger entry: %+v", pending)
+					if pending.State != "pending" || pending.Proposal.ProfileVersion != want || pending.LastSent != "" || len(q.shield.state.Receipts) != 0 {
+						t.Fatalf("expected the unconfirmed v%d ledger entry: %+v", want, pending)
 					}
 					var err error
 					pendingLedger, err = os.ReadFile(ledgerPath)
@@ -230,7 +236,7 @@ func TestShieldProfileVersionDoesNotResendAfterRestart(t *testing.T) {
 				if err := os.WriteFile(ledgerPath, legacy, 0o600); err != nil {
 					t.Fatal(err)
 				}
-			} else if format == "crash-after-spool-write" {
+			} else if crash {
 				// Simulate losing the second write; leave the real confirmed spool intact.
 				if err := os.WriteFile(ledgerPath, pendingLedger, 0o600); err != nil {
 					t.Fatal(err)
@@ -243,7 +249,7 @@ func TestShieldProfileVersionDoesNotResendAfterRestart(t *testing.T) {
 			defer next.Close()
 			next.now = q.now
 			next.client.Transport = server.Client().Transport
-			if format == "crash-after-spool-write" {
+			if crash {
 				spool := next.Entries()
 				if len(spool) != 1 || spool[0].State != "sent" || spool[0].Fingerprint != fp || spool[0].ExceptionID != original.ExceptionID || spool[0].Revision != original.Revision {
 					t.Fatalf("expected the confirmed v5 spool on disk: %+v", spool)
@@ -252,7 +258,8 @@ func TestShieldProfileVersionDoesNotResendAfterRestart(t *testing.T) {
 			if err := next.StartShield(); err != nil {
 				t.Fatal(err)
 			}
-			if format == "crash-after-spool-write" {
+			if crash {
+				// Sent right after the restart, not only after the next Reconcile.
 				assertResendSent(t, next, original)
 			}
 			candidate.Proposal.ProfileVersion = 14

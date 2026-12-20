@@ -26,6 +26,7 @@ import (
 	"net/mail"
 	"net/smtp"
 	"net/textproto"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -348,7 +349,7 @@ func headerText(s string) string {
 
 // mailMessage builds a multipart/alternative message: plain text and HTML.
 func mailMessage(from *mail.Address, to []*mail.Address, a Alert) []byte {
-	plain, htmlBody := renderMail(a.Message)
+	plain, htmlBody := renderMailLinks(a.withLinkLine(), linkPageOf(a.Link))
 	var id [12]byte
 	_, _ = rand.Read(id[:])
 	domain := "localhost"
@@ -366,7 +367,7 @@ func mailMessage(from *mail.Address, to []*mail.Address, a Alert) []byte {
 	head("To", strings.Join(list, ",\r\n ")) // one address per line: no header line near the 998-byte limit
 	// The encoder cuts a long subject into words of at most 75 bytes but
 	// leaves them on one line: one word per line keeps every line short.
-	head("Subject", strings.ReplaceAll(mime.QEncoding.Encode("utf-8", headerText(a.Source+" – "+a.Title)), "?= =?", "?=\r\n =?"))
+	head("Subject", strings.ReplaceAll(mime.QEncoding.Encode("utf-8", headerText(a.origin()+" – "+a.Title)), "?= =?", "?=\r\n =?"))
 	head("Date", a.Time.Format(time.RFC1123Z))
 	head("Message-ID", "<"+hex.EncodeToString(id[:])+"@"+headerText(domain)+">")
 	head("Auto-Submitted", "auto-generated")
@@ -390,7 +391,12 @@ func mailMessage(from *mail.Address, to []*mail.Address, a Alert) []byte {
 
 // renderMail turns the small Markdown subset of alerts and reports (bold,
 // code, "- " lists, one table, _note_ lines) into plain text and HTML.
-func renderMail(md string) (plain, htmlBody string) {
+func renderMail(md string) (plain, htmlBody string) { return renderMailLinks(md, "") }
+
+// renderMailLinks turns "[label](url)" into a link only when url points into
+// allow (the plugin page, "<base>#…"); any other link text, for example from
+// a request path, stays text.
+func renderMailLinks(md, allow string) (plain, htmlBody string) {
 	md = strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(md)
 	var p, h strings.Builder
 	h.WriteString(`<div style="font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;font-size:14px;line-height:1.5;color:#1b1c1d">`)
@@ -430,7 +436,7 @@ func renderMail(md string) (plain, htmlBody string) {
 				if i > 0 {
 					align = "right"
 				}
-				fmt.Fprintf(&h, `<%s style="%s;text-align:%s">%s</%s>`, tag, cell, align, inlineHTML(c), tag)
+				fmt.Fprintf(&h, `<%s style="%s;text-align:%s">%s</%s>`, tag, cell, align, inlineHTMLLinks(allow, c), tag)
 			}
 			h.WriteString("</tr>")
 			if tableHead {
@@ -438,7 +444,7 @@ func renderMail(md string) (plain, htmlBody string) {
 				continue // "| | This period | Change |" has no plain-text use
 			}
 			if len(cells) > 0 {
-				p.WriteString(inlinePlain(cells[0]) + ": " + inlinePlain(strings.Join(nonEmpty(cells[1:]), " · ")) + "\n")
+				p.WriteString(inlinePlainLinks(allow, cells[0]) + ": " + inlinePlainLinks(allow, strings.Join(nonEmpty(cells[1:]), " · ")) + "\n")
 			}
 		case strings.HasPrefix(line, "- "):
 			if !inList {
@@ -446,8 +452,8 @@ func renderMail(md string) (plain, htmlBody string) {
 				h.WriteString(`<ul style="margin:4px 0;padding-left:20px">`)
 				inList = true
 			}
-			h.WriteString("<li>" + inlineHTML(line[2:]) + "</li>")
-			p.WriteString("- " + inlinePlain(line[2:]) + "\n")
+			h.WriteString("<li>" + inlineHTMLLinks(allow, line[2:]) + "</li>")
+			p.WriteString("- " + inlinePlainLinks(allow, line[2:]) + "\n")
 		case strings.TrimSpace(line) == "":
 			closeBlocks()
 			p.WriteString("\n")
@@ -458,11 +464,11 @@ func renderMail(md string) (plain, htmlBody string) {
 				text, note = line[1:len(line)-1], true
 			}
 			if note {
-				h.WriteString(`<div style="color:#6b6f73">` + inlineHTML(text) + "</div>")
+				h.WriteString(`<div style="color:#6b6f73">` + inlineHTMLLinks(allow, text) + "</div>")
 			} else {
-				h.WriteString("<div>" + inlineHTML(text) + "</div>")
+				h.WriteString("<div>" + inlineHTMLLinks(allow, text) + "</div>")
 			}
-			p.WriteString(inlinePlain(text) + "\n")
+			p.WriteString(inlinePlainLinks(allow, text) + "\n")
 		}
 	}
 	closeBlocks()
@@ -481,18 +487,36 @@ func nonEmpty(in []string) []string {
 }
 
 // inlinePlain drops the markers; inlineHTML escapes everything first, so a
-// value from a request can never become markup.
-func inlinePlain(s string) string {
-	return strings.NewReplacer("**", "", "`", "").Replace(s)
-}
+// value from a request can never become markup. Links ("[label](https://…)")
+// are recognised only outside backticks, where all text is the plugin's own.
+func inlinePlain(s string) string { return inlinePlainLinks("", s) }
 
-func inlineHTML(s string) string {
+func ownLink(allow, u string) bool { return allow != "" && strings.HasPrefix(u, allow+"#") }
+
+func inlinePlainLinks(allow, s string) string {
 	var b strings.Builder
 	for i, seg := range strings.Split(s, "`") {
-		if i%2 == 1 { // inside backticks: shown as is
-			b.WriteString(`<code style="font-family:ui-monospace,Menlo,Consolas,monospace;background:#f3f4f5;padding:1px 4px;border-radius:3px">` + html.EscapeString(seg) + "</code>")
-			continue
+		if i%2 == 0 {
+			seg = mailLink.ReplaceAllStringFunc(seg, func(m string) string {
+				p := mailLink.FindStringSubmatch(m)
+				if !ownLink(allow, p[2]) {
+					return m
+				}
+				return p[1] + ": " + p[2]
+			})
 		}
+		b.WriteString(seg)
+	}
+	return strings.NewReplacer("**", "").Replace(b.String())
+}
+
+var mailLink = regexp.MustCompile(`\[([^\[\]` + "`" + `]{1,200})\]\((https?://[^\s()<>"'` + "`" + `]+)\)`)
+
+func inlineHTML(s string) string { return inlineHTMLLinks("", s) }
+
+func inlineHTMLLinks(allow, s string) string {
+	var b strings.Builder
+	bold := func(seg string) {
 		for j, part := range strings.Split(html.EscapeString(seg), "**") {
 			if j%2 == 1 {
 				b.WriteString("<strong>" + part + "</strong>")
@@ -501,5 +525,29 @@ func inlineHTML(s string) string {
 			}
 		}
 	}
+	for i, seg := range strings.Split(s, "`") {
+		if i%2 == 1 { // inside backticks: shown as is
+			b.WriteString(`<code style="font-family:ui-monospace,Menlo,Consolas,monospace;background:#f3f4f5;padding:1px 4px;border-radius:3px">` + html.EscapeString(seg) + "</code>")
+			continue
+		}
+		at := 0
+		for _, m := range mailLink.FindAllStringSubmatchIndex(seg, -1) {
+			if !ownLink(allow, seg[m[4]:m[5]]) {
+				continue
+			}
+			bold(seg[at:m[0]])
+			b.WriteString(`<a href="` + html.EscapeString(seg[m[4]:m[5]]) + `">` + html.EscapeString(seg[m[2]:m[3]]) + "</a>")
+			at = m[1]
+		}
+		bold(seg[at:])
+	}
 	return b.String()
+}
+
+// linkPageOf: the page address of an alert link ("<base>" of "<base>#…").
+func linkPageOf(link string) string {
+	if base, _, ok := strings.Cut(link, "#"); ok {
+		return base
+	}
+	return ""
 }

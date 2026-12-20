@@ -18,7 +18,7 @@
 <div id="hero" class="hero hero-quiet state-off" aria-live="polite"><div class="hero-head"><div class="hero-icon" aria-hidden="true"></div><div class="hero-text"><h3 id="hero-headline">Loading</h3><div id="hero-sub" class="hero-sub"></div><p id="protection-count"></p></div></div></div>
 <details class="card" id="protection-card"><summary>System status ›</summary><p id="system-config-error" hidden></p><ul id="protection-list" class="checklist"><li id="client-left" class="info" hidden></li></ul><details class="decision-disclosure"><summary>Run a self-test</summary><form id="selftest-form" class="ui form"><label for="selftest-host">Self-test host</label><input id="selftest-host" required placeholder="app.example"><button class="ui primary button" type="submit">Run self-test</button></form><div id="selftest-result" role="status" aria-live="polite"></div></details></details>
 <div id="community-overview-tile" class="card shield-overview" hidden><div class="shield-overview-title"><svg class="shield-icon" aria-hidden="true"><use href="shield-icons.svg#shield"/></svg><h3>Community Shield</h3><span id="community-overview-state" class="shield-state">Off</span><button id="community-overview-open" type="button" class="ui button shield-ghost">Open</button></div><div id="community-overview-counts" class="shield-overview-counts"></div><div id="community-overview-notice" class="community-overview-notice" hidden></div></div>
-<details id="activity" class="card"><summary>Activity ›</summary><div class="hero-metrics"><div class="hm"><span class="hm-label">Attacks today</span><span id="hm-today" class="hm-value">–</span><span id="hm-today-note" class="hm-note"></span></div><div class="hm"><span class="hm-label">Blocked · 24 h</span><span id="hm-blocked" class="hm-value">–</span><span id="hm-blocked-note" class="hm-note"></span></div><div class="hm"><span class="hm-label">Not blocked · 24 h</span><span id="hm-recorded" class="hm-value">–</span><span id="hm-recorded-note" class="hm-note">learning or report only</span></div><div class="hm"><span class="hm-label">Not fully inspected · 24 h</span><span id="hm-partial" class="hm-value">–</span><span id="hm-partial-note" class="hm-note">engine errors, overload, passed partly inspected</span></div></div>
+<details id="activity" class="card"><summary>Activity ›</summary><div class="hero-metrics"><div class="hm"><span class="hm-label">Attacks today</span><a id="hm-today" class="hm-value" href="#events">–</a><span id="hm-today-note" class="hm-note"></span></div><div class="hm"><span class="hm-label">Blocked · 24 h</span><a id="hm-blocked" class="hm-value" href="#events">–</a><span id="hm-blocked-note" class="hm-note"></span></div><div class="hm"><span class="hm-label">Not blocked · 24 h</span><a id="hm-recorded" class="hm-value" href="#events">–</a><span id="hm-recorded-note" class="hm-note">learning or report only</span></div><div class="hm"><span class="hm-label">Not fully inspected · 24 h</span><a id="hm-partial" class="hm-value" href="#events">–</a><span id="hm-partial-note" class="hm-note">engine errors, overload, passed partly inspected</span></div></div>
 <div class="card"><h4>Attacks per hour</h4><div class="sub" id="hours-sub">Last 24 hours</div><div id="chart-hours" class="chart-wrap"></div></div>
 <div class="card"><h4>Attacks per day</h4><div class="sub" id="days-sub">Last 30 days</div><div id="chart-days" class="chart-wrap"></div></div>
 <div class="period-bar"><h3>Rankings</h3><div class="period-switch" role="group" aria-label="Period of the rankings"><button type="button" class="ui mini button" data-period="today">Today</button><button type="button" class="ui mini button" data-period="7d">7 days</button><button type="button" class="ui mini button" data-period="30d">30 days</button></div><span id="period-sub" class="muted"></span><button type="button" id="report-open" class="ui mini basic button" title="Printable report of this period, opens in a new tab">Printable report</button></div>
@@ -31,7 +31,7 @@
 <div class="card"><h4>Top sources</h4><div id="top-ips"></div></div>
 </div>
 <div class="card"><h4>More protection in Zoraxy</h4><ul class="links"><li><button type="button" class="linkish" data-zoraxy-tab="access">Access Control</button>: block countries and IP ranges</li><li><button type="button" class="linkish" data-zoraxy-tab="httprp">HTTP Proxy rules</button>: rate limiting and basic auth per host</li></ul></div>
-<details class="advanced"><summary>Diagnostics</summary><div class="sub" id="decisions-sub"></div><div id="chart-decisions"></div><p id="hm-p95" class="muted"></p><p id="feed-line" class="muted"></p></details></details>
+<div class="card diagnostics"><h4>Diagnostics</h4><div class="sub" id="decisions-sub"></div><div class="diag-grid"><div id="chart-decisions"></div><div class="diag-facts"><p id="hm-p95" class="muted"></p><p id="feed-line" class="muted"></p></div></div></div></details>
 </div>
 </section>
 
@@ -49,14 +49,15 @@
 <section id="large-requests" class="tab card" aria-label="Large requests" hidden></section>
 <section id="hosts" class="tab" hidden><h2>Hosts</h2>
 <p id="routes-note" class="muted"></p>
-<div class="ui form"><label for="host-search">Search hosts</label><input id="host-search" type="search" placeholder="Search hosts"></div>
-<div id="host-chips" class="chips"><button type="button" class="ui mini button" data-filter="decisions">Decisions open</button><button type="button" class="ui mini button" data-filter="learning">Learning</button><button type="button" class="ui mini button" data-filter="">All</button><details id="host-more" class="decision-disclosure"><summary>More</summary><label for="host-filter">Show hosts</label><select id="host-filter"><option value="">All</option><option value="attention">Needs attention</option><option value="learning">Learning</option><option value="decisions">Decisions open</option></select></details></div>
+<div class="host-toolbar"><div class="host-search"><label for="host-search" class="visually-hidden">Search hosts</label><svg aria-hidden="true" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.6"/><path d="M10.4 10.4 14 14"/></svg><input id="host-search" type="search" placeholder="Search hosts" autocomplete="off"></div>
+<div id="host-chips" class="chips" role="group" aria-label="Show hosts"><button type="button" class="ui mini button" data-filter="">All</button><button type="button" class="ui mini button" data-filter="attention">Needs attention</button><button type="button" class="ui mini button" data-filter="decisions">Decisions open</button><button type="button" class="ui mini button" data-filter="learning">Learning</button></div></div>
+<select id="host-filter" hidden aria-hidden="true" tabindex="-1"><option value="">All</option><option value="attention">Needs attention</option><option value="learning">Learning</option><option value="decisions">Decisions open</option></select><div id="host-filter-tags" class="filter-tags" aria-label="Active filter"></div>
 <p id="host-count"></p><datalist id="known-hosts"></datalist>
 <div id="host-list" class="table-wrap"></div>
 <button id="host-add" class="ui button" type="button">Add host settings</button>
 <a href="#learning" data-tab="learning">Learning history and app profiles ›</a>
 </section>
-<section id="host-page" class="tab" hidden><a id="host-cancel" class="page-back" href="#hosts"><span class="page-back-icon">‹</span> Hosts</a><h2 id="host-form-title" tabindex="-1">Host</h2><div id="host-editor" class="card" hidden>
+<section id="host-page" class="tab" hidden><a id="host-cancel" class="page-back" href="#hosts"><span class="page-back-icon">‹</span> Hosts</a><h2 id="host-form-title" tabindex="-1">Host</h2><p id="host-upstream" class="host-upstream host-page-upstream" hidden></p><div id="host-editor" class="card" hidden>
 <p id="host-status" hidden></p><a id="host-decisions" href="#host-review" hidden></a><a id="host-exceptions" href="#exceptions" hidden></a>
 <h3>Host settings</h3>
 <p id="host-defaults"></p><p id="unknown-route" hidden>This host may also use the default site's or a wildcard route's settings.</p>
@@ -94,17 +95,21 @@
 <button type="submit" class="ui primary button">Save address settings</button><button type="button" class="ui button" id="address-cancel">Cancel</button></form></div></div>
 </section>
 
-<section id="events" class="tab" hidden><h2>Events</h2><div id="chips" class="chips"><button type="button" class="ui mini button" data-chip="blocked">Blocked</button><button type="button" class="ui mini button" data-chip="too_large">Too large</button><button type="button" class="ui mini button" data-chip="would_block">Would block</button><button type="button" class="ui mini button" data-chip="">All</button></div>
+<section id="events" class="tab" hidden><h2>Events</h2><div id="chips" class="chips"><button type="button" class="ui mini button" data-chip="blocked">Blocked</button><button type="button" class="ui mini button" data-chip="would_block">Would block</button><button type="button" class="ui mini button" data-chip="too_large">Too large</button><button type="button" class="ui mini button" data-chip="">All</button></div>
 <form id="filter-form" class="ui form">
-<label><input id="hide-scanners" type="checkbox"> Hide scanners</label>
-<div class="field"><label for="filter-host">Host</label><select id="filter-host"><option value="">All hosts</option></select></div>
-<details class="decision-disclosure" id="more-filters"><summary>More filters</summary>
-<div class="two fields"><div class="field"><label for="filter-ip">Client IP</label><input id="filter-ip"></div><div class="field"><label for="filter-text">Path or rule text</label><input id="filter-text"></div></div>
-<div class="two fields"><div class="field"><label for="filter-rule">Rule ID</label><input id="filter-rule" type="number" min="1"></div><div class="field"><label for="filter-since">Since</label><input id="filter-since" type="datetime-local"></div></div>
-<label><input id="group-similar" type="checkbox" checked> Group similar</label>
-<div class="filter-actions"><button id="filter-clear" class="ui button" type="button">Clear filters</button><a id="export" class="ui button" href="api/export">Export JSONL</a><label class="live-toggle"><input id="live" type="checkbox" checked> Live event updates</label></div>
-<p class="muted">Newest 200 events. Events never contain bodies, passwords or cookie values; paths, IPs and User-Agents can still be personal data.</p></details></form>
-<p id="events-scope" class="drill-note"></p>
+<div class="filter-bar"><div class="field filter-host"><label for="filter-host">Host</label><select id="filter-host"><option value="">All hosts</option></select></div>
+<div class="field filter-period"><label for="filter-period">Period</label><select id="filter-period"><option value="">All stored</option><option value="1h">Last hour</option><option value="24h">Last 24 hours</option><option value="today">Today</option><option value="7d">Last 7 days</option><option value="30d">Last 30 days</option><option value="custom">Custom period</option></select></div>
+<button id="filters-toggle" class="filters-toggle" type="button" aria-expanded="false" aria-controls="more-filters"><svg aria-hidden="true" viewBox="0 0 16 16"><path d="M2 3h12l-4.6 5.4V13l-2.8-1.4V8.4z"/></svg><span>Filters</span><span id="filters-count" class="filters-count" hidden></span></button></div>
+<div id="period-custom" class="two fields period-custom" hidden><div class="field"><label for="filter-since">From</label><input id="filter-since" type="datetime-local"></div><div class="field"><label for="filter-until">Until</label><input id="filter-until" type="datetime-local"></div></div>
+<div id="more-filters" class="filter-panel" hidden>
+<div class="two fields"><div class="field"><label for="filter-ip">Client IP</label><input id="filter-ip" inputmode="decimal"></div><div class="field"><label for="filter-rule">Rule ID</label><input id="filter-rule" type="number" min="1"></div></div>
+<div class="two fields"><div class="field"><label for="filter-category">Attack type</label><select id="filter-category"><option value="">All types</option></select></div><div class="field"><label for="filter-id">Event ID</label><input id="filter-id" maxlength="64" pattern="[0-9a-fA-F]{8,64}" placeholder="e.g. 4f2a9c7e" autocomplete="off" spellcheck="false"></div></div>
+<div class="field"><label for="filter-text">Path or rule text</label><input id="filter-text"></div>
+<div class="filter-checks"><label><input id="hide-scanners" type="checkbox"> Hide scanners</label><label><input id="group-similar" type="checkbox" checked> Group similar</label><label class="live-toggle"><input id="live" type="checkbox" checked> Live event updates</label></div>
+<div class="filter-actions"><button id="filter-clear" class="ui button" type="button">Clear filters</button><a id="export" class="ui button" href="api/export">Export JSONL</a></div>
+<p class="muted">Newest 200 events. Events never contain bodies, passwords or cookie values; paths, IPs and User-Agents can still be personal data.</p></div></form>
+<div id="filter-tags" class="filter-tags" aria-label="Active filters"></div>
+<p id="events-scope" class="drill-note"></p><p id="events-period" class="events-period"></p>
 <div id="event-list" class="table-wrap"></div></section>
 
 <section id="exceptions" class="tab" hidden><a id="exception-back" class="page-back" href="#exceptions" hidden><span class="page-back-icon">‹</span> Exceptions</a><h2 id="exception-page-title">Exceptions</h2>
@@ -236,8 +241,14 @@
 <div class="field"><label><input id="report-monthly" type="checkbox"> Monthly, on the 1st at 07:00: the month before (report.monthly)</label></div>
 <div class="field"><label><input id="report-short-ips" type="checkbox" aria-describedby="report-short-ips-help"> Shorten IP addresses in reports (report.short_ips)</label><p id="report-short-ips-help" class="muted">Off: the report shows full IP addresses. On: the last number of every address is left out, for reports you pass on to others. Events and Rankings always show full addresses.</p></div>
 </fieldset>
+<fieldset id="alert-link-settings"><legend>Links in alerts</legend>
+<div class="field"><label for="alert-link-base">Address of this page in alerts (alert_link)</label><input id="alert-link-base" type="url" maxlength="512" autocomplete="off" aria-describedby="alert-link-help alert-link-state">
+<p id="alert-link-help" class="muted">Every alert links to its request on this page. The address is the one you last opened this page with. To keep another one (for example the name you use over a VPN), enter it and save; clear the field and save to go back to automatic.</p>
+<p id="alert-link-state" class="muted" role="status"></p>
+<button id="alert-link-save" class="ui button" type="button">Save address</button></div></fieldset>
 <p id="alerts-status" class="muted"></p>
-<button id="alerts-save" class="ui primary button" type="submit">Save alerts</button><button id="alerts-test" class="ui button" type="button">Send test alert</button><button id="report-send" class="ui button" type="button">Send report (last 7 days)</button> <span id="alerts-test-note" class="muted"></span></form></section>
+<button id="alerts-save" class="ui primary button" type="submit">Save alerts</button><button id="alerts-test" class="ui button" type="button">Send test alert</button><button id="report-send" class="ui button" type="button">Send report (last 7 days)</button> <span id="alerts-test-note" class="muted"></span></form>
+</section>
 
 <section id="settings" class="tab" hidden><a id="settings-back" class="settings-back page-back" href="#settings" hidden><span class="page-back-icon">‹</span> Settings</a><h2 id="settings-title">Settings</h2>
 <!-- One list of equal cards: title, current state, ›. Each opens a page of its own with one Save. -->

@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/netip"
+	"net/url"
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"zoraxy-waf-plugin/internal/inspectiontext"
 	"zoraxy-waf-plugin/internal/limitstats"
@@ -37,6 +39,11 @@ type LimitEvent struct {
 	Host, Method, Path, Reason, Action, ClientIP, Policy string
 	Counted, Limit, LearnedMax                           int
 	Unusual                                              bool
+	// The stored event of this request (for a link), what the client was
+	// answered and what it sent. EventID is empty when no event under that
+	// ID is stored (coalesced capacity rejections).
+	EventID, UserAgent, ContentType string
+	Status, BodyBytes               int
 }
 type LimitRow struct {
 	CountsIncomplete bool            `json:"counts_incomplete,omitempty"`
@@ -65,6 +72,14 @@ type LimitRow struct {
 	Unusual          bool            `json:"unusual_field_count,omitempty"`
 	IPs              map[string]bool `json:"ips,omitempty"`     // journal only; stripped from messages
 	Sources          []string        `json:"sources,omitempty"` // up to 3 client IPs, named in the message
+	// Facts of the first request of the row, and the link the message shows.
+	EventID     string `json:"event_id,omitempty"`
+	UserAgent   string `json:"user_agent,omitempty"`
+	App         string `json:"app,omitempty"`
+	ContentType string `json:"content_type,omitempty"`
+	Status      int    `json:"status,omitempty"`
+	BodyBytes   int    `json:"body_bytes,omitempty"`
+	Link        string `json:"link,omitempty"`
 }
 type LimitReport struct {
 	SampleReasons []string   `json:"sample_reasons"`
@@ -158,6 +173,11 @@ func (n *Notifier) limitStateLocked() *limitReportState {
 func addLimitRow(r *LimitRow, e LimitEvent, now time.Time) {
 	if r.Count == 0 {
 		*r = LimitRow{CountsIncomplete: e.CountsIncomplete, ContentClass: e.ContentClass, WaitMS: e.WaitMS, InspectMS: e.InspectMS, TimeoutMS: e.TimeoutMS, Host: e.Host, Method: e.Method, Path: e.Path, Reason: e.Reason, Action: e.Action, Policy: e.Policy, Counted: e.Counted, Limit: e.Limit, First: now, IPs: map[string]bool{}}
+		if validEventID(e.EventID) {
+			r.EventID = e.EventID
+		}
+		r.UserAgent, r.ContentType = boundedText(e.UserAgent, 512), boundedText(e.ContentType, 128)
+		r.Status, r.BodyBytes = min(max(e.Status, 0), 999), max(e.BodyBytes, 0)
 	}
 	r.Count++
 	if r.ExactPath == "" {
@@ -359,6 +379,21 @@ func limitSources(ips map[string]bool, n int) []string {
 	return out
 }
 
+// boundedText keeps a header value valid UTF-8 and at most n bytes, cut at a
+// character boundary, so the journal reads back exactly what it wrote
+// (invalid bytes would grow into U+FFFD and fail the length check on load).
+func boundedText(s string, n int) string {
+	s = strings.ToValidUTF8(s, "?")
+	if len(s) <= n {
+		return strings.Clone(s)
+	}
+	cut := n
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return strings.Clone(s[:cut])
+}
+
 func bounded(s string, n int) string {
 	if len(s) > n {
 		return strings.Clone(s[:n])
@@ -367,6 +402,14 @@ func bounded(s string, n int) string {
 }
 
 func reportAlert(kind string, rows []LimitRow, other uint64, first, last time.Time) Alert {
+	return reportAlertWith(linker{}, kind, rows, other, first, last)
+}
+
+// reportAlertWith words a limit notice. Per row: which host and request,
+// why and what happened, what the request was (one request) or who sent
+// them (several), when in the WAF host's local time, the next step and a
+// link to the request or the filtered list.
+func reportAlertWith(lk linker, kind string, rows []LimitRow, other uint64, first, last time.Time) Alert {
 	r := &LimitReport{Kind: kind, Rows: rows, Other: other, Count: other, First: first, Last: last}
 	title, severity := "Inspection limit blocked a request", "warning"
 	outcome := "Blocked; nothing reached the app."
@@ -383,6 +426,7 @@ func reportAlert(kind string, rows []LimitRow, other uint64, first, last time.Ti
 		title = "Many clients stopped sending mid-request"
 	}
 	var text strings.Builder
+	link1 := ""
 	for i := range rows {
 		v := &rows[i]
 		v.Sources = limitSources(v.IPs, 3)
@@ -394,55 +438,128 @@ func reportAlert(kind string, rows []LimitRow, other uint64, first, last time.Ti
 		if v.Last.After(r.Last) {
 			r.Last = v.Last
 		}
-		distinct := fmt.Sprint(v.DistinctIPs)
-		if v.IPsIncomplete {
-			distinct = "at least " + distinct
+		if i > 0 {
+			text.WriteByte('\n')
 		}
-		hasBudget := v.BudgetNotice != "" && (v.Reason == "fields" || v.Reason == "body_fields" || v.Reason == "url_fields")
-		measurement := inspectiontext.LimitExplanation(v.Reason, v.Action, v.ContentClass, v.Counted, v.Limit, v.WaitMS, v.InspectMS, v.TimeoutMS, inspectiontext.Context{CountIncomplete: v.Reason != "url_fields" && (v.BodyCut || v.CountsIncomplete), MeasurementOnly: hasBudget})
-		if hasBudget {
-			measurement += " " + v.BudgetNotice
-		}
-		requests := "requests"
-		if v.Count == 1 {
-			requests = "request"
-		}
+		fields := v.Reason == "fields" || v.Reason == "body_fields" || v.Reason == "url_fields"
+		hasBudget := v.BudgetNotice != "" && fields
+		measurement := inspectiontext.LimitExplanation(v.Reason, v.Action, v.ContentClass, v.Counted, v.Limit, v.WaitMS, v.InspectMS, v.TimeoutMS, inspectiontext.Context{CountIncomplete: v.Reason != "url_fields" && (v.BodyCut || v.CountsIncomplete), MeasurementOnly: true})
 		measurement = strings.TrimSpace(measurement)
 		if measurement != "" && !strings.HasSuffix(measurement, ".") {
 			measurement += "."
 		}
-		fmt.Fprintf(&text, "%s %s %s:", Code(v.Host), Code(v.Method), Code(v.Path))
-		if measurement != "" {
-			fmt.Fprintf(&text, " %s ·", measurement)
+		// Line 1: where.
+		fmt.Fprintf(&text, "Host %s · Request %s", Code(v.Host), Code(v.Method+" "+v.Path))
+		if v.Count != 1 {
+			fmt.Fprintf(&text, " · %d requests", v.Count)
 		}
-		fmt.Fprintf(&text, " %d %s, %s to %s", v.Count, requests, v.First.Format(time.RFC3339), v.Last.Format(time.RFC3339))
+		text.WriteByte('\n')
+		// Line 2: why and what happened.
+		why := measurement
+		if v.Unusual {
+			if v.LearnedMax > 0 {
+				why = strings.TrimSpace(why + fmt.Sprintf(" Unusual field count: usually up to %d on this path.", v.LearnedMax))
+			} else {
+				why = strings.TrimSpace(why + " Unusual field count for this path.")
+			}
+		}
+		if v.Status > 0 && kind == "blocked" && v.Count == 1 { // known for the first request only
+			why = strings.TrimSpace(why + fmt.Sprintf(" Answered HTTP %d.", v.Status))
+		}
+		if why != "" {
+			text.WriteString(why + "\n")
+		}
+		// Line 3: the request (one) or its senders (several).
+		var parts []string
+		if v.Count == 1 {
+			v.App = appLabel(v.UserAgent)
+			what := ""
+			if v.ContentType != "" {
+				what = Code(v.ContentType)
+			}
+			if v.BodyBytes > 0 {
+				what = strings.TrimPrefix(what+", "+sizeText(v.BodyBytes), ", ")
+			}
+			if what != "" {
+				parts = append(parts, what)
+			}
+			if v.InspectMS > 0 {
+				parts = append(parts, "inspected for "+msText(v.InspectMS))
+			}
+		}
+		distinct := fmt.Sprint(v.DistinctIPs)
+		if v.IPsIncomplete {
+			distinct = "at least " + distinct
+		}
 		if len(v.Sources) > 0 {
 			named := make([]string, len(v.Sources))
 			for i, ip := range v.Sources {
-				named[i] = Code(ip)
+				named[i] = ipCode(ip)
 			}
 			if v.DistinctIPs == 1 && !v.IPsIncomplete {
-				fmt.Fprintf(&text, ", from client IP %s", named[0])
+				parts = append(parts, "from client IP "+named[0])
 			} else {
-				fmt.Fprintf(&text, ", from %s client IPs: %s", distinct, strings.Join(named, ", "))
+				from := fmt.Sprintf("from %s client IPs: %s", distinct, strings.Join(named, ", "))
 				if more := v.DistinctIPs - len(named); more > 0 {
-					fmt.Fprintf(&text, " and %d more", more)
+					from += fmt.Sprintf(" and %d more", more)
 				}
+				parts = append(parts, from)
 			}
 		} else if v.DistinctIPs > 0 {
 			ipLabel := "IPs"
 			if v.DistinctIPs == 1 {
 				ipLabel = "IP"
 			}
-			fmt.Fprintf(&text, ", %s distinct client %s", distinct, ipLabel)
+			parts = append(parts, fmt.Sprintf("%s distinct client %s", distinct, ipLabel))
 		} else if v.IPsIncomplete {
-			text.WriteString(", client IPs not recorded")
+			parts = append(parts, "client IPs not recorded")
 		}
-		text.WriteByte('.')
-		if v.Unusual {
-			fmt.Fprintf(&text, " Unusual field count (previous learned maximum %d).", v.LearnedMax)
+		if v.App != "" {
+			parts = append(parts, Code(v.App))
 		}
-		text.WriteByte('\n')
+		if len(parts) > 0 {
+			label := "Request: "
+			if v.Count != 1 {
+				label = "Requests: "
+			}
+			text.WriteString(label + strings.Join(parts, " · ") + ".\n")
+		}
+		// Line 4: when.
+		if !v.First.IsZero() {
+			text.WriteString("When: " + lk.when(v.First, v.Last) + "\n")
+		}
+		// Line 5: the next step for field limits.
+		v.Link = lk.rowURL(*v, kind)
+		switch {
+		case hasBudget:
+			text.WriteString(strings.TrimSpace(v.BudgetNotice) + "\n")
+		case fields && v.Link != "":
+			text.WriteString("To check more fields here, open the request in the WAF and set the field limit for this address.\n")
+		case fields:
+			text.WriteString("To check more fields here: WAF → Events → this request.\n")
+		}
+		// Line 6: the link, and the event ID the list shows and finds (also
+		// without a page address: Events → Filters → Event ID).
+		event := ""
+		if v.Count == 1 && validEventID(v.EventID) {
+			event = "event " + Code(shortID(v.EventID))
+		}
+		if v.Link != "" {
+			label := "Open these requests in the WAF"
+			if strings.Contains(v.Link, "#open-event=") {
+				label = "Open this request in the WAF"
+			}
+			line := link(label, v.Link)
+			if event != "" {
+				line += " · " + event
+			}
+			text.WriteString(line + "\n")
+			if link1 == "" {
+				link1 = v.Link
+			}
+		} else if event != "" {
+			text.WriteString("In the WAF: " + event + "\n")
+		}
 	}
 	if other > 0 {
 		requests := "requests"
@@ -457,7 +574,59 @@ func reportAlert(kind string, rows []LimitRow, other uint64, first, last time.Ti
 	if kind == "pause_wave" {
 		fmt.Fprintf(&text, "So many clients breaking off within %d minutes is unusual: it can be a slow-request attack that ties up connections. The requests stay blocked; if the clients are yours, check their connection.\n", int(pauseWaveWindow/time.Minute))
 	}
-	return Alert{Severity: severity, Title: title, Message: text.String(), LimitReport: r}
+	a := Alert{Severity: severity, Title: title, Message: text.String(), LimitReport: r}
+	if len(rows) == 1 {
+		a.Link = link1
+	} else {
+		a.Link = lk.tabURL("events")
+	}
+	return a
+}
+
+// msText: 640 ms, 3.20 s.
+func msText(ms float64) string {
+	if ms >= 1000 {
+		return fmt.Sprintf("%.2f s", ms/1000)
+	}
+	return fmt.Sprintf("%.0f ms", ms)
+}
+
+// rowURL: the request itself for one stored request, otherwise the event
+// list filtered to the row's host, request and time.
+func (l linker) rowURL(v LimitRow, kind string) string {
+	if l.base == "" {
+		return ""
+	}
+	if v.Count == 1 && v.EventID != "" {
+		return l.eventURL(v.EventID)
+	}
+	q := url.Values{"host": {v.Host}, "method": {v.Method}}
+	switch v.Reason {
+	case "fields", "body_fields", "url_fields":
+		q.Set("limit_kind", "fields")
+		q.Set("path", v.Path)
+	case "body":
+		q.Set("limit_kind", "body")
+		q.Set("path", v.Path)
+	default:
+		q.Set("path", pathPattern(v.Path))
+	}
+	if v.Path == "*" {
+		q.Del("path")
+		q.Del("method")
+	}
+	switch kind { // the outcome the notice is about
+	case "blocked", "pause_wave":
+		q.Set("action", "blocked")
+	case "learning":
+		q.Set("action", "would_block")
+	}
+	if !v.First.IsZero() {
+		// The event is stamped a moment before it is counted here.
+		q.Set("since", v.First.UTC().Add(-2*time.Second).Truncate(time.Second).Format(time.RFC3339))
+		q.Set("until", v.Last.UTC().Add(time.Second).Format(time.RFC3339))
+	}
+	return l.eventsURL(q)
 }
 
 // queueLimitLocked transfers counts only after a destination-bearing immutable
@@ -500,12 +669,12 @@ func (n *Notifier) queueLimitLocked(kind string, rows []LimitRow, other uint64, 
 			rows[i].BudgetNotice = n.fieldBudgetNotice(rows[i])
 		}
 	}
+	lk := n.linkerLocked()
 	for {
-		a = reportAlert(kind, rows, other, first, last)
+		a = reportAlertWith(lk, kind, rows, other, first, last)
 		a.LimitReport.SampleReasons = samples
-		a.Message += " Reasons: " + strings.Join(samples, ", ") + "."
 		if other > 0 {
-			a.Message += fmt.Sprintf(" Report interval: %s to %s.", a.LimitReport.First.Format(time.RFC3339), a.LimitReport.Last.Format(time.RFC3339))
+			a.Message += "Report interval: " + lk.when(a.LimitReport.First, a.LimitReport.Last) + ".\n"
 		}
 		a.Key = fmt.Sprintf("limit-report:%d", l.Sequence+1)
 		a.Version = 1

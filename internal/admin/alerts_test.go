@@ -49,7 +49,7 @@ func TestAlertSinksTokenHandlingAndTestButton(t *testing.T) {
 		t.Fatalf("test alert: %d %s", w.Code, w.Body.String())
 	}
 	a, b := <-got, <-got
-	if !(strings.Contains(a+b, `"text":"**Zoraxy WAF – Test alert**`) && strings.Contains(a+b, `Bearer s3cret|{"v":1`)) {
+	if !(strings.Contains(a+b, `"text":"**Zoraxy WAF (`) && strings.Contains(a+b, `) – Test alert**`) && strings.Contains(a+b, `Bearer s3cret|{"v":1`)) {
 		t.Fatalf("both sinks must receive the test alert in their format: %q %q", a, b)
 	}
 	var st alerts.Stats

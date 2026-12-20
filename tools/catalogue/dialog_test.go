@@ -101,6 +101,7 @@ func TestDialogDecidesEveryItemAndSignsInOneRun(t *testing.T) {
 	pkg := writePackage(t, filepath.Join(work, "package-1.json"), reviewPackage{Publishers: list, Items: []reviewItem{reject, approve}})
 	var out bytes.Buffer
 	input := "'" + dir + "' \ny\nn\ny\ny\n"
+	signedFrom := time.Now().Unix() // the run signs after this; a slow machine must not fail the window check
 	if err := review(pkg, strings.NewReader(input), &out); err != nil {
 		t.Fatalf("%v\n%s", err, out.String())
 	}
@@ -122,7 +123,7 @@ func TestDialogDecidesEveryItemAndSignsInOneRun(t *testing.T) {
 	}
 	var ch community.Challenge
 	json.Unmarshal(reject.Challenge, &ch)
-	if g := grantSigned(t, answer.Rejections[0], "waf-profile-rejection/v1", pub); g.IssueNumber != 8 || g.Expires < max(ch.Expires, time.Now().Unix()+community.RejectionWindow-10) {
+	if g := grantSigned(t, answer.Rejections[0], "waf-profile-rejection/v1", pub); g.IssueNumber != 8 || g.Expires < max(ch.Expires, signedFrom+community.RejectionWindow) {
 		t.Fatalf("a rejection is valid as long as its challenge and at least seven days: %+v", g)
 	}
 	state := filepath.Join(t.TempDir(), "state.json")

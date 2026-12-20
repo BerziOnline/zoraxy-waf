@@ -110,6 +110,9 @@ type Event struct {
 	ContentClass       string         `json:"content_class,omitempty"`
 	CountsIncomplete   bool           `json:"counts_incomplete,omitempty"`
 	PathBudgetID       string         `json:"path_budget_id,omitempty"`
+	// NotInspected: turned away or passed on without inspection (capacity,
+	// client share, deadline); no attack in the rankings.
+	NotInspected bool `json:"not_inspected,omitempty"`
 }
 
 // NewID returns a random 128-bit hex identifier.
@@ -294,18 +297,30 @@ func (s scrubber) scrub(msg string) string {
 
 type Filter struct {
 	sizeOrFields bool // internal query for retained global-policy evidence
-	LimitKind    string
-	Method       string
-	PathPattern  string
-	RuleIDs      []int
-	Host         string
-	Action       string
-	RuleID       int
-	ClientIP     string
-	Text         string
-	Since        time.Time
-	Until        time.Time
-	Limit        int
+	// ID selects one event (a link from an alert).
+	ID          string
+	LimitKind   string
+	Method      string
+	PathPattern string
+	RuleIDs     []int
+	Host        string
+	Action      string
+	RuleID      int
+	ClientIP    string
+	Text        string
+	Since       time.Time
+	Until       time.Time
+	// Before is an exclusive end: “until 10:00” ends before 10:00. It keeps a
+	// period exact at any timestamp precision.
+	Before time.Time
+	Limit  int
+	// Category and FirstRule select attacks the way the overview counts
+	// them: by attack type and by first detection rule.
+	Category  string
+	FirstRule int
+	// Attacks leaves out requests that were not inspected for lack of
+	// capacity: blocked or would-block, but not counted as attacks.
+	Attacks bool
 }
 
 // passed says whether the request went on to its service. A would-block
@@ -348,6 +363,9 @@ func (f Filter) match(ev *Event) bool {
 			return false
 		}
 	}
+	if f.ID != "" && !strings.HasPrefix(ev.ID, f.ID) { // the full ID or its first characters, as listed
+		return false
+	}
 	if f.Method != "" && ev.Method != f.Method {
 		return false
 	}
@@ -386,6 +404,9 @@ func (f Filter) match(ev *Event) bool {
 	if !f.Until.IsZero() && ev.Time.After(f.Until) {
 		return false
 	}
+	if !f.Before.IsZero() && !ev.Time.Before(f.Before) {
+		return false
+	}
 	if f.RuleID != 0 {
 		found := false
 		for _, m := range ev.Matches {
@@ -395,6 +416,17 @@ func (f Filter) match(ev *Event) bool {
 			}
 		}
 		if !found {
+			return false
+		}
+	}
+	if f.Attacks && ev.Uninspected() {
+		return false
+	}
+	if f.Category != "" && ev.Category() != f.Category {
+		return false
+	}
+	if f.FirstRule != 0 {
+		if m, ok := ev.FirstRule(); !ok || m.RuleID != f.FirstRule {
 			return false
 		}
 	}

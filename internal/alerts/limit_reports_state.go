@@ -14,7 +14,8 @@ func validLimitState(l *limitReportState) bool {
 		if r == nil {
 			return true
 		}
-		if len(r.Host) > 253 || len(r.Method) > 32 || len(r.Path) > 1024 || len(r.Reason) > 32 || len(r.Action) > 32 || len(r.Policy) > 64 || len(r.IPs) > maxLimitIPs {
+		if len(r.Host) > 253 || len(r.Method) > 32 || len(r.Path) > 1024 || len(r.Reason) > 32 || len(r.Action) > 32 || len(r.Policy) > 64 || len(r.IPs) > maxLimitIPs ||
+			len(r.EventID) > 64 || len(r.UserAgent) > 512 || len(r.ContentType) > 128 || len(r.App) > 256 || len(r.Link) > 4096 {
 			return false
 		}
 		for ip := range r.IPs {

@@ -437,6 +437,7 @@ type IPRow struct {
 	Count      uint64    `json:"count"`
 	Over       uint64    `json:"over,omitempty"`
 	Country    string    `json:"country,omitempty"`
+	Name       string    `json:"name,omitempty"` // host name of an own-network IP (filled for display)
 	Hosts      []string  `json:"hosts"`
 	Categories []string  `json:"categories"`
 	First      time.Time `json:"first"`

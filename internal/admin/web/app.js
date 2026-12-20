@@ -192,7 +192,7 @@ function addSink() {
  for (const id of ['sink-name', 'sink-url', 'sink-to', 'sink-token', 'sink-mention']) $(id).value = ''; renderSinks(); setAlertsDirty(true);
 }
 $('sink-add').addEventListener('click', () => { try { addSink(); } catch (e) { notice(e.message, true); } });
-$('alerts-form').addEventListener('input', e => { if (['sink-name', 'sink-url', 'sink-to', 'sink-token', 'sink-format', 'sink-mention'].includes(e.target.id)) renderAlertTest(); else setAlertsDirty(true); });
+$('alerts-form').addEventListener('input', e => { if (['sink-name', 'sink-url', 'sink-to', 'sink-token', 'sink-format', 'sink-mention'].includes(e.target.id)) renderAlertTest(); else if (e.target.id !== 'alert-link-base') setAlertsDirty(true); });
 // A mention is chat text; a JSON webhook gets none; e-mail has addresses and the mail server.
 // What was typed for the other type does not come along unseen.
 $('sink-format').addEventListener('change', () => { const f = val('sink-format'); for (const id of f === 'email' ? ['sink-url', 'sink-token', 'sink-mention'] : f === 'text' ? ['sink-to'] : ['sink-to', 'sink-mention']) $(id).value = ''; renderSinkFields(); });
@@ -288,7 +288,7 @@ const configError=$('system-config-error');configError.textContent=[state.load_e
  if (state.load_error) notice(state.load_error,true);
  renderSpeed(state);
  renderAlertStats(state.alert_stats);
- const e=state.event_stats;$('feed-line').textContent=`Event log: ${fmt(e.written)} written · ${fmt(e.dropped)} dropped · ${fmt(e.write_errors)} write errors.`;
+ const e=state.event_stats;$('feed-line').textContent=`Event log: ${fmt(e.written)} written · ${fmt(e.dropped)} dropped · ${fmt(e.write_errors)} write errors`;
 }
 // One date style everywhere, as in the report: 24 h, day before month ("8 Nov, 21:10").
 const LOCALE = 'en-GB', HOUR = {hour: '2-digit', minute: '2-digit'}, DAY = {day: 'numeric', month: 'short'};
@@ -351,7 +351,7 @@ function renderTasks(){
  const rows=hostsData.hosts,c=hostCounts(rows),hero=$('hero');
  $('protection-count').textContent=countLine(c);
  const holds=[],profileRows=[],taskRows=[];
- if(c.open)holds.push([`${c.open} decision${c.open===1?'':'s'} open`,(c.waiting?'Blocking waits for you on ':'On ')+hostList(rows.filter(r=>openCount(r)),r=>`${r.host} (${openCount(r)})`),'Make decisions',()=>{$('host-search').value='';$('host-filter').value='decisions';$('host-more').open=false;tab('hosts');renderHosts();},c.waiting?'hold':'']);
+ if(c.open)holds.push([`${c.open} decision${c.open===1?'':'s'} open`,(c.waiting?'Blocking waits for you on ':'On ')+hostList(rows.filter(r=>openCount(r)),r=>`${r.host} (${openCount(r)})`),'Make decisions',()=>{$('host-search').value='';$('host-filter').value='decisions';tab('hosts');renderHosts();},c.waiting?'hold':'']);
  if(c.restart)holds.push([`Learning must restart on ${c.restart} host${c.restart===1?'':'s'}`,`${hostList(rows.filter(r=>hostState(r)==='restart'),r=>r.host)}: blocking waits until learning has started again`,c.restart===1?'Open host':'Open first host',()=>{const r=hostsData.hosts.find(r=>hostState(r)==='restart');if(r)reviewUI.open(r.host);},'hold']);
  if(hero.dataset.noHost==='true')holds.push(['No host is inspected yet','Add the WAF tag to a route in Zoraxy (HTTP Proxy); hosts appear with their first request','Open HTTP Proxy in Zoraxy',()=>zoraxyTab('httprp'),'hold']);
  // A withdrawn profile line stays until the admin removes it (Community Shield tab, one click).
@@ -438,10 +438,17 @@ function renderOverviewNow(sum) {
  updateTodo();
  const series = [{name: 'blocked', color: '#3B6FF5'}, {name: 'not blocked', color: '#FBBF0F'}, {name: 'errors', color: '#E02424'}];
  const vals = c => [c.blocked, c.would_block, c.error]; // requests over a limit are no errors: they have their own number above
- bars($('chart-hours'), h.hours.map(p => ({label: new Date(p.time).toLocaleTimeString(LOCALE, HOUR), values: vals(p)})), series, {every: narrow() ? 6 : 4, label: 'Attacks per hour, last 24 hours'});
+ // Every number opens the requests it counts (overviewEvents); the event list keeps only the newest ones.
+ const ATTACK='blocked,would_block',BAR='blocked,would_block,error';
+ // Windows from the server's own buckets (its time zone): today = the last day, 24 h = the 24 hour buckets.
+ const end=(list,i)=>i+1<list.length?list[i+1].time:''; // the next bucket's start (exclusive); the running one stays open
+ historyBuckets={hours:h.hours.map(p=>p.time),days:h.days.map(p=>p.time)};
+ overviewLinks={today:{what:'Attacks today',action:ATTACK,period:'today',count:attacks(h.today)},blocked:{what:'Blocked in the last 24 hours',action:'blocked',period:'24h',count:h.h24.blocked},recorded:{what:'Not blocked in the last 24 hours (learning or report only)',action:'would_block',period:'24h',count:h.h24.would_block},partial:{what:'Not fully inspected in the last 24 hours',action:'error,partial',period:'24h',count:partial(h.h24)}};
+ for(const [k,label] of [['today','Attacks today'],['blocked','Blocked in the last 24 hours'],['recorded','Not blocked in the last 24 hours'],['partial','Not fully inspected in the last 24 hours']])$('hm-'+k).setAttribute('aria-label',`${label}: ${$('hm-'+k).textContent}. Show the events`);
+ bars($('chart-hours'), h.hours.map(p => ({label: new Date(p.time).toLocaleTimeString(LOCALE, HOUR), time: p.time, values: vals(p)})), series, {every: narrow() ? 6 : 4, label: 'Attacks per hour, last 24 hours', pick: p => showEvents({what: `Attacks and errors ${new Date(p.time).toLocaleString(LOCALE, FULL)} – ${new Date(Date.parse(p.time) + 36e5).toLocaleTimeString(LOCALE, HOUR)}`, action: BAR, period: 'custom', since: p.time, until: end(h.hours, h.hours.findIndex(x => x.time === p.time)), count: p.values.reduce((a, b) => a + b, 0)})});
  const count = (n, one, many) => `${fmt(n)} ${n === 1 ? one : many}`;
  $('hours-sub').textContent = `Last 24 hours · ${count(h.h24.blocked + h.h24.would_block, 'attack', 'attacks')} · ${count(h.h24.allowed, 'clean request', 'clean requests')}`;
- bars($('chart-days'), h.days.map(p => ({label: new Date(p.time).toLocaleDateString(LOCALE, DAY), values: vals(p)})), series, {every: narrow() ? 7 : 5, label: 'Attacks per day, last 30 days'});
+ bars($('chart-days'), h.days.map(p => ({label: new Date(p.time).toLocaleDateString(LOCALE, DAY), time: p.time, values: vals(p)})), series, {every: narrow() ? 7 : 5, label: 'Attacks per day, last 30 days', pick: p => showEvents({what: `Attacks and errors on ${new Date(p.time).toLocaleDateString(LOCALE, DATE)}`, action: BAR, period: 'custom', since: p.time, until: end(h.days, h.days.findIndex(x => x.time === p.time)), count: p.values.reduce((a, b) => a + b, 0)})});
  $('days-sub').textContent = h.since ? `Last 30 days · ${count(h.days.reduce((a, p) => a + p.blocked + p.would_block, 0), 'attack', 'attacks')}` : 'Last 30 days';
  // Rankings cover a named period (daily counts), never "the latest N events".
  const rk = sum.ranking, total = rk.attacks, none = `No attacks ${sum.period === 'today' ? 'today' : 'in this period'}`;
@@ -450,14 +457,16 @@ function renderOverviewNow(sum) {
  $('report-open').textContent = sum.period === 'today' ? 'Printable report (last 7 days)' : 'Printable report';
  const since = rk.since && Date.parse(rk.since) > Date.parse(rk.from) ? `on record since ${new Date(rk.since).toLocaleDateString(LOCALE, DATE)}` : '';
  $('period-sub').textContent = joined(PERIOD[sum.period], total ? `${fmt(total)} attack${total === 1 ? '' : 's'} from ${rk.more_ips ? 'more than ' : ''}${ips({ips: rk.distinct_ips})}` : '', since);
- donut($('chart-categories'), rk.categories.map(c => ({label: `${c.key} · ${ips(c)}`, value: c.count})), {label: 'Attack types', empty: none});
- ranking($('top-hosts'), rk.hosts, {total, note: ips, empty: none, rest: 'attacks on other hosts'});
- ranking($('top-rules'), rk.rules, {total, empty: none, rest: 'attacks from other rules'});
+ const inPeriod = (what, f, r) => showEvents({...f, what: `${what} · ${PERIOD[sum.period]}`, action: ATTACK, attacks: true, period: sum.period, count: r.count}); // as the rankings count (no capacity events); the period runs until now
+ const eventsLink = (title, go) => { const a = el('a', 'Events ›', 'linkish rank-action'); a.href = '#events'; a.title = title; a.addEventListener('click', e => { e.preventDefault(); go(); }); return a; };
+ categoryChoices(rk.categories.map(c => c.key));
+ donut($('chart-categories'), rk.categories.map(c => ({key: c.key, label: `${c.key} · ${ips(c)}`, value: c.count})), {label: 'Attack types', empty: none, pick: it => inPeriod(it.key, {category: it.key}, {count: it.value})});
+ ranking($('top-hosts'), rk.hosts, {total, note: ips, empty: none, rest: 'attacks on other hosts', action: r => eventsLink('Show the attacks on this host', () => inPeriod(`Attacks on ${r.key}`, {host: r.key}, r))});
+ ranking($('top-rules'), rk.rules, {total, empty: none, rest: 'attacks from other rules', action: r => /^\d+$/.test(r.key) ? eventsLink('Show the attacks this rule caught first', () => inPeriod(`Attacks caught by rule ${r.key}`, {rule: r.key}, r)) : el('span')});
  ranking($('top-ips'), rk.ips, {total, empty: none, rest: 'attacks from other IPs',
-  note: r => joined(r.country, r.hosts.join(', '), r.categories.join(', '), seen(r.first, r.last)),
+  note: r => joined(r.name, r.country, r.hosts.join(', '), r.categories.join(', '), seen(r.first, r.last)),
   action: r => {
-   const show = el('a', 'Events ›', 'linkish rank-action'); show.href = '#events'; show.title = 'Show the events of this IP';
-   show.addEventListener('click', e => { e.preventDefault(); clearFilters(); $('filter-ip').value = r.key; $('events-scope').textContent = `Stored events of ${r.key}. The rankings count longer back than events are kept, so older attacks may be missing here.`; tab('events'); refreshEvents(true).catch(e => notice(e.message, true)); });
+   const show = eventsLink('Show the attacks from this IP', () => inPeriod(`Attacks from ${r.key}`, {ip: r.key}, r));
    const block = el('button', 'Copy IP for Access Control', 'linkish rank-action'); block.type = 'button'; block.title = 'Copies the IP and opens Zoraxy Access Control, where you add it to the blacklist';
    block.addEventListener('click', () => blockInZoraxy(r.key));
    const d = el('span'); d.append(show, block); return d;
@@ -959,10 +968,67 @@ onForm('exception-form',async()=>{
  findingsHost = finding.host; tab('learning'); renderLearning(); // the filter stays as the admin set it
  notice((!f || f.status === 'resolved' || !still.length ? `${done} The decision on ${finding.host} is complete.` : `${done} The decision stays open: ${still.join(', ')} still flag${still.length === 1 ? 's' : ''} it.`) + ' ' + sharing, false, viewSharing, $('learn-intro'));
 });
+// Overview → Events: the requests a number counts (result, attack type, first
+// rule, host, IP, period). The counts go back further than the stored events.
+let overviewLinks={};
+// The filters are set in the visible controls (host, period, result chips,
+// Filters panel), so the admin sees and changes them like his own.
+let overviewScope=null;
+function showEvents(f){
+ clearFilters();
+ if(f.host)selectOption('filter-host',f.host);
+ if(f.ip)$('filter-ip').value=f.ip;
+ if(f.rule){$('filter-rule').value=f.rule;ruleFirst=true;}
+ if(f.category)selectOption('filter-category',f.category);
+ setPeriod(f.period||'',f.since,f.until);
+ resultFilter=f.action||'';
+ overviewScope={inputs:filterValues(),scanners:$('hide-scanners').checked,what:f.what,count:f.count,action:resultFilter,attacks:!!f.attacks};
+ tab('events');refreshEvents(true).catch(e=>notice(e.message,true));
+}
+// The overview number's scope holds while every filter is as the link set it.
+const overviewHolds=()=>overviewScope&&overviewScope.inputs===filterValues()&&overviewScope.action===resultFilter&&overviewScope.scanners===$('hide-scanners').checked;
+function selectOption(id,value){const s=$(id);if(![...s.options].some(o=>o.value===value))s.add(new Option(value,value));s.value=value;}
+// Period: a preset, or from/until (custom). Presets follow the server's own
+// hour and day buckets, as the overview counts them.
+let historyBuckets={hours:[],days:[]};
+const PERIODS={'':'All stored events','1h':'Last hour','24h':'Last 24 hours',today:'Today','7d':'Last 7 days','30d':'Last 30 days',custom:'Custom period'};
+const localInput=t=>{const d=new Date(t);return isNaN(d)?'':new Date(d-d.getTimezoneOffset()*6e4).toISOString().slice(0,16);};
+// A link's exact bounds stay as given (also across a clock change), each
+// field on its own; typing in From or Until replaces that bound by the typed minute.
+let periodExact=null;
+function setPeriod(p,since,until){$('filter-period').value=p in PERIODS?p:'';periodExact=null;if(p==='custom'){$('filter-since').value=since?localInput(since):'';$('filter-until').value=until?localInput(until):'';periodExact={since:[val('filter-since'),since||''],before:[val('filter-until'),until||'']};}$('period-custom').hidden=val('filter-period')!=='custom';}
+// Presets follow the server's hour and day buckets (its time zone), as the
+// overview counts; when the hour or day has moved on since they were read,
+// the next buckets follow on from the last one.
+function periodBounds(p=val('filter-period')){
+ const now=Date.now(),{hours,days}=historyBuckets;
+ const serverDay=back=>{if(!days.length)return '';const last=Date.parse(days.at(-1)),k=Math.max(0,Math.floor((now-last)/864e5)),i=days.length-1-back+k;return i>=0&&i<days.length?days[i]:new Date(last+(k-back)*864e5).toISOString();};
+ const midnight=back=>{const d=new Date(now);d.setHours(0,0,0,0);d.setDate(d.getDate()-back);return d.toISOString();};
+ const day=back=>serverDay(back)||midnight(back);
+ if(p==='1h')return {since:new Date(now-36e5).toISOString()};
+ if(p==='24h'){if(hours.length){const last=Date.parse(hours.at(-1)),k=Math.max(0,Math.floor((now-last)/36e5));return {since:k<hours.length?hours[k]:new Date(last+(k-hours.length+1)*36e5).toISOString()};}const h=new Date(now);h.setMinutes(0,0,0);return {since:new Date(+h-23*36e5).toISOString()};} // the 24 hour buckets
+ if(p==='today')return {since:day(0)};
+ if(p==='7d')return {since:day(6)};
+ if(p==='30d')return {since:day(29)};
+ if(p==='custom'){
+  const at=v=>{const d=v?new Date(v):null;return d&&!isNaN(d)?d.toISOString():'';};
+  const bound=(id,k)=>periodExact&&periodExact[k][0]===val(id)?periodExact[k][1]:at(val(id));
+  return {since:bound('filter-since','since'),before:bound('filter-until','before')}; // “until 10:00” ends before 10:00
+ }
+ return {};
+}
+
+for(const k of ['today','blocked','recorded','partial'])$('hm-'+k).addEventListener('click',e=>{e.preventDefault();if(overviewLinks[k])showEvents(overviewLinks[k]);});
 // Apply a changed filter immediately; polls retain the applied query.
 let appliedQuery = 'limit=200&action=blocked', resultFilter = 'blocked', findingFilter = null;
-function query() {const q=new URLSearchParams({limit:'200'});if(resultFilter)q.set('action',resultFilter);for(const [id,key] of Object.entries({'filter-host':'host','filter-rule':'rule_id','filter-ip':'client_ip','filter-text':'text'}))if(val(id))q.set(key,val(id));if(val('filter-since'))q.set('since',new Date(val('filter-since')).toISOString());if(findingFilter){if(findingFilter.stored_count>0){q.set('limit',String(Math.min(10000,findingFilter.stored_count)));q.set('since',findingFilter.first_seen);q.set('until',findingFilter.last_seen);}q.set('method',findingFilter.method);q.set('path_pattern',findingFilter.path);if(findingFilter.limit_kind)q.set('limit_kind',findingFilter.limit_kind);else q.set('rule_ids',findingFilter.rules.join(','));}return q.toString();}
-function clearFilters() { possibleOnly=false; resultFilter = ''; findingFilter = null; for (const id of ['filter-host', 'filter-rule', 'filter-ip', 'filter-text', 'filter-since']) $(id).value = ''; $('events-scope').textContent = ''; scopeFor = ''; }
+function query() {const q=new URLSearchParams({limit:'200'});if(resultFilter)q.set('action',resultFilter);for(const [id,key] of Object.entries({'filter-host':'host','filter-rule':ruleFirst?'first_rule':'rule_id','filter-ip':'client_ip','filter-text':'text','filter-category':'category'}))if(val(id))q.set(key,val(id).trim());const id=eventIDInput();if(id)q.set('id',id);const b=periodBounds();if(b.since)q.set('since',b.since);if(b.before)q.set('before',b.before);if($('hide-scanners').checked&&!findingFilter?.id&&!findingFilter?.window)q.set('hide_scanners','1');if(overviewScope?.attacks&&overviewHolds())q.set('attacks','1');if(findingFilter?.id){q.set('id',findingFilter.id);return q.toString();}if(findingFilter){if(findingFilter.stored_count>0){q.set('limit',String(Math.min(10000,findingFilter.stored_count)));q.set('since',findingFilter.first_seen);q.set('until',findingFilter.last_seen);}else if(findingFilter.window){if(findingFilter.first_seen)q.set('since',findingFilter.first_seen);if(findingFilter.last_seen)q.set('until',findingFilter.last_seen);}if(findingFilter.method)q.set('method',findingFilter.method);if(findingFilter.path)q.set('path_pattern',findingFilter.path);if(findingFilter.attacks)q.set('attacks','1');if(findingFilter.category)q.set('category',findingFilter.category);if(findingFilter.first_rule)q.set('first_rule',findingFilter.first_rule);if(findingFilter.limit_kind)q.set('limit_kind',findingFilter.limit_kind);else if(findingFilter.rules?.length||!findingFilter.window)q.set('rule_ids',(findingFilter.rules||[]).join(','));}return q.toString();}
+// The Rule field: from a ranking link it holds the first detection rule (as
+// the ranking counts); typed by hand it finds the rule anywhere in a request.
+let ruleFirst=false;
+function clearFilters() { ruleFirst=false; possibleOnly=false; resultFilter = ''; findingFilter = null; overviewScope = null; for (const id of FILTER_INPUTS) $(id).value = ''; $('hide-scanners').checked = false; $('period-custom').hidden = true; $('events-scope').textContent = ''; scopeFor = ''; }
+const FILTER_INPUTS=['filter-host','filter-period','filter-since','filter-until','filter-ip','filter-rule','filter-category','filter-text','filter-id'];
+// Event ID: the full ID or the 8 characters the list shows; anything else is not sent.
+function eventIDInput(){const v=val('filter-id').trim().toLowerCase();return /^[0-9a-f]{8,64}$/.test(v)?v:'';}
 async function suggestions(ev,card,technical) {
  const revision=config.revision;
  const kind=addressKind(ev),n=ev.field_budget?.n;
@@ -994,8 +1060,8 @@ async function blockInZoraxy(ip) {
  const copied = await copyText(ip);
  if (await ask(`${copied ? `${ip} is copied. ` : ''}Open Zoraxy's Access Control and add ${ip} to the blacklist there?`, 'Open Access Control')) zoraxyTab('access');
 }
-function ipCell(ip) {
- const d = document.createElement('div'); d.className = 'ip-cell'; d.append(ip || '–'); if (!ip) return d;
+function ipCell(ip,name) {
+ const d = document.createElement('div'); d.className = 'ip-cell'; d.append(ip || '–'); if (!ip) return d; if (name) d.append(' (' + name + ')');
  const only = el('button', 'filter', 'linkish'); only.type = 'button'; only.title = 'Show only this IP'; only.addEventListener('click', () => { $('filter-ip').value = ip; refreshEvents(true).catch(e => notice(e.message, true)); });
  const whoURL = 'https://www.whois.com/whois/' + encodeURIComponent(ip), who = document.createElement('a'); who.href = whoURL; who.target = '_blank'; who.rel = 'noopener'; who.textContent = 'whois'; who.addEventListener('click', e => { e.preventDefault(); openOutside(whoURL); });
  const block = el('button', 'Copy IP for Access Control', 'linkish'); block.type = 'button'; block.title = 'Copies the IP and opens Zoraxy Access Control, where you add it to the blacklist';
@@ -1039,61 +1105,104 @@ function insertDetailRow(previous,changed=false) {
  const score = ev.anomaly_score ? `Anomaly score ${ev.anomaly_score}` : (ev.matches || []).length ? 'Below the blocking score' : 'No rule matched';
  const card=el('article','','event-card');card.id='event-card';
  if (!notChecked(ev)) tech.append(el('div', `${score} · inspected in ${Number(ev.duration_ms || 0).toFixed(1)} ms${ev.coverage === 'partial' ? ' · ' + partialText(ev) : ''}`, 'muted'), ul);
- tech.append(ipCell(ev.client_ip));
+ tech.append(ipCell(ev.client_ip,ev.client_name));
  if(addressKind(ev)==='fields'&&ev.field_budget){const budget=el('details');budget.open=budgetOpen;budget.ontoggle=()=>{if(budget.isConnected)budgetOpen=budget.open;};budget.append(el('summary','Field limit for this address'),fieldBudgetUI(occurrenceBudget(ev)));td.append(budget);}
  const back=pageBack(hostLink('','#event-list',()=>{toggleDetail(ev);$('event-list').querySelectorAll('tbody tr:not(.detail-row) .event-link')[i]?.focus();}),'Events');
- const content=el('div');content.append(tech);card.append(back,content);td.prepend(card);tr.after(row);
+ const content=el('div');content.append(tech);card.append(back,eventIDLine(ev),content);td.prepend(card);tr.after(row);
  if(changed)content.prepend(el('p','The request or its settings changed. Reopen this request before allowing it.'));
  else if(capabilities.rule_exclusions&&(addressKind(ev)||ev.matches?.length))suggestions(ev,content,tech).catch(e=>content.prepend(el('p',e.message)));
  else content.prepend(el('p',ev.matches?.length?'Exceptions are not available with the selected engine.':'No rule was recorded — nothing to except'));
 }
 function addressKind(ev){const k=ev.inspection_limit||ev.partial||(ev.action==='oversize'?'body':'');return k==='fields'&&ev.content_class==='structured'?'fields':k==='body'&&['structured','upload'].includes(ev.content_class)?ev.content_class:'';}
 function eventLink(ev){const a=el('a','Request details ›','event-link');a.href='#event-card';a.setAttribute('aria-expanded',String(openDetailID===ev.id));return a;}
+// Active filters of the Filters panel (and a combined result) as tags; a
+// click removes one. The count on the Filters button says how many there are.
+const RESULT_WORD={blocked:'Blocked',would_block:'Not blocked',too_large:'Too large',error:'Errors',partial:'Passed partly inspected',oversize:'Body too large',allowed:'Allowed'};
+function filterTag(text,remove){const b=el('button','','filter-tag');b.type='button';b.append(el('span',text),el('span','×','filter-tag-x'));b.setAttribute('aria-label',`Remove filter ${text}`);b.title='Remove this filter';b.onclick=e=>{const had=document.activeElement===e.currentTarget;remove();if(had)$('filters-toggle').focus({preventScroll:true});};return b;}
+function renderFilterTags(aq,acts){
+ const again=()=>refreshEvents(true).catch(e=>notice(e.message,true)),tags=[],clear=id=>()=>{$(id).value='';if(id==='filter-rule')ruleFirst=false;again();};
+ if(acts.some(a=>!['blocked','too_large','would_block'].includes(a)))tags.push(filterTag('Result: '+acts.map(a=>RESULT_WORD[a]||a).join(' + '),()=>{resultFilter='';refreshEvents(true).catch(e=>notice(e.message,true));}));
+ if(val('filter-ip'))tags.push(filterTag('Client IP: '+val('filter-ip').trim(),clear('filter-ip')));
+ if(val('filter-rule'))tags.push(filterTag('Rule '+val('filter-rule')+(ruleFirst?' (first match)':''),clear('filter-rule')));
+ if(val('filter-category'))tags.push(filterTag('Attack type: '+val('filter-category'),clear('filter-category')));
+ if(val('filter-text'))tags.push(filterTag('Text: '+val('filter-text').trim(),clear('filter-text')));
+ if(val('filter-id'))tags.push(filterTag(eventIDInput()?'Event '+eventIDInput():'Event ID needs 8 or more of 0-9 a-f',clear('filter-id')));
+ if($('hide-scanners').checked)tags.push(filterTag('Scanners hidden',()=>{$('hide-scanners').checked=false;filterGeneration++;again();}));
+ const n=tags.length-(tags[0]?.textContent.startsWith('Result:')?1:0);
+ $('filters-count').hidden=!n;$('filters-count').textContent=String(n);$('filters-toggle').classList.toggle('has-filters',!!n);
+ if(tags.length>1)tags.push(Object.assign(el('button','Clear all','linkish filter-clear-all'),{type:'button',onclick:()=>{clearFilters();again();}}));
+ replaceStable($('filter-tags'),tags,{swapHandlers:true});
+ // The period the list covers, and the time span of what it lists.
+ const p=val('filter-period'),since=aq.get('since'),until=aq.get('until'),before=aq.get('before'),SHORT={day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'};
+ const at=t=>{const d=new Date(t);return d.toDateString()===new Date().toDateString()?d.toLocaleTimeString(LOCALE,HOUR):d.toLocaleString(LOCALE,SHORT);};
+ const name=p?PERIODS[p]:since||until||before?(findingFilter?'Period of this selection':'Selected period'):PERIODS[''];
+ const range=since||until||before?` (${since?at(since):'…'} – ${before?at(before):until?at(until):'now'})`:'';
+ const times=eventRows.map(e=>Date.parse(e.time)).filter(Number.isFinite),n2=eventRows.length;
+ const listed=!n2?'no events listed':`${n2>=200?'newest 200 events':fmt(n2)+' event'+(n2===1?'':'s')} listed${times.length?`, ${at(Math.min(...times))===at(Math.max(...times))?at(Math.min(...times)):at(Math.min(...times))+' – '+at(Math.max(...times))}`:''}`;
+ // Beside an overview number's line (which counts the list) the period alone.
+ $('events-period').textContent=`Period: ${name}${range}${$('events-scope').textContent?'':' · '+listed}`;
+}
+// Attack types to filter by: those the rankings and the listed events know.
+const knownCategories=new Set();
+function categoryChoices(list){for(const c of list)if(c)knownCategories.add(c);const s=$('filter-category'),cur=s.value,all=[...knownCategories].sort();if(cur&&!all.includes(cur))all.push(cur);if([...s.options].slice(1).map(o=>o.value).join('\n')===all.join('\n'))return;s.replaceChildren(new Option('All types',''),...all.map(c=>new Option(c,c)));s.value=cur;}
+// The event's ID (to quote, search, or link it) with copy actions.
+function eventIDLine(ev){if(!ev.id)return el('span');const p=el('p','','event-id-line');const copy=(label,text,done)=>{const b=el('button',label,'linkish');b.type='button';b.onclick=async()=>{b.textContent=await copyText(text)?done:'Copy failed';setTimeout(()=>{if(b.isConnected)b.textContent=label;},2000);};return b;};p.append('Event ID ',el('code',ev.id.slice(0,8),'event-id'),el('span',ev.id.slice(8),'event-id-rest'),' · ',copy('Copy ID',ev.id,'ID copied'),' · ',copy('Copy link',(alertLink.base||pageBase())+'#open-event='+ev.id,'Link copied'));return p;}
+function whenCell(ev){const t=ago(ev.time);if(ev.count>1||!ev.id)return t;const id=el('code',ev.id.slice(0,8),'event-id');id.title='Event ID (find it under Filters → Event ID)';const a=el('div'),b=el('div');a.append(t);b.append(id);return stack(a,b);}
+function clientCell(ev){if(!ev.client_ip)return '–';return ev.client_name?stack(ev.client_ip,el('div',ev.client_name,'muted client-name')):ev.client_ip;}
 function renderEvents(previous,changed=false) {
  const focus=previous?.contains(document.activeElement)?document.activeElement:null;
  const aq = new URLSearchParams(appliedQuery);
- document.querySelectorAll('#chips [data-chip]').forEach(x => { const active = x.dataset.chip === (aq.get('action') || ''); x.classList.toggle('active', active); x.setAttribute('aria-pressed', String(active)); });
- const hidden = ['rule_id', 'since', 'client_ip', 'text'].filter(k => aq.get(k)).length;
- $('more-filters').querySelector('summary').textContent = hidden ? `More filters (${hidden} active)` : 'More filters';
- table('event-list', ['When', 'Host', 'Client', 'Request', 'Result', ''], eventRows.map(ev => [ago(ev.time), hostCell(ev), ev.client_ip||'–', requestCell(ev),resultCell(ev),eventLink(ev)]), findingFilter && appliedQuery === scopeFor ? `No stored events for this decision: last seen ${new Date(findingFilter.last_seen).toLocaleString(LOCALE, FULL)}${oldestKept && Date.parse(findingFilter.last_seen) < Date.parse(oldestKept) ? ', before the oldest kept event' : ''}.` : 'No events match the filters.');
+ // A combined result (blocked and not blocked) presses each of its chips.
+ const acts = (aq.get('action') || '').split(',').filter(Boolean);
+ document.querySelectorAll('#chips [data-chip]').forEach(x => { const active = x.dataset.chip ? acts.length > 0 && acts.includes(x.dataset.chip) : !acts.length; x.classList.toggle('active', active); x.setAttribute('aria-pressed', String(active)); });
+ renderFilterTags(aq, acts);
+ table('event-list', ['When', 'Host', 'Client', 'Request', 'Result', ''], eventRows.map(ev => [whenCell(ev), hostCell(ev), clientCell(ev), requestCell(ev),resultCell(ev),eventLink(ev)]), findingFilter?.id && appliedQuery === scopeFor ? 'This request is no longer stored: the WAF keeps only the newest events.' : findingFilter?.window && appliedQuery === scopeFor ? 'These requests are no longer stored: the WAF keeps only the newest events.' : findingFilter && appliedQuery === scopeFor ? `No stored events for this decision: last seen ${new Date(findingFilter.last_seen).toLocaleString(LOCALE, FULL)}${oldestKept && Date.parse(findingFilter.last_seen) < Date.parse(oldestKept) ? ', before the oldest kept event' : ''}.` : 'No events match the filters.');
  $('event-list').querySelectorAll('tbody tr').forEach((row,i)=>{if(eventRows[i])row.onclick=e=>{e.preventDefault();toggleDetail(eventRows[i]);const target=$('event-card')||$('event-list').querySelectorAll('.event-link')[i];target.tabIndex=target.matches('article')?-1:0;target.focus();};});
  insertDetailRow(previous,changed);if(focus?.isConnected)focus.focus({preventScroll:true});
 }
 // The live refresh redraws only when something changed, so an open detail,
 // the scroll position and the keyboard focus stay.
 let eventsSeen = '', scopeFor = '', oldestKept = null, filterGeneration=0;
-async function refreshEvents(apply = false, chip = false) {
+let appliedPeriod = '';
+async function refreshEvents(apply = false) {
  const generation=apply?++filterGeneration:filterGeneration;
- const dropScope = apply && !chip && findingFilter && findingFilter.inputs !== filterValues();
+ // Every apply (inputs, chips, check boxes) reads all current controls, so a
+ // later click never drops an earlier change that is still on its way.
+ const dropScope = apply && findingFilter && findingFilter.inputs !== filterValues();
  const savedFinding = findingFilter;
  if (dropScope) findingFilter = null;
  let nextQuery;
- try {
-  nextQuery = apply ? query() : appliedQuery;
-  if (chip) { const q = new URLSearchParams(appliedQuery); if (resultFilter) q.set('action', resultFilter); else q.delete('action'); nextQuery = q.toString(); }
- } finally { findingFilter = savedFinding; }
- const q=new URLSearchParams(nextQuery),grouped=$('group-similar').checked&&[...q.keys()].every(k=>['limit','action','host'].includes(k))&&!findingFilter;
+ try { nextQuery = apply ? query() : appliedQuery; } finally { findingFilter = savedFinding; }
+ // A relative period (last hour, today …) moves on with the live updates.
+ if (!apply && appliedPeriod && appliedPeriod !== 'custom' && !findingFilter) { const q = new URLSearchParams(appliedQuery), b = periodBounds(appliedPeriod); if (b.since && q.get('since') !== b.since) { q.set('since', b.since); nextQuery = appliedQuery = q.toString(); } }
+ const q=new URLSearchParams(nextQuery),grouped=$('group-similar').checked&&[...q.keys()].every(k=>['limit','action','host','hide_scanners'].includes(k))&&(dropScope||!findingFilter);
  if(possibleOnly&&grouped)q.set('possible','1');else if(possibleOnly){possibleOnly=false;$('events-scope').textContent='';}
- if($('hide-scanners').checked)q.set('hide_scanners','1');
  const rows = await api((grouped?'api/event-groups?':'api/events?') + q);
  const retention=savedFinding&&!dropScope&&!rows.length?(await api('api/events-retention')).oldest_kept:null;
  if(generation!==filterGeneration||!apply&&nextQuery!==appliedQuery)return;
  if (dropScope) dropFindingScope();
  if (apply) {
-  appliedQuery = nextQuery;
+  appliedQuery = nextQuery; appliedPeriod = findingFilter ? '' : val('filter-period');
   // Commit scope and rows together, only after the new request succeeds.
   if ($('events-scope').textContent && (!scopeFor || findingFilter)) scopeFor = appliedQuery;
   else if (appliedQuery !== scopeFor && !findingFilter) { $('events-scope').textContent = ''; scopeFor = ''; }
  }
  oldestKept = retention;
+ // A number from the overview: both numbers side by side (the overview
+ // counts longer back than events are kept). Any change of the filters ends it.
+ if(overviewScope&&(apply||$('events-scope').textContent)){if(overviewHolds()&&!findingFilter){const n=rows.length;$('events-scope').textContent=`${overviewScope.what}: ${fmt(overviewScope.count)} in the overview · ${n>=200?'the newest 200':fmt(n)} stored event${n===1?'':'s'} listed. The WAF keeps only the newest events.`;scopeFor=appliedQuery;}else{overviewScope=null;if(!findingFilter){$('events-scope').textContent='';scopeFor='';}}}
  const seen = appliedQuery + JSON.stringify(rows) + oldestKept;
  $('export').hidden=possibleOnly;
- $('export').href = 'api/export?' + appliedQuery;
+ // Grouped list: the export holds the groups shown, not the newest single events.
+ $('export').href = 'api/export?' + appliedQuery + (grouped ? '&grouped=1' : '');
+ $('export').textContent = grouped ? 'Export groups (JSONL)' : 'Export JSONL';
  const previous=openDetailID&&$('event-list').querySelector('.detail-row')||null;
  const revised=previous&&Number(previous.dataset.revision)!==config.revision;
  if (!apply && seen === eventsSeen&&!revised) return;
- const changed=previous&&(revised||JSON.stringify(eventRows.find(e=>e.id===openDetailID))!==JSON.stringify(rows.find(e=>e.id===openDetailID)));
- eventsSeen = seen; eventRows = rows; renderEvents(previous,changed);
+ // A host name that arrives later redraws the row, not an open request card (its selection stays).
+ const facts=e=>JSON.stringify(e&&{...e,client_name:undefined});
+ const changed=previous&&(revised||facts(eventRows.find(e=>e.id===openDetailID))!==facts(rows.find(e=>e.id===openDetailID)));
+ eventsSeen = seen; eventRows = rows; categoryChoices(rows.filter(r=>r.action==='blocked'||r.action==='would_block').map(r=>r.category)); renderEvents(previous,changed);
 }
 onForm('selftest-form', async () => {
  const target = $('selftest-result'); target.textContent = 'Checking the host.';
@@ -1109,15 +1218,17 @@ onForm('selftest-form', async () => {
   }));
  } catch (error) { target.textContent = 'Self-test did not finish.'; throw error; }
 });
-function filterValues() { return JSON.stringify(['filter-host', 'filter-ip', 'filter-text', 'filter-rule', 'filter-since'].map(val)); }
+function filterValues() { return JSON.stringify(FILTER_INPUTS.map(val)); }
 function dropFindingScope() { findingFilter = null; $('events-scope').textContent = ''; scopeFor = ''; }
-for(const id of ['group-similar','hide-scanners'])$(id).addEventListener('change',()=>{filterGeneration++;refreshEvents().catch(e=>notice(e.message,true));});
-$('filter-form').addEventListener('change',e=>{if(['filter-host','filter-ip','filter-text','filter-rule','filter-since'].includes(e.target.id))refreshEvents(true).catch(e=>notice(e.message,true));});
+for(const id of ['group-similar','hide-scanners'])$(id).addEventListener('change',()=>refreshEvents(true).catch(e=>notice(e.message,true)));
+$('filter-form').addEventListener('change',e=>{if(e.target.id==='filter-period'){$('period-custom').hidden=val('filter-period')!=='custom';}if(FILTER_INPUTS.includes(e.target.id))refreshEvents(true).catch(e=>notice(e.message,true));});
+$('filter-rule').addEventListener('input',()=>{ruleFirst=false;});
+$('filters-toggle').addEventListener('click',()=>{const p=$('more-filters');p.hidden=!p.hidden;$('filters-toggle').setAttribute('aria-expanded',String(!p.hidden));});
 $('filter-form').addEventListener('submit',e=>e.preventDefault());
 $('filter-form').addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target.matches('input:not([type=checkbox])')){e.preventDefault();e.target.blur();}});
-$('export').addEventListener('click', e => { e.preventDefault(); openOutside($('export').getAttribute('href'), 'waf-events.jsonl'); });
+$('export').addEventListener('click', e => { e.preventDefault(); const href=$('export').getAttribute('href'); openOutside(href, /[?&]grouped=1/.test(href) ? 'waf-event-groups.jsonl' : 'waf-events.jsonl'); });
 $('filter-clear').addEventListener('click', () => { $('hide-scanners').checked=false;clearFilters(); refreshEvents(true).catch(e => notice(e.message, true)); });
-document.querySelectorAll('#chips [data-chip]').forEach(b => b.addEventListener('click', () => { if(possibleOnly){possibleOnly=false;$('events-scope').textContent='';}resultFilter = b.dataset.chip; refreshEvents(true, true).catch(e => notice(e.message, true)); }));
+document.querySelectorAll('#chips [data-chip]').forEach(b => b.addEventListener('click', () => { if(possibleOnly){possibleOnly=false;$('events-scope').textContent='';}resultFilter = b.dataset.chip; refreshEvents(true).catch(e => notice(e.message, true)); }));
 // Live refresh every 3 s: health and events; overview, hosts and findings
 // every third time. Views redraw only when their data changed.
 let refreshing = false, ticks = 0, overviewSeen = '', hostsSeen = '', liveFailed = false;
@@ -1318,11 +1429,15 @@ function hostStatus(r){
  return {off:'Off',report:'Report only',block:'Blocking'}[state]||'Not inspected';
 }
 function hostLink(text,href,action,cls){const a=el('a',text,cls);a.href=href;a.onclick=e=>{e.preventDefault();Promise.resolve().then(action).catch(e=>notice(e.message,true));};return a;}
-for(const chip of $('host-chips').querySelectorAll('[data-filter]'))chip.onclick=()=>{$('host-more').open=false;$('host-filter').value=chip.dataset.filter;renderHosts();};
+for(const chip of $('host-chips').querySelectorAll('[data-filter]'))chip.onclick=()=>{$('host-filter').value=chip.dataset.filter;renderHosts();};
 for(const id of ['host-search','host-filter'])$(id).addEventListener('input',renderHosts);
 const differingControls={'host-mode':'mode','host-body':'max-body','host-timeout':'body-timeout','host-pl':'paranoia','host-max-fields':'max-fields','host-url-field-overflow':'url-field-overflow','host-field-overflow':'field-overflow','host-structured-oversize':'structured-oversize','host-upload-oversize':'upload-oversize','host-failure':'fail-closed'};
 function differs(host,key){if(key==='invert_failure_hosts')return config.invert_failure_hosts.includes(host);const own=config.hosts[host]?.[key],base=key==='paranoia_level'?config.coraza.paranoia_level:config[key];return !!own&&own!=='inherit'&&own!==base;}
-function showDifferences(){for(const [local,id] of Object.entries(differingControls)){const key=hostFields[local]||'invert_failure_hosts',n=$('diff-'+id)||document.createElement('a');n.id='diff-'+id;n.href='#hosts';const count=hostsData.hosts.filter(r=>differs(r.host,key)).length;n.hidden=!count;n.textContent=`${count} ${count===1?'host differs':'hosts differ'}`;const field=$(id).closest('.field'),hint=$(id+'-hint')||field.querySelector('p.muted');(hint||$(id)).after(n);n.onclick=e=>{e.preventDefault();const select=$('host-filter');select.querySelector('[data-setting]')?.remove();const opt=new Option(`Own settings: ${key}`,`own:${key}`);opt.dataset.setting=key;select.add(opt);select.value=opt.value;$('host-more').open=true;$('host-search').value='';tab('hosts');renderHosts();};}}
+function showDifferences(){for(const [local,id] of Object.entries(differingControls)){const key=hostFields[local]||'invert_failure_hosts',n=$('diff-'+id)||document.createElement('a');n.id='diff-'+id;n.href='#hosts';const count=hostsData.hosts.filter(r=>differs(r.host,key)).length;n.hidden=!count;n.textContent=`${count} ${count===1?'host differs':'hosts differ'}`;const field=$(id).closest('.field'),hint=$(id+'-hint')||field.querySelector('p.muted');(hint||$(id)).after(n);n.onclick=e=>{e.preventDefault();const select=$('host-filter');select.querySelector('[data-setting]')?.remove();const opt=new Option(`Own settings: ${key}`,`own:${key}`);opt.dataset.setting=key;select.add(opt);select.value=opt.value;$('host-search').value='';tab('hosts');renderHosts();};}}
+// Where Zoraxy forwards a host, as addresses: one quiet line under its name.
+// On the host page with port and, for a name, what it resolves to.
+function upstreamDetail(r){const bare=a=>a.replace(/:\d+$/,'').replace(/^\[|\]$/g,'');return (r?.upstreams||[]).map(u=>u.address+(u.ips?.length&&!u.ips.includes(bare(u.address))?' · '+u.ips.join(', '):'')).join(', ');}
+function upstreamCell(name,r){const ups=r.upstreams||[];if(!ups.length)return name;const bare=a=>a.replace(/:\d+$/,'').replace(/^\[|\]$/g,''),ips=[...new Set(ups.flatMap(u=>u.ips?.length?u.ips:[bare(u.address)]))];const line=el('span','→ '+ips.join(', '),'host-upstream');line.title='Zoraxy forwards to '+ups.map(u=>u.address+(u.ips?.length&&!u.ips.includes(bare(u.address))?' ('+u.ips.join(', ')+')':'')).join(', ');const d=el('div','','host-name-cell');d.append(name,line);return d;}
 function renderHosts() {
  if (!hostsData || !config) return;
  $('mode-reach').textContent=defaultReach();
@@ -1345,11 +1460,12 @@ function renderHosts() {
   const box=actions(s),n=openCount(r);if(n)box.append(hostLink(`Review ${n} decision${n===1?'':'s'} ›`,'#host-review',()=>openFindings(r.host,true),'review-host'));
   if(aliases.has(r.host)&&!search&&!filter){const b=button(`Aliases (${aliases.get(r.host)})`,()=>{if(expandedRoutes.has(r.host))expandedRoutes.delete(r.host);else expandedRoutes.add(r.host);renderHosts();});b.setAttribute('aria-expanded',String(expandedRoutes.has(r.host)));box.append(b);}
   if(filter==='attention'&&reasons.length)box.append(muted(reasons.join(' · ')));
-  const name=hostLink('','#host-page',()=>fillHostForm(r.host,r.override),'host-labels host-link');for(const [i,label] of r.host.split('.').entries()){if(i){name.append('.',el('wbr'));}name.append(el('span',label));}return [name,box];
+  const name=hostLink('','#host-page',()=>fillHostForm(r.host,r.override),'host-labels host-link');for(const [i,label] of r.host.split('.').entries()){if(i){name.append('.',el('wbr'));}name.append(el('span',label));}return [upstreamCell(name,r),box];
  }), 'No matching hosts.', true);
  const listed=new Set(visible.map(({r})=>r.host));
- document.querySelectorAll('#host-list tbody tr').forEach((row,i)=>{const r=visible[i]?.r;if(!r)return;row.dataset.host=r.host;row.onclick=e=>{if(!e.target.closest('a,button'))row.querySelector('.host-link').click();};row.hidden=!!(r.route&&listed.has(r.route)&&!filter&&!search&&!expandedRoutes.has(r.route));});
+ document.querySelectorAll('#host-list tbody tr').forEach((row,i)=>{const r=visible[i]?.r;if(!r)return;row.dataset.host=r.host;row.classList.toggle('alias-row',!!r.route);row.onclick=e=>{if(!e.target.closest('a,button'))row.querySelector('.host-link').click();};row.hidden=!!(r.route&&listed.has(r.route)&&!filter&&!search&&!expandedRoutes.has(r.route));});
  const v=views.find(v=>v.r.host===val('host-key'));
+ {const up=!ed.hidden&&v?upstreamDetail(v.r):'',line=$('host-upstream');line.hidden=!up;if(line.textContent!==(up&&'→ '+up)){line.textContent=up&&'→ '+up;line.title=up&&'Zoraxy forwards this host to '+up;}}
  if(ed.hidden||!v)replaceStable($('host-context'),[]);
  if(!ed.hidden&&v){hostActions();const {r,origin,markers}=v;
   const restartable = r.protected && !r.disabled && r.mode !== 'off' && (!r.learning || r.learning.state !== 'waiting');
@@ -1360,7 +1476,9 @@ function renderHosts() {
    r.override ? button('Remove own settings', async () => { if (!await ask(`Remove the settings for ${r.host}? This removes its mode, extra methods, check limit, inspection time and strictness, field limits, actions for large requests and records of applied or dismissed profiles. Address settings, saved exceptions and failure behaviour stay.`)) return; await save(c => { delete c.hosts[r.host]; }, `${r.host} follows the default settings again.`); if (val('host-key') === r.host) closeHostEditor(); }, false, 'basic red') : null];
   replaceStable($('host-context'),[stack(origin,...markers.map(m=>m.endsWith('needs review')?button(m,()=>$('budget-list').scrollIntoView()):muted(m)),partialNote(r),methodsCell(parentSettings(r.host).methods||r.methods),appliedProfilesCell(r),learnText(r),actions(...rare.filter(Boolean)))],{swapHandlers:true});
  }
- for(const chip of $('host-chips').querySelectorAll('[data-filter]')){const k=chip.dataset.filter;chip.textContent=`${{decisions:'Decisions open',learning:'Learning','':'All'}[k]} (${views.filter(v=>!k||v[k]).length})`;chip.setAttribute('aria-pressed',String(filter===k));}
+ for(const chip of $('host-chips').querySelectorAll('[data-filter]')){const k=chip.dataset.filter;chip.textContent=`${{decisions:'Decisions open',learning:'Learning',attention:'Needs attention','':'All'}[k]} (${views.filter(v=>!k||v[k]).length})`;chip.setAttribute('aria-pressed',String(filter===k));}
+ // A filter from Settings (hosts with their own value of one setting) shows as a removable tag.
+ const own=filter.startsWith('own:')?filter.slice(4):'';replaceStable($('host-filter-tags'),own?[filterTag(`Own setting: ${own}`,()=>{$('host-filter').value='';renderHosts();})]:[]);
 }
 const STATUS = {open: 'Open: holds the host', scanner: 'No login, from the internet: does not hold the host', dismissed: 'Marked as attack', resolved: 'Resolved'};
 function renderLearning() {
@@ -1627,4 +1745,21 @@ const occurrenceBudget = ev => ev.field_budget || (hostsData?.field_budgets || [
 const limitUI = initLimitPolicy({api, addressID, getDevice:()=>deviceState,getConfig: () => config, getHosts: () => hostsData, save, refreshHostFields, ask, notice, onForm});
 deviceMeasurement({api,notice});
 for(const id of ['body-timeout','host-timeout']){const field=$(id).closest('.field'),note=field.querySelector('p:not(.setting-help)')||el('p','','muted');note.textContent='Longest time a request may wait for and spend in the check. If it takes longer, “If inspection fails” decides.';field.append(note);}
-load().catch(e=>notice(e.message,true));
+// Links in alerts. The page reports the address it is opened with (unless
+// the admin keeps another one) and opens what an alert links to:
+// #open-event=<id>, #open-events?<filters>, #open-tab=<tab>.
+let alertLink={base:'',manual:false};
+function pageBase(){return location.origin+location.pathname.replace(/[^/]*$/,'');}
+function renderAlertLink(){const input=$('alert-link-base');if(document.activeElement!==input)input.value=alertLink.manual?alertLink.base:'';input.placeholder=alertLink.base||pageBase();$('alert-link-state').textContent=!alertLink.base?'Alerts carry no links yet: open this page once through Zoraxy.':alertLink.manual?`Alerts link to ${alertLink.base} (kept).`:`Alerts link to ${alertLink.base} (automatic).`;}
+async function learnLinkBase(){alertLink=await api('api/alert-link');if(!alertLink.manual&&alertLink.base!==pageBase()&&/^https?:$/.test(location.protocol))alertLink=await api('api/alert-link',{method:'POST',body:JSON.stringify({base:pageBase(),learn:true})});renderAlertLink();}
+$('alert-link-base').addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();$('alert-link-save').click();}});// its own save, not the alerts form's
+$('alert-link-save').addEventListener('click',()=>Promise.resolve().then(async()=>{alertLink=await api('api/alert-link',{method:'POST',body:JSON.stringify({base:val('alert-link-base')})});if(!alertLink.manual)await learnLinkBase();$('alert-link-base').value=alertLink.manual?alertLink.base:'';renderAlertLink();notice(alertLink.manual?'Address saved: alerts link to it.':'Automatic again: alerts link to the address you open this page with.');}).catch(e=>notice(e.message,true)));
+async function openFromLink(){
+ const h=location.hash.slice(1);
+ if(h.startsWith('open-event=')){const id=h.slice(11);if(!/^[0-9a-f]{8,64}$/.test(id))return;clearFilters();findingFilter={inputs:filterValues(),id};openDetailID=id;$('events-scope').textContent='The request from the alert';tab('events');await refreshEvents(true);const reveal=(n=0)=>{const card=$('event-card');if(!card){if(n<30)setTimeout(()=>reveal(n+1),100);return;}card.tabIndex=-1;card.focus({preventScroll:true});let moved=false;for(const e of ['wheel','touchstart','keydown'])addEventListener(e,()=>{moved=true;},{once:true,passive:true});
+  // The details load after the card appears: keep it in view while the page grows, until the admin scrolls.
+  const keep=new ResizeObserver(()=>{if(!moved&&card.isConnected)card.scrollIntoView({block:'start'});});for(const n of [$('events'),card,...card.children])keep.observe(n);setTimeout(()=>keep.disconnect(),3000);card.scrollIntoView({block:'start'});};requestAnimationFrame(()=>reveal());return;}
+ if(h.startsWith('open-events?')){const q=new URLSearchParams(h.slice(12)),get=k=>(q.get(k)||'').slice(0,1024);clearFilters();const hostSelect=$('filter-host'),host=get('host');if(host&&hostSelect.tagName==='SELECT'&&![...hostSelect.options].some(o=>o.value===host))hostSelect.add(new Option(host,host));hostSelect.value=host;if(['blocked','too_large','would_block'].includes(get('action')))resultFilter=get('action');findingFilter={inputs:filterValues(),window:true,method:get('method'),path:get('path'),limit_kind:['fields','body'].includes(get('limit_kind'))?get('limit_kind'):'',rules:get('rule_ids').split(',').filter(x=>/^\d+$/.test(x)),first_seen:get('since'),last_seen:get('until')};const from=findingFilter.first_seen?new Date(findingFilter.first_seen):null;$('events-scope').textContent=['From an alert',get('host'),[get('method'),get('path')].filter(Boolean).join(' '),from&&!isNaN(from)?'since '+from.toLocaleString(LOCALE,FULL):''].filter(Boolean).join(' · ');tab('events');await refreshEvents(true);return;}
+ if(h.startsWith('open-tab=')){const t=h.slice(9);if(['overview','events','exceptions','hosts'].includes(t))tab(t);}
+}
+load().then(()=>Promise.all([learnLinkBase(),openFromLink()])).catch(e=>notice(e.message,true));

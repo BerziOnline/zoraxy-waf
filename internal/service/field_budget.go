@@ -162,6 +162,6 @@ func (s *Service) prepareFieldBudgetNotice() func(alerts.LimitRow) string {
 			e.Max = r.Counted
 			e.MaxCut = false
 		}
-		return budgetView(c, cost, now, k, e).Notice()
+		return budgetView(c, cost, now, k, e).AlertNotice(r.Limit, r.BodyCut, !alerts.BrowserApp(r.UserAgent))
 	}
 }

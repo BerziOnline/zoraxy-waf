@@ -7,7 +7,7 @@ module.exports=async({page,p,state})=>{
  await require('./inventory_browser.cjs')({p,page,state,shot});
  await require('./decision_screen_geometry.cjs')({page,p,state,shot});
  const before=(await state()).config;await startActions(p);await p.locator('[data-tab="events"]').click();
- const chips=p.locator('#chips button');assert.deepEqual(await chips.allTextContents(),['Blocked','Too large','Would block','All']);assert.equal(await chips.first().getAttribute('aria-pressed'),'true');assert.equal(await p.getByLabel('Group similar').isChecked(),true);
+ const chips=p.locator('#chips button');assert.deepEqual(await chips.allTextContents(),['Blocked','Would block','Too large','All']);assert.equal(await chips.first().getAttribute('aria-pressed'),'true');assert.equal(await p.getByLabel('Group similar').isChecked(),true);
  const allow=path=>p.locator('#event-list tbody tr').filter({hasText:path}).first().locator('.event-link');
  const dialog=p.locator('#event-card'),close=()=>p.getByRole('link',{name:'‹ Events'}).click();await allow('/api/import/northwind/batch').waitFor({timeout:3000});await shot('blocked-requests',p.locator('#events h2'));await allow('/api/import/northwind/batch').click();
  await dialog.getByText(/1 blocked request would now pass/).waitFor();assert.equal(await dialog.locator('button.primary').innerText(),'Allow for 1 year');assert.match(await dialog.innerText(),/From your network/);const measured=await screen(dialog);assert.ok(measured.fields<=2);assert.deepEqual(measured.forbidden,[]);await shot('allow-from-network',dialog);

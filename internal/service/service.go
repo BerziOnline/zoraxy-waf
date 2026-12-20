@@ -31,6 +31,7 @@ import (
 	"zoraxy-waf-plugin/internal/history"
 	"zoraxy-waf-plugin/internal/learning"
 	"zoraxy-waf-plugin/internal/limitstats"
+	"zoraxy-waf-plugin/internal/names"
 	"zoraxy-waf-plugin/internal/profiles"
 	"zoraxy-waf-plugin/internal/tally"
 	"zoraxy-waf-plugin/internal/wire"
@@ -53,6 +54,9 @@ type Options struct {
 	// MaintenanceEvery is the interval of route refresh, learning check and
 	// learning save (0: one minute, negative: off, for tests with a clock).
 	MaintenanceEvery time.Duration
+	// Names shows host names for own-network addresses and the addresses
+	// of upstream names (nil: none, as in most tests).
+	Names *names.Cache
 }
 type Stats struct {
 	Capacity                                                                                               any      `json:"capacity_harness,omitempty"`
@@ -96,6 +100,7 @@ type Service struct {
 	// falseBlocks lists the possible false blocks for the alert; installed
 	// by the admin UI, which owns the rule ("flagged requests").
 	falseBlocks atomic.Pointer[func() []alerts.FalseBlock]
+	alertLink   alertLinkStore
 	meter       deviceMeter
 	capacity    capacityCounters
 	budgetCache budgetEvidenceCache
@@ -184,7 +189,7 @@ func New(o Options) (*Service, error) {
 	if s.tally.Fresh() {
 		// First start with rankings: count what the event log already holds.
 		events.ReadStored(o.DataDir, c.Events.MaxFiles, func(ev events.Event) {
-			if ev.Action == events.ActionBlocked || ev.Action == events.ActionWouldBlock {
+			if (ev.Action == events.ActionBlocked || ev.Action == events.ActionWouldBlock) && !ev.Uninspected() { // as counted live
 				s.tally.Add(attackOf(ev))
 			}
 		})
@@ -193,7 +198,11 @@ func New(o Options) (*Service, error) {
 	// The notifier exists before any loop can apply a configuration.
 	s.alertCtx, s.alertCancel = context.WithCancel(context.Background())
 	s.notifier = alerts.New("Zoraxy WAF", s.opts.Now)
+	if o.Names != nil {
+		alerts.SetNames(o.Names.Name)
+	}
 	s.notifier.PrepareFieldBudgetNotice = s.prepareFieldBudgetNotice
+	s.openAlertLink()
 	if o.DataDir != "" {
 		s.notifier.Remember(filepath.Join(o.DataDir, "alerts-state.json"))
 	}
@@ -1157,7 +1166,14 @@ func (s *Service) evaluate(ctx context.Context, snap *snapshot, effective config
 	}
 	unusual, learnedMax := s.observeLimitInput(effective, p, input, limitAction(effective, action, result.Action == "deny", err != nil))
 	if limitReason != "" {
-		s.reportLimit(effective, p, input, limitAction(effective, action, result.Action == "deny", err != nil), limitReason, unusual, learnedMax)
+		ref := input
+		if action != events.ActionAllowed { // stored below under the request's ID
+			ref.EventID, ref.Status = req.ID, eventStatus
+			if corePassed { // Zoraxy forwarded it already: nothing was answered
+				ref.Status = 0
+			}
+		}
+		s.reportLimit(effective, p, ref, limitAction(effective, action, result.Action == "deny", err != nil), limitReason, unusual, learnedMax)
 	}
 	if action != events.ActionAllowed {
 		// Allowed requests are counted, but never persisted. Avoid constructing
@@ -1215,6 +1231,7 @@ func (s *Service) evaluate(ctx context.Context, snap *snapshot, effective config
 		if attack {
 			ev.Country = s.geo.cached(ev.ClientIP)
 		}
+		s.opts.Names.Name(ev.ClientIP) // looked up now, so alerts and lists can name it
 		s.ev.Add(ev)
 		if attack {
 			s.tally.Add(attackOf(ev))

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -237,6 +238,40 @@ func (c *decisionCache) falseBlocks(store *events.Store) []alerts.FalseBlock {
 	return out
 }
 
+// groups lists the request groups as the Events list shows them (at most
+// 200, newest first), with the list's filters: host, result, possible false
+// blocks and scanners. The export uses the same rows.
+func (cache *decisionCache) groups(s *service.Service, q url.Values) []eventGroup {
+	view := cache.read(s.Events())
+	out := []eventGroup{}
+	for _, g := range view.groups {
+		if q.Get("possible") == "1" && !g.possible || q.Get("host") != "" && q.Get("host") != g.Host || q.Get("hide_scanners") == "1" && g.Scanner {
+			continue
+		}
+		// One result or several ("blocked,would_block"), as the event list reads them.
+		if a := q.Get("action"); a != "" && a != "all" && !(events.Filter{Action: a}).Matches(g.Event) {
+			continue
+		}
+		g.ClientName = s.Names().Name(g.ClientIP)
+		out = append(out, g)
+		if len(out) >= 200 {
+			break
+		}
+	}
+	listed := make([]events.Event, len(out))
+	for i, g := range out {
+		listed[i] = g.Event
+	}
+	budgets := s.FieldBudgetsForEvents(listed)
+	for i, g := range out {
+		if v, ok := budgets[service.BudgetEventKey(g.Event)]; ok && g.ContentClass == "structured" && g.LimitKind() == "fields" {
+			out[i].FieldBudget = &v
+			out[i].LimitText = g.LimitMeasurement()
+		}
+	}
+	return out
+}
+
 func registerDecisions(mux *http.ServeMux, s *service.Service) *decisionCache {
 	cache := new(decisionCache)
 	s.SetFalseBlockSource(func() []alerts.FalseBlock { return cache.falseBlocks(s.Events()) })
@@ -246,44 +281,9 @@ func registerDecisions(mux *http.ServeMux, s *service.Service) *decisionCache {
 		}
 	})
 	mux.HandleFunc("/ui/api/event-groups", func(w http.ResponseWriter, r *http.Request) {
-		if !method(w, r, "GET") {
-			return
+		if method(w, r, "GET") {
+			service.JSON(w, cache.groups(s, r.URL.Query()))
 		}
-		view := cache.read(s.Events())
-		out := []eventGroup{}
-		q := r.URL.Query()
-		for _, g := range view.groups {
-			if q.Get("possible") == "1" && !g.possible || q.Get("host") != "" && q.Get("host") != g.Host || q.Get("hide_scanners") == "1" && g.Scanner {
-				continue
-			}
-			switch q.Get("action") {
-			case "", "all":
-			case "too_large":
-				if k := g.LimitKind(); k != "fields" && k != "body" {
-					continue
-				}
-			default:
-				if g.Action != q.Get("action") {
-					continue
-				}
-			}
-			out = append(out, g)
-			if len(out) >= 200 {
-				break
-			}
-		}
-		listed := make([]events.Event, len(out))
-		for i, g := range out {
-			listed[i] = g.Event
-		}
-		budgets := s.FieldBudgetsForEvents(listed)
-		for i, g := range out {
-			if v, ok := budgets[service.BudgetEventKey(g.Event)]; ok && g.ContentClass == "structured" && g.LimitKind() == "fields" {
-				out[i].FieldBudget = &v
-				out[i].LimitText = g.LimitMeasurement()
-			}
-		}
-		service.JSON(w, out)
 	})
 	mux.HandleFunc("/ui/api/exceptions/preview", func(w http.ResponseWriter, r *http.Request) {
 		if !method(w, r, "POST") {

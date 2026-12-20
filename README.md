@@ -2,7 +2,7 @@
 
 A web application firewall (WAF) plugin for [Zoraxy](https://github.com/tobychui/zoraxy). It learns how your apps are used, helps you resolve possible false alarms, then blocks attacks before they reach your apps. Coraza and the OWASP Core Rule Set are built in: no external service or rule downloads required.
 
-**Overview** puts decisions that need your attention at the top, with protection status and hourly and daily attack charts below.
+**Overview** puts decisions that need your attention at the top, with protection status and hourly and daily attack charts below. Every count opens the requests behind it.
 
 ![Overview showing one open decision, host protection and attack charts](docs/images/overview.png)
 
@@ -16,15 +16,15 @@ The decision aid explains what triggered a rule, how often it happened and what 
 
 ## Learn first, then block per host
 
-Hosts come straight from Zoraxy’s HTTP proxy rules, including aliases. Tag the routes you want to protect. Each hostname learns from its first request (7 days by default), then starts blocking once its learning period is over and its open findings are resolved. New hosts learn too. Allow extra HTTP methods only on hosts that need them, or review an app profile with curated exceptions.
+Hosts come straight from Zoraxy’s HTTP proxy rules, including aliases. Tag the routes you want to protect. Each hostname learns from its first request (7 days by default), then starts blocking once its learning period is over and its open findings are resolved. New hosts learn too. Allow extra HTTP methods only on hosts that need them, or review an app profile with curated exceptions. Each host also shows where Zoraxy forwards it.
 
 ![Hosts showing blocking, learning and an untagged route](docs/images/hosts.png)
 
-*See which hosts block, which are still learning and which aren’t inspected.*
+*See which hosts block, which are still learning and which aren’t inspected, and where each one forwards to.*
 
 ## See what was blocked
 
-Filter live events by result or host, or search for a path, IP address or rule. Similar requests are grouped. Request details show why the rules matched and let you review a narrow exception without turning off protection for the whole app. The overview also ranks attack types, targets, rules and sources.
+Filter events by result, host and period, or search for a path, IP address, rule or event ID; the list always names the period it shows. Similar requests are grouped, and the export holds what the list shows. Addresses from your own network appear with their host names (reverse DNS; internet addresses are never looked up). Request details show why the rules matched and let you review a narrow exception without turning off protection for the whole app. The overview also ranks attack types, targets, rules and sources.
 
 ![Live events grouping blocked requests by host and attack](docs/images/events.png)
 
@@ -39,7 +39,7 @@ Share cleaned exception patterns for known apps, not request values or client IP
 ## More controls
 
 - **Exceptions and change history:** Exceptions default to a one-year review date; choose another date or no expiry. Decide whether an overdue exception stays active until review or its check runs again. Saved revisions can be restored.
-- **Alerts and self-tests:** Send alerts for attack bursts, engine health and due exceptions by webhook or SMTP (off by default). Run a host self-test without adding events or changing counters.
+- **Alerts and self-tests:** Send alerts for attack bursts, engine health and due exceptions by webhook or SMTP (off by default). Each alert names the WAF, the host and the request, shows times in the server's local time and links straight to the request on the plugin page. Run a host self-test without adding events or changing counters.
 - **Inspection under load:** Set body and field limits per host and path (64 KiB and 1,000 fields by default). Short requests have a separate queue from large bodies. A speed control shows the memory and throughput trade-off without changing rules.
 
 ## Requirements
@@ -61,6 +61,8 @@ Until both are in a Zoraxy release, build Zoraxy from the branch [`pr/sniff-body
 Updating from 0.4.0: the plugin ID changed to `io.github.berzionline.zoraxy.waf`. Replace the binary, restart Zoraxy, then add **Zoraxy WAF** to your route tag again in Plugin Manager – until then no traffic goes through the WAF. Settings, exceptions and history stay when the new binary replaces the old one in the same plugin folder.
 
 Updating from 0.5.0: replace the binary in the same plugin folder; nothing else changes for most installations. Only if you set up `community-operator.json` for a Community Shield service yourself: its `keys` now hold your root key, and `minimum_version` is replaced by `minimum_list_version` (see `community/CONTRACT.md`). Plugins of 0.5.0 and older cannot read catalogues of this version.
+
+Updating from 0.6.0: replace the binary in the same plugin folder; nothing else changes. Alerts link to the request once the plugin page has been opened in Zoraxy (or a fixed address is set under Settings → Notifications → Links in alerts).
 
 Everything is configured in the plugin UI (authenticated Zoraxy session, CSRF-checked). State lives in `<plugin dir>/data/`: config, change history, 30-day counters and redacted events (no bodies, passwords or cookie values).
 

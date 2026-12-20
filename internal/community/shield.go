@@ -119,7 +119,8 @@ func (q *Queue) StartShield() error {
 		}
 	}
 	// The spool can have the confirmed send while the ledger still contains
-	// the rebased proposal, if the process stopped between the two writes.
+	// the unconfirmed or the rebased proposal, if the process stopped between
+	// the two writes.
 	for _, entry := range q.state.Entries {
 		if entry.State != "sent" || entry.ExceptionID == "" {
 			continue
@@ -130,6 +131,7 @@ func (q *Queue) StartShield() error {
 			continue
 		}
 		for i := range state.Entries {
+			state.restoreConfirmedSend(&state.Entries[i], entry)
 			state.restoreConfirmedRebase(&state.Entries[i], entry)
 		}
 	}
@@ -448,6 +450,16 @@ func (q *Queue) reserveShield(entry QueueEntry) error {
 		}
 	}
 	return q.persistShield()
+}
+
+// Mark the ledger entry sent when the spool confirms the same bytes.
+func (state *shieldState) restoreConfirmedSend(e *QueueEntry, entry QueueEntry) {
+	if entry.State != "sent" || e.ExceptionID != entry.ExceptionID || e.Fingerprint != entry.Fingerprint ||
+		e.Reason != "" || e.Revision != entry.Revision || e.State == "sent" {
+		return
+	}
+	e.LastSent, e.State, e.Next = entry.Fingerprint, "sent", 0
+	e.Attempts, e.Failure = entry.Attempts, entry.Failure
 }
 
 // Restore the exact acknowledged bytes without replacing current choices.

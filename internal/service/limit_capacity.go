@@ -46,7 +46,8 @@ func (s *Service) knownOversizeAtCapacity(snap *snapshot, e config.Effective, p 
 	ev.Mode = e.Mode
 	ev.Paranoia = e.ParanoiaLevel
 	ev.Coverage = "unknown"
-	ev.Error = "Inspection capacity exhausted; known oversized body rejected by policy"
+	ev.Error = events.CapacityExhausted + "; known oversized body rejected by policy"
+	ev.NotInspected = true
 	ev.InspectionLimit = "body"
 	ev.Status = 413
 	ev.Action = events.ActionWouldBlock
@@ -73,7 +74,7 @@ func (s *Service) knownOversizeAtCapacity(snap *snapshot, e config.Effective, p 
 		s.hist.Record(events.ActionError)
 	}
 	s.ev.Add(ev)
-	s.reportLimit(e, p, limitInput{BodyBytes: len(p.Body), ContentClass: class, Incomplete: true}, ev.LimitAction, "body", false)
+	s.reportLimit(e, p, limitInput{BodyBytes: len(p.Body), ContentClass: class, Incomplete: true, EventID: ev.ID, Status: ev.Status}, ev.LimitAction, "body", false)
 	if e.Mode == config.ModeLearn || e.Mode == config.ModeReport {
 		s.learn.Observe(config.CanonicalHost(p.Host), s.Now())
 		s.learn.RecordLimit(config.CanonicalHost(p.Host), ev)

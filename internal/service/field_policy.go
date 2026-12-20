@@ -69,7 +69,9 @@ func (s *Service) reportLimit(e config.Effective, p wire.InspectPayload, in limi
 	if p.BodyTruncated && s.zoraxyBodyKB.Load() > 0 {
 		byteLimit = min(byteLimit, int(s.zoraxyBodyKB.Load())*1024)
 	}
-	s.notifier.RecordLimit(alerts.LimitEvent{CountsIncomplete: in.Incomplete, ExactPath: exactPath, ByteLimit: byteLimit, BodyCut: p.BodyTruncated || len(p.Body) > e.MaxBodyKB*1024, UploadConfirmed: in.UploadConfirmed, ContentClass: in.ContentClass, WaitMS: in.WaitMS, InspectMS: in.InspectMS, TimeoutMS: e.BodyTimeoutMS, Host: config.CanonicalHost(p.Host), Method: p.Method, Path: p.RequestURI, ClientIP: p.ClientIP, Reason: reason, Action: action, Policy: policy, Counted: count, Limit: limit, Unusual: unusual, LearnedMax: learnedMax})
+	contentType, _ := limitContentType(p.Header)
+	s.notifier.RecordLimit(alerts.LimitEvent{CountsIncomplete: in.Incomplete, ExactPath: exactPath, ByteLimit: byteLimit, BodyCut: p.BodyTruncated || len(p.Body) > e.MaxBodyKB*1024, UploadConfirmed: in.UploadConfirmed, ContentClass: in.ContentClass, WaitMS: in.WaitMS, InspectMS: in.InspectMS, TimeoutMS: e.BodyTimeoutMS, Host: config.CanonicalHost(p.Host), Method: p.Method, Path: p.RequestURI, ClientIP: p.ClientIP, Reason: reason, Action: action, Policy: policy, Counted: count, Limit: limit, Unusual: unusual, LearnedMax: learnedMax,
+		EventID: in.EventID, Status: in.Status, UserAgent: headerValue(p.Header, "User-Agent"), ContentType: contentType, BodyBytes: len(p.Body)})
 }
 
 // Early resource failures also get a bounded event, not only an invisible
@@ -79,8 +81,9 @@ func (s *Service) recordEarlyLimit(snap *snapshot, e config.Effective, p wire.In
 	if len(wait) > 0 {
 		waitMS = wait[0]
 	}
-	s.reportLimit(e, p, limitInput{WaitMS: waitMS, BodyBytes: len(p.Body), Incomplete: true}, limitAction(e, action, status >= 400, true), reason, false)
-	ev := events.FromRequest(&engine.Request{ID: events.NewID(), Host: p.Host, RouteID: p.RouteID, Method: p.Method, RawURI: p.RequestURI, ClientIP: p.ClientIP, Header: p.Header}, nil)
+	id := events.NewID()
+	s.reportLimit(e, p, limitInput{WaitMS: waitMS, BodyBytes: len(p.Body), Incomplete: true, EventID: id, Status: status}, limitAction(e, action, status >= 400, true), reason, false)
+	ev := events.FromRequest(&engine.Request{ID: id, Host: p.Host, RouteID: p.RouteID, Method: p.Method, RawURI: p.RequestURI, ClientIP: p.ClientIP, Header: p.Header}, nil)
 	ev.ClientIPClaimed = p.ClientIPClaimed
 	fields, text := snap.cfg.QoSClassification()
 	ev.Lane = classifyQoS(p, fields, text).String()
@@ -107,4 +110,20 @@ func (s *Service) recordEarlyLimit(snap *snapshot, e config.Effective, p wire.In
 		ev.Error = ev.LimitExplanation()
 	}
 	s.ev.Add(ev)
+}
+
+// headerValue: the one value of a header (any case); empty when absent or sent
+// more than once.
+func headerValue(h map[string][]string, name string) string {
+	value, seen := "", false
+	for k, v := range h {
+		if !strings.EqualFold(k, name) {
+			continue
+		}
+		if seen || len(v) != 1 {
+			return ""
+		}
+		seen, value = true, v[0]
+	}
+	return value
 }

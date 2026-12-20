@@ -3,6 +3,8 @@ package alerts
 import (
 	"encoding/json"
 	"fmt"
+	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -94,6 +96,10 @@ func (n *Notifier) inspectionAlert(now time.Time) []Alert {
 	var a Alert
 	for {
 		a = inspectionNotice(limits, dropped)
+		a.Link = n.linkerLocked().tabURL("events")
+		if hosts := uniqueHosts(limits); len(hosts) == 1 && hosts[0] != "unknown" {
+			a.Link = n.linkerLocked().eventsURL(url.Values{"host": {hosts[0]}})
+		}
 		// Include the exact envelope that the durable outbox will store.
 		// A limit summary must not itself disappear at the payload limit.
 		a.Version, a.Time, a.Source = 1, now.UTC(), n.source
@@ -120,4 +126,14 @@ func inspectionNotice(limits []InspectionLimit, dropped uint64) Alert {
 	first := limits[0]
 	return Alert{Key: "inspection-limits", Severity: "warning", Title: "Inspection limit reached", Message: text.String(), InspectionLimits: limits,
 		Fields: map[string]string{"host": first.Host, "limit": fmt.Sprint(first.Limit), "action": first.Action, "coalesced_without_details": fmt.Sprint(dropped)}}
+}
+
+func uniqueHosts(limits []InspectionLimit) []string {
+	var out []string
+	for _, l := range limits {
+		if !slices.Contains(out, l.Host) {
+			out = append(out, l.Host)
+		}
+	}
+	return out
 }

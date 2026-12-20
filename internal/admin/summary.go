@@ -2,6 +2,7 @@ package admin
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -84,6 +85,10 @@ func summarize(s *service.Service, now time.Time, loc *time.Location, period str
 	out := Summary{GeneratedAt: now, Mode: cfg.Mode, Engine: cfg.Engine, Health: health, Stats: s.Stats(),
 		History: s.History().Summary(loc), Period: name, Ranking: s.Tally().Period(from, to, 5),
 		HostsOff: []string{}, HostsReport: []string{}, HostsBlock: []string{}}
+	out.Ranking.IPs = slices.Clone(out.Ranking.IPs)
+	for i := range out.Ranking.IPs {
+		out.Ranking.IPs[i].Name = s.Names().Name(out.Ranking.IPs[i].IP)
+	}
 	for host, h := range cfg.Hosts {
 		switch h.Mode {
 		case config.ModeOff:
