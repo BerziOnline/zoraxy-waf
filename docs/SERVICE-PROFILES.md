@@ -2,16 +2,16 @@
 
 ## Bundled CRS packages
 
-These application exclusion packages are listed in the [CRS registry](https://github.com/coreruleset/plugin-registry):
+These application exclusion packages are listed in the [CRS registry](https://github.com/coreruleset/plugin-registry). Each one is pinned to a full upstream commit (`internal/crsplugins/manifest.json`); where upstream fixed false positives after its last tag, the pin follows upstream main and the version column says so.
 
-| Package | Registry origin | Bundled tag | Host scoping |
+| Package | Registry origin | Bundled version | Host scoping |
 | --- | --- | --- | --- |
-| Nextcloud | Official | v1.7.1 | Entire plugin rule ID block gated before its first phase-1 rule |
-| WordPress | Official | v1.2.0 | Same |
+| Nextcloud | Official | v1.8.1, upstream main of 2026-12-06 | Entire plugin rule ID block gated before its first phase-1 rule |
+| WordPress | Official | v1.2.0, upstream main of 2026-11-23 | Same |
 | Drupal | Official | v1.0.0 | Same |
-| DokuWiki | Official | v1.0.0 | Same |
+| DokuWiki | Official | v1.0.0, upstream main of 2026-10-28 | Same |
 | cPanel | Official | v1.0.0 | Same |
-| XenForo | Official | v1.0.0 | Same |
+| XenForo | Official | v1.0.1, upstream main of 2026-09-14 | Same |
 | phpBB | Official | v1.0.0 | Same |
 | Plex Media Server | Third-party | v1.0.1 | Same |
 | ViMbAdmin | Third-party | Untagged | Same; enables exclusions without the optional strict route/argument allowlist |

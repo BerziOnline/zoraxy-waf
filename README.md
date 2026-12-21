@@ -64,6 +64,8 @@ Updating from 0.5.0: replace the binary in the same plugin folder; nothing else 
 
 Updating from 0.6.0: replace the binary in the same plugin folder; nothing else changes. Alerts link to the request once the plugin page has been opened in Zoraxy (or a fixed address is set under Settings → Notifications → Links in alerts).
 
+Updating from 0.7.0: replace the binary in the same plugin folder. Hosts with the WordPress, Nextcloud, DokuWiki or XenForo profile get the newer CRS package as an update in To do; until it is reviewed, those hosts run CRS without the package.
+
 Everything is configured in the plugin UI (authenticated Zoraxy session, CSRF-checked). State lives in `<plugin dir>/data/`: config, change history, 30-day counters and redacted events (no bodies, passwords or cookie values).
 
 ## Build

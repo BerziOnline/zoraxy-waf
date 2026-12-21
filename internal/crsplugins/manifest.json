@@ -32,8 +32,8 @@
       },
       "status": "tested",
       "type": "official",
-      "commit": "161bb90bb0d543f805fc6cd966a7c53a2e5b08de",
-      "version": "v1.2.0",
+      "commit": "fc3f1696b25fabc2163628afa6a511cde1201716",
+      "version": "v1.2.0+main.2026-11-23",
       "files": [
         "LICENSE",
         "plugins/wordpress-rule-exclusions-before.conf",
@@ -52,8 +52,8 @@
       },
       "status": "tested",
       "type": "official",
-      "commit": "d907a20c7ca9c27d5666185c8ffab58f859d4832",
-      "version": "v1.7.1",
+      "commit": "71e865dbecbae30c37d15997a9325782ca691647",
+      "version": "v1.8.1+main.2026-12-06",
       "files": [
         "LICENSE",
         "plugins/nextcloud-rule-exclusions-before.conf",
@@ -72,8 +72,8 @@
       },
       "status": "tested",
       "type": "official",
-      "commit": "00996762a746ecfe85d6ccc022f2a3efb44377a7",
-      "version": "v1.0.0",
+      "commit": "344f1438b5bb5749e6bdb5e4eed64c82b0bb4c85",
+      "version": "v1.0.0+main.2026-10-28",
       "files": [
         "LICENSE",
         "plugins/dokuwiki-rule-exclusions-before.conf",
@@ -112,8 +112,8 @@
       },
       "status": "tested",
       "type": "official",
-      "commit": "193288ac2faa8ccbc4d86cdf829047f477812f28",
-      "version": "v1.0.0",
+      "commit": "a0ef4833f6e5872a2e1a8b06b62bff0972e31007",
+      "version": "v1.0.1+main.2026-09-14",
       "files": [
         "LICENSE",
         "plugins/xenforo-rule-exclusions-before.conf",
