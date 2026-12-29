@@ -94,6 +94,18 @@ func LimitExplanation(reason, action, content string, count, limit int, wait, in
 			advice = "If this repeats: give the WAF more CPU, or let this host block when the WAF fails."
 		}
 		return "WAF busy: " + detail + ". " + outcome + "\n" + advice
+	case "client_share":
+		// A decision about this client, whatever the host does when the WAF fails.
+		waited := "Not checked"
+		if wait >= 1 {
+			waited += " after " + duration(wait)
+		}
+		outcome = "Passed unchecked (learning/report mode)."
+		if action == "blocked" {
+			outcome = "Rejected (HTTP 429); nothing reached the app."
+		}
+		return "WAF busy: one client had the most requests open, and the WAF could not keep up. " + waited + ". " + outcome +
+			"\nThis can be harmless, for example scrolling fast through many images. If this repeats: give the WAF more CPU."
 	case "body":
 		if action == "blocked" || action == "fail_closed" {
 			return "Body exceeds the host body limit; " + outcome + "."

@@ -68,6 +68,8 @@ Updating from 0.7.0: replace the binary in the same plugin folder. Hosts with th
 
 Updating from 0.7.1: replace the binary in the same plugin folder; settings, exceptions and stored events stay. Blocking hosts now refuse requests with more than 32 KiB of address or headers (414 or 431); there is no exception for this.
 
+Updating from 0.7.2: replace the binary in the same plugin folder; nothing else changes.
+
 Everything is configured in the plugin UI (authenticated Zoraxy session, CSRF-checked). State lives in `<plugin dir>/data/`: config, change history, 30-day counters and redacted events (no bodies, passwords or cookie values).
 
 ## Build

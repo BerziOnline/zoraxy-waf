@@ -178,7 +178,11 @@ func (s *Service) qosRejected(snap *snapshot, e config.Effective, p wire.Inspect
 	}
 	// Feed each rejection into the existing counted/coalesced capacity alert
 	// pipeline. Event coalescing must never silence notifications.
-	s.reportLimit(e, p, in, ev.LimitAction, "capacity", false)
+	reason := "capacity"
+	if policy {
+		reason = "client_share"
+	}
+	s.reportLimit(e, p, in, ev.LimitAction, reason, false)
 	s.recordQoSRejection(ev)
 	if policy {
 		return result, nil

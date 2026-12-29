@@ -234,7 +234,7 @@ func (n *Notifier) RecordLimit(e LimitEvent) {
 		return
 	}
 	switch e.Reason {
-	case "url_fields", "body_fields", "fields", "body", "body_wait", "missing_body", "json_depth", "json_memory", "request_head", "time", "capacity":
+	case "url_fields", "body_fields", "fields", "body", "body_wait", "missing_body", "json_depth", "json_memory", "request_head", "time", "capacity", "client_share":
 	default:
 		return
 	}
