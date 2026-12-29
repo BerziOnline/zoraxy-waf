@@ -259,7 +259,7 @@ func (s *Service) applyProfileResolved(host string, confirmMethods bool, revisio
 		return config.Config{}, errors.New("choose an exact host")
 	}
 	var unchanged config.Config
-	saved, err := s.ApplyNote("Applied reviewed service profile to "+host, func(c *config.Config) error {
+	saved, err := s.ApplyNote(NoteProfile+host, func(c *config.Config) error {
 		if c.Revision != revision {
 			return ErrProfileConflict
 		}

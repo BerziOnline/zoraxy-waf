@@ -79,9 +79,12 @@ type eventRow struct {
 	FieldBudget *service.FieldBudgetView `json:"field_budget,omitempty"`
 	LimitText   string                   `json:"limit_text,omitempty"`
 	events.Event
-	Category string `json:"category"`
-	Where    string `json:"where,omitempty"` // part of the request the attack was in
-	Rule     int    `json:"rule,omitempty"`  // first detection rule
+	Category string         `json:"category"`
+	Where    string         `json:"where,omitempty"`  // part of the request the attack was in
+	Rule     int            `json:"rule,omitempty"`   // first detection rule
+	Mixed    []string       `json:"mixed,omitempty"`  // attack types that hit one field together
+	Strong   *events.Strong `json:"strong,omitempty"` // attack type several rules agree on in one field
+	Probe    *probeRun      `json:"probe,omitempty"`  // the security test or scan it belongs to
 	// ClientName: host name of an own-network client (reverse DNS), when known.
 	ClientName string `json:"client_name,omitempty"`
 }
@@ -378,9 +381,10 @@ func Handler(s *service.Service) http.Handler {
 		}
 		out := make([]eventRow, 0, len(list))
 		budgets := s.FieldBudgetsForEvents(list)
+		probes := decisions.read(s.Events()).probes
 		for _, ev := range list {
 			m, _ := ev.FirstRule()
-			row := eventRow{Unconfirmed: learning.IsLocal(ev.ClientIP) && !ev.ClientIPVerified, Scanner: scannerEvent(ev), Trusted: learning.VerifiedLocalEvent(ev), LimitText: ev.LimitExplanation(), Event: ev, Category: ev.Category(), Where: ev.Where(), Rule: m.RuleID, ClientName: s.Names().Name(ev.ClientIP)}
+			row := eventRow{Unconfirmed: learning.IsLocal(ev.ClientIP) && !ev.ClientIPVerified, Scanner: scannerEvent(ev), Trusted: learning.VerifiedLocalEvent(ev), LimitText: ev.LimitExplanation(), Event: ev, Category: ev.Category(), Where: ev.Where(), Rule: m.RuleID, Mixed: ev.MixedAttack(), Strong: ev.StrongAttack(), Probe: probes[ev.ID], ClientName: s.Names().Name(ev.ClientIP)}
 			if v, ok := budgets[service.BudgetEventKey(ev)]; ok && ev.ContentClass == "structured" && ev.LimitKind() == "fields" {
 				row.FieldBudget = &v
 				row.LimitText = ev.LimitMeasurement()
@@ -498,7 +502,8 @@ func Handler(s *service.Service) http.Handler {
 		}
 		if !suggestions {
 			m, _ := ev.FirstRule()
-			row := eventRow{Event: ev, LimitText: ev.LimitExplanation(), Category: ev.Category(), Where: ev.Where(), Rule: m.RuleID, ClientName: s.Names().Name(ev.ClientIP)}
+			probes := decisions.read(s.Events()).probes
+			row := eventRow{Event: ev, LimitText: ev.LimitExplanation(), Category: ev.Category(), Where: ev.Where(), Rule: m.RuleID, Mixed: ev.MixedAttack(), Strong: ev.StrongAttack(), Probe: probes[ev.ID], ClientName: s.Names().Name(ev.ClientIP)}
 			if ev.ContentClass == "structured" && ev.LimitKind() == "fields" {
 				v := s.FieldBudget(ev.Host, ev.Method, ev.Path)
 				row.FieldBudget = &v
@@ -614,6 +619,11 @@ func filter(r *http.Request) (events.Filter, error) {
 		f.ID = x
 	}
 	f.Attacks = q.Get("attacks") == "1"
+	switch f.Meaning = q.Get("means"); f.Meaning {
+	case "", events.MeansAttack, events.MeansOwn, events.MeansLimit:
+	default:
+		return f, errors.New("Invalid kind of request")
+	}
 	if x := q.Get("category"); x != "" {
 		if len(x) > 64 {
 			return f, errors.New("Invalid attack type")

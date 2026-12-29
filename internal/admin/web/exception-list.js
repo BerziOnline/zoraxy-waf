@@ -84,5 +84,5 @@ export function exceptionList({getConfig,getActivity,routeFor,el,button,ask,edit
  byId('exception-back').onclick=e=>{e.preventDefault();view('');byId('exception-page-title').focus?.();};
  // After a save the exception must be in sight: its host page, unless a search or filter list is open.
  const reveal=host=>{if(forHost===host||(!forHost&&(filter.value||search.value.trim())))render();else view('',host);};
- return {render,view,reveal};
+ return {render,view,reveal,host:()=>forHost};
 }

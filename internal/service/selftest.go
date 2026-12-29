@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 	"zoraxy-waf-plugin/internal/admission"
 	"zoraxy-waf-plugin/internal/config"
@@ -63,7 +64,7 @@ var ErrSelfTestStopped = errors.New("service stopped")
 // SelfTest uses the current compiled engine and its slot budget, but never the
 // recording pipeline. Synthetic checks cannot alter operational observations.
 func (s *Service) SelfTest(ctx context.Context, host string) (SelfTestResult, error) {
-	host = config.CanonicalHost(host)
+	host = config.CanonicalHost(strings.TrimSpace(host))
 	if !limitstats.ValidHost(host) {
 		return SelfTestResult{}, errors.New("choose a valid host")
 	}

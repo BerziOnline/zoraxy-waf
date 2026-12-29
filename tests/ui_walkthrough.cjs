@@ -54,7 +54,7 @@ const req = (host, uri, ip, extra = {}) => ({ method: 'GET', host, hostname: hos
    await report.setViewportSize({ width: 1280, height: 900 }); await report.screenshot({ path: join(out, files[0]), fullPage: true });
    await report.setViewportSize({ width: 390, height: 844 }); await report.waitForTimeout(300); await report.screenshot({ path: join(out, files[1]), fullPage: true });
    const wide = await report.evaluate(() => document.documentElement.scrollWidth - innerWidth); if (wide > 0) errors.push(`report overflows the phone width by ${wide} px`);
-   const text = await report.locator('main').innerText(); if (!/Last 7 days/.test(text) || !/Top sources/.test(text) || /alert\(1\)|etc\/passwd/.test(text)) errors.push('report content: ' + text.slice(0, 300));
+   const text = await report.locator('main').innerText(); if (!/Last 7 days/.test(text) || !/Numbers/.test(text) || /alert\(1\)|etc\/passwd/.test(text)) errors.push('report content: ' + text.slice(0, 300));
    steps.push({ step: n, title: `Printable report (${theme})`, action: 'click "Report" under Rankings', feedback: '', files }); await report.close();
   }
   await page.evaluate(() => localStorage.removeItem('theme'));

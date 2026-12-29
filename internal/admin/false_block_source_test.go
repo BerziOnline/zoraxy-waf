@@ -55,7 +55,7 @@ func TestFalseBlockSourceFollowsFlaggedRequests(t *testing.T) {
 		t.Errorf("/save must sum both clients (4) and keep the newest time: %+v", b)
 	}
 	if b := list[upload]; !b.Local || b.Count != 1 || b.LocalCount != 1 {
-		t.Errorf("/upload is from the own network: %+v", b)
+		t.Errorf("/upload is from your own network: %+v", b)
 	}
 	if b := list[save]; b.DistinctSources != 2 || len(b.Sources) != 2 || b.Sources[0] != (alerts.Top{Key: "192.0.2.1", Count: 3}) || b.Sources[1] != (alerts.Top{Key: "192.0.2.2", Count: 1}) {
 		t.Errorf("/save must name both clients, most requests first: %+v", b.Sources)

@@ -251,6 +251,10 @@ type Probe struct {
 	// FalseBlocks are the blocked request patterns that look like a mistake
 	// (filled only while alerts and false_blocks are on).
 	FalseBlocks []FalseBlock
+	// KeptLimit says whether the admin decided to keep every request of a
+	// limit notice blocked: such a notice is dropped. It runs under the
+	// notifier's lock and must only read memory. May be nil.
+	KeptLimit func(LimitRow) bool
 }
 
 // Burst is what an attack-rate alert tells beyond the number: who, what,
@@ -572,6 +576,7 @@ func (n *Notifier) Tick(ctx context.Context, p Probe) {
 	// Queue immutable events and retry only their unconfirmed destinations.
 	n.queueAlertsLocked(pending, s, now)
 	n.commitFalseBlocksLocked(now)
+	n.dropKeptLimitsLocked(p.KeptLimit)
 	n.stageLimitReportsLocked(now)
 	n.mu.Unlock()
 	n.drainAlerts(ctx, now)

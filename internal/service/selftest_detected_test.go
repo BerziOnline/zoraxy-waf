@@ -40,7 +40,7 @@ func TestRealLimitDeliveries(t *testing.T) {
 	for _, tc := range []struct {
 		name, content, policy string
 		want                  int64
-	}{{"upload-prefix", "application/octet-stream", "prefix", 0}, {"JSON-prefix", "application/json", "prefix", 1}, {"upload-block", "application/octet-stream", "reject", 1}, {"ambiguous-prefix", "application/json", "prefix", 1}, {"unknown-prefix", "application/x-unknown", "prefix", 1}} {
+	}{{"upload-prefix", "application/octet-stream", "prefix", 0}, {"JSON-prefix", "application/json", "prefix", 0}, {"upload-block", "application/octet-stream", "reject", 1}, {"ambiguous-prefix", "application/json", "prefix", 1}, {"unknown-prefix", "application/x-unknown", "prefix", 1}} {
 		t.Run(tc.name, func(t *testing.T) {
 			var text, jsonCount, mail atomic.Int64
 			hook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -129,7 +129,7 @@ func TestRealLimitDeliveries(t *testing.T) {
 				t.Fatalf("events=%d", len(rows))
 			}
 			if tc.want == 0 && (rows[0].Severity != "log" || s.Alerts().LimitReportStats().Recorded != 0 || s.Alerts().Stats().Sent != 0) {
-				t.Fatalf("upload must only log: %+v", rows[0])
+				t.Fatalf("a chosen partial check must only log: %+v", rows[0])
 			}
 		})
 	}

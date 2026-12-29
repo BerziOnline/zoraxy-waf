@@ -26,4 +26,34 @@ func TestCategory(t *testing.T) {
 	if got := (Event{Action: ActionWouldBlock}).Category(); got != "Unknown" {
 		t.Fatal(got)
 	}
+	pause := Event{Action: ActionBlocked, Status: 408, InspectionLimit: "body_wait"}
+	if got := pause.Category(); got != "Connection broke off" {
+		t.Fatal(got)
+	}
+	// Rankings kept from before still say "Unknown": their link finds the events.
+	if !(Filter{Category: "Unknown"}).Matches(pause) || !(Filter{Category: "Connection broke off"}).Matches(pause) || (Filter{Category: "Unknown"}).Matches(ev) {
+		t.Fatal("category filter")
+	}
+}
+
+func TestLimitOnly(t *testing.T) {
+	sqli := []engine.Match{{RuleID: 942100}}
+	for name, x := range map[string]struct {
+		ev   Event
+		want bool
+	}{
+		"attack":                       {Event{Action: ActionBlocked, Status: 403, Matches: sqli}, false},
+		"attack in a cut body":         {Event{Action: ActionBlocked, Status: 403, InspectionLimit: "body", Matches: sqli}, false},
+		"attack found late":            {Event{Action: ActionBlocked, Status: 403, InspectionLimit: "time", Coverage: "unknown", Matches: sqli}, false},
+		"attack over the field limit":  {Event{Action: ActionBlocked, Status: 403, InspectionLimit: "fields", Matches: append([]engine.Match{{RuleID: 200005}}, sqli...)}, false},
+		"attack in a refused body":     {Event{Action: ActionBlocked, Status: 413, InspectionLimit: "body", Matches: sqli}, false},
+		"too large":                    {Event{Action: ActionBlocked, Status: 413, InspectionLimit: "body"}, true},
+		"broke off, harmless rule hit": {Event{Action: ActionBlocked, Status: 408, InspectionLimit: "body_wait", Matches: []engine.Match{{RuleID: 920350}}}, true},
+		"too many fields":              {Event{Action: ActionBlocked, Status: 400, InspectionLimit: "fields", Matches: []engine.Match{{RuleID: 200005}}}, true},
+		"busy":                         {Event{Action: ActionWouldBlock, Status: 429, InspectionLimit: "client_share", NotInspected: true}, true},
+	} {
+		if got := x.ev.LimitOnly(); got != x.want {
+			t.Errorf("%s: %v", name, got)
+		}
+	}
 }

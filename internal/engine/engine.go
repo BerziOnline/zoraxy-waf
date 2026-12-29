@@ -14,7 +14,8 @@ type Request struct {
 	Method        string
 	RawURI        string
 	Proto         string
-	Host          string
+	Host          string // the name Zoraxy routes by
+	HostHeader    string // the Host header as it was sent, for the rules; empty: Host
 	RouteID       string
 	ClientIP      string
 	Header        map[string][]string
@@ -107,6 +108,8 @@ type Engine interface {
 }
 
 var (
+	// ErrResourceLimit: the body has a rest that cannot be checked. The cause
+	// is the request, so this is no inspection failure.
 	ErrResourceLimit = errors.New("inspection resource budget exhausted")
 	ErrUnsupported   = errors.New("unsupported by engine")
 	ErrChallenge     = errors.New("engine requested a challenge, which is not supported")

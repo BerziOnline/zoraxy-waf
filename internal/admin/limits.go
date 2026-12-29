@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"strings"
 	"sync"
 	"zoraxy-waf-plugin/internal/config"
 	"zoraxy-waf-plugin/internal/service"
@@ -71,7 +72,7 @@ func registerLimits(mux *http.ServeMux, s *service.Service) {
 		if !method(w, r, "GET") {
 			return
 		}
-		host := config.CanonicalHost(r.URL.Query().Get("host"))
+		host := config.CanonicalHost(strings.TrimSpace(r.URL.Query().Get("host")))
 		if host != "" && (!config.ValidKey(host) || host == "/") {
 			http.Error(w, "Invalid host", 400)
 			return

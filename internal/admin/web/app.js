@@ -3,11 +3,11 @@ import {hostReview} from './host-decisions.js';
 import {hostState,hostCounts,openCount,countLine} from './host-states.js';
 import {exceptionList} from './exception-list.js';
 import {inventory,expiredRule} from './exception-inventory.js';
-import {reviewGap,gapNeeded,strictDraft,limitImpact,addAddressPart,addressReview} from './large-request-decisions.js';
+import {reviewGap,gapNeeded,strictDraft,limitImpact,addAddressPart,addressReview,addressChoices} from './large-request-decisions.js';
 import {renderProfilePicker} from './profile-picker.js';
-import {PROTOCOL_WORDS} from './learning-scope.js';
+import {PROTOCOL_WORDS,familyName,readable} from './learning-scope.js';
 let strictLimits;
-import {allowRequest,sourceLabel,requests,familyName} from './allow-request.js';
+import {allowRequest,sourceLabel,requests,scanWords,uncheckable} from './allow-request.js';
 import {initQoS} from './qos.js';
 const qosUI = initQoS();
 import {bars, donut, ranking, fmt} from './charts.js';
@@ -25,6 +25,7 @@ import {initLimitPolicy, isLimitFinding} from './limit-policy.js';
 import {deviceMeasurement} from './device-measurement.js';
 import {attachFieldInfo} from './field-info.js';
 import {initLimitAlerts} from './limit-alerts.js';
+import {initExceptionWizard} from './exception-wizard.js';
 const limitAlertsUI = initLimitAlerts();
 attachFieldInfo(['max-fields','field-overflow','url-field-overflow','host-max-fields','host-field-overflow','host-url-field-overflow']);
 // Path controls are created synchronously by initLimitPolicy during startup.
@@ -49,7 +50,7 @@ const ZORAXY_TABS = {access: 'Access Control', httprp: 'HTTP Proxy', plugins: 'P
 function zoraxyTab(id) { try { if (window.parent && window.parent !== window && typeof window.parent.openTabById === 'function') { window.parent.openTabById(id); return; } } catch (e) {} notice(`Open ${ZORAXY_TABS[id] || id} in Zoraxy's main menu (this page runs outside Zoraxy).`); }
 document.querySelectorAll('[data-zoraxy-tab]').forEach(b => b.addEventListener('click', () => zoraxyTab(b.dataset.zoraxyTab)));
 const csrf = document.querySelector('meta[name="waf-csrf"]').content;
-let config, capabilities, eventRows = [], exceptionID = '', busy = false, dirty = false, setupRequired = false, hostsData = null, findingsHost = '';
+let config, capabilities, eventRows = [], busy = false, dirty = false, setupRequired = false, hostsData = null, findingsHost = '';
 const val = id => $(id).value;
 const num = id => Number(val(id));
 const clone = () => structuredClone(config);
@@ -69,7 +70,7 @@ function notice(message, error = false, act = null, anchor = null) {
  const shown = e => e && e.isConnected && e.offsetParent !== null;
  let section = ctx && ctx.section; while (section && !shown(section)) section = section.parentElement && section.parentElement.closest('section');
  if (ctx && shown(ctx.form)) ctx.form.append(n);
- else if (section) { const h = section.querySelector(':scope > h2'); if (h) h.after(n); else section.prepend(n); }
+ else if (section) { const h = section.querySelector(':scope > .page-head, :scope > h2'); if (h) h.after(n); else section.prepend(n); }
  else { const top = $('notice'); top.hidden = false; top.textContent = message; top.className = 'ui ' + (error ? 'negative' : 'positive') + ' message'; top.setAttribute('role', error ? 'alert' : 'status'); if (!error) noticeTimer = setTimeout(() => { top.hidden = true; }, 6000); return; }
  n.scrollIntoView({block: 'nearest'});
  if (!error && !act) noticeTimer = setTimeout(() => n.remove(), 6000);
@@ -85,7 +86,9 @@ async function api(path, options = {}, onResponse) {
 const tabNav = document.querySelector('nav[role="tablist"]');
 const tabButtons = [...tabNav.querySelectorAll('[data-tab]')];
 document.querySelectorAll('section [data-tab]').forEach(b=>b.addEventListener('click',()=>{
- const id=b.dataset.tab;tab(id);const heading=$(id).querySelector('h2');heading.tabIndex=-1;heading.focus();
+ const go=()=>{const id=b.dataset.tab;tab(id);const heading=$(id).querySelector('h2');heading.tabIndex=-1;heading.focus();};
+ // The header opens Community Shield from anywhere, also with an exception half entered.
+ if($('exception-wizard').hidden)go();else wizard.leave().then(ok=>{if(ok)go();});
 }));
 function tabFade() { tabNav.parentElement.classList.toggle('has-more-tabs', tabNav.scrollLeft + tabNav.clientWidth < tabNav.scrollWidth - 2); tabNav.parentElement.classList.toggle('has-previous-tabs', tabNav.scrollLeft > 2); }
 function revealActiveTab() {
@@ -101,14 +104,14 @@ function tab(id) {
  tabVisit++;
  document.querySelectorAll('.inline-notice.has-action').forEach(n => n.remove());
  document.querySelectorAll('.tab').forEach(s => s.hidden = s.id !== id);
- const parent={'large-requests':largeParent,'profile-page':'overview','host-page':'hosts',learning:'hosts','host-review':'hosts',alerts:'settings',community:'settings'}[id]||id;
+ const parent={'exception-wizard':'exceptions','large-requests':largeParent,'profile-page':'overview','host-page':'hosts',learning:'hosts','host-review':'hosts',alerts:'settings',community:'settings'}[id]||id;
  tabButtons.forEach(b => { const selected = b.dataset.tab === parent; b.classList.toggle('active', selected); b.setAttribute('aria-selected', String(selected)); b.tabIndex = selected ? 0 : -1; });
  revealActiveTab();
 }
 tabButtons.forEach((b, i) => {
  b.id = 'tab-' + b.dataset.tab; b.setAttribute('role', 'tab'); b.setAttribute('aria-controls', b.dataset.tab);
  const panel = $(b.dataset.tab); panel.setAttribute('role', 'tabpanel'); panel.setAttribute('aria-labelledby', b.id);
- b.addEventListener('click', async () => {if(!await leaveHostPage())return;tab(b.dataset.tab);if(b.dataset.tab==='settings')openSettings('');if(b.dataset.tab==='exceptions'&&config)listUI.view('');});
+ b.addEventListener('click', async () => {if(!await wizard.leave()||!await leaveHostPage())return;tab(b.dataset.tab);if(b.dataset.tab==='settings')openSettings('');if(b.dataset.tab==='exceptions'&&config)listUI.view('');});
  b.addEventListener('keydown', e => {
   const next = e.key === 'ArrowRight' ? (i + 1) % tabButtons.length : e.key === 'ArrowLeft' ? (i + tabButtons.length - 1) % tabButtons.length : e.key === 'Home' ? 0 : e.key === 'End' ? tabButtons.length - 1 : -1;
   if (next < 0) return; e.preventDefault(); tabButtons[next].focus({preventScroll:true}); tabButtons[next].click();
@@ -116,7 +119,6 @@ tabButtons.forEach((b, i) => {
 });
 tabNav.addEventListener('scroll', tabFade);window.addEventListener('resize', revealActiveTab);
 tab('overview');requestAnimationFrame(revealActiveTab);
-function localDate(date) { const d = new Date(date); return new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0,16); }
 function setCapabilities(selected = config.engine) {
  const same = selected === config.engine;
  const supportsPL = same ? capabilities.paranoia_levels : selected === 'coraza';
@@ -128,12 +130,12 @@ function setCapabilities(selected = config.engine) {
  // Host/exception forms edit the active engine, not the unsaved selector.
  $('host-structured-oversize').closest('.two.fields').hidden=config.engine!=='coraza';
  $('host-pl-field').hidden = !capabilities.paranoia_levels;
- $('manual-exception-box').hidden = $('exception-add').hidden = !capabilities.rule_exclusions; if (!capabilities.rule_exclusions) $('exception-editor').hidden = true;
+ $('exception-add').hidden = !capabilities.rule_exclusions;
  $('exception-unsupported').hidden = capabilities.rule_exclusions;
  $('paranoia').disabled = !supportsPL; $('threshold').disabled = !supportsPL;
  return supportsExceptions;
 }
-let sinks = [], alertsDirty = false;
+let sinks = [], alertsDirty = false, alertsEdits = 0;
 const SINK_TYPE = {text: 'Mattermost / Slack', json: 'Webhook (JSON)', email: 'E-mail'};
 const SMTP_PORT = {starttls: 587, tls: 465, none: 25};
 // The test goes to the saved receivers, so it waits until nothing is pending;
@@ -163,7 +165,7 @@ function renderAlertTest() {
  $('alerts-test').disabled = $('report-send').disabled = !ready; $('alerts-test').classList.toggle('primary', ready); $('alerts-save').classList.toggle('primary', !ready);
  $('alerts-test-note').textContent = !saved ? 'Save a receiver to send a test.' : pending ? 'Save first: the test goes to the saved receivers.' : !config.alerts.enabled ? 'Alerts are off: only the test and reports reach the receivers. Tick "Enable alerts" and save to get warnings.' : '';
 }
-function setAlertsDirty(v) { alertsDirty = v; renderAlertTest(); }
+function setAlertsDirty(v) { alertsDirty = v; if (v) alertsEdits++; renderAlertTest(); }
 function renderSinks() {
  table('sinks', ['Name', 'Type', 'Address', 'Token', 'Mention', ''], sinks.map((k, i) => [k.name || k.id, SINK_TYPE[k.format] || k.format, k.format === 'email' ? k.to : k.url, k.token ? 'set' : '–', k.mention || '–', button('Remove', () => { sinks.splice(i, 1); renderSinks(); setAlertsDirty(true); })]), 'No receiver yet.');
  renderSinkFields();
@@ -224,7 +226,9 @@ onForm('alerts-form', async () => {
  const smtp = smtpSettings(); if (smtp) alerts.smtp = smtp;
  if (alerts.enabled && !alerts.sinks.length) throw new Error('Add at least one receiver before enabling alerts.');
  if ((alerts.report.weekly || alerts.report.monthly) && !alerts.sinks.length) throw new Error('Add at least one receiver before turning on reports.');
- await save(c => { c.alerts = structuredClone(alerts); }, alerts.enabled ? 'Alerts saved. Send a test to check the receivers.' : 'Saved. Alerts are off.'); fillAlerts(); renderFieldsImpact();
+ // Input made while the page still refreshes after the save belongs to the next save: the form keeps it.
+ const edits = alertsEdits;
+ await save(c => { c.alerts = structuredClone(alerts); }, alerts.enabled ? 'Alerts saved. Send a test to check the receivers.' : 'Saved. Alerts are off.'); if (alertsEdits === edits) fillAlerts(); else renderSmtpPass(); renderFieldsImpact();
 });
 $('alerts-test').addEventListener('click', async () => { try { const st = await api('api/alerts/test', {method: 'POST', body: '{}'}); renderAlertStats(st); notice(`Test alert sent to ${config.alerts.sinks.length} receiver${config.alerts.sinks.length === 1 ? '' : 's'}.`); } catch (e) { notice(e.message, true); } });
 $('report-send').addEventListener('click', async () => { try { const r = await api('api/report/send', {method: 'POST', body: JSON.stringify({period: '7d'})}); renderAlertStats(r.stats); notice(!r.error && r.sent === r.total ? `Report of the last 7 days accepted by ${r.total === 1 ? 'the e-mail address or webhook' : `all ${r.total} e-mail addresses or webhooks`}.` : `Report delivery incomplete: ${r.sent} of ${r.total} e-mail addresses or webhooks accepted the report. ${r.error || ''}`, !!r.error || r.sent !== r.total); } catch (e) { notice(e.message, true); } });
@@ -362,6 +366,13 @@ function renderTasks(){
  if(updates.length){const u=updates[0];profileRows.push([updates.length===1?`Profile update for ${u.host}`:`${updates.length} profile updates`,updates.length===1?`${u.name}${u.token?' · community update':''}: review the changes and apply them`:hostList(updates,x=>`${x.name} on ${x.host}`),'Review update',async()=>{for(const [k,e] of profileReviews)if(e.target==='profile-page')profileReviews.delete(k);profilePageMode='update';await openProfile(u.host,u.id,'profile-page',u.token);tab('profile-page');},undefined,updates.map(x=>x.host+' '+x.id+' '+x.token).join()]);} // a new catalogue token redraws the button
  const profiles=rows.filter(r=>r.suggested_profiles?.length);
  if(profiles.length)profileRows.push([`App profiles ready for ${profiles.length} host${profiles.length===1?'':'s'}`,hostList(profiles,r=>r.host),'Review profiles',()=>{profilePageMode='suggestions';tab('profile-page');renderProfilePage();}]);
+ // An app that gets "too large" looks broken to its user: say where, and let the admin decide.
+ const large=decisionActivity.large||[];
+ if(large.length){const b=large[0],many=large.length>1,hosts=[...new Set(large.map(x=>x.host))],word=b.kind==='structured'?'request':'upload';
+  taskRows.push([many?`Large requests blocked at ${large.length} addresses`:`Large ${word} blocked on ${b.host}`,many?`${hostList(hosts,h=>h)} · from your network, larger than the check limit`:`${b.method} ${b.path} · ${requests(b.count)} from ${b.clients>1?`${b.clients} devices`:b.client} · larger than ${b.limit_kb} KiB`,many?'Show requests':'Decide',
+   many?async()=>{clearFilters();possibleOnly='size';resultFilter='blocked';$('group-similar').checked=true;$('events-scope').textContent=`Large requests from your network that the WAF blocked, ${large.length} addresses.`;tab('events');await refreshEvents(true);}:()=>openEvent(b.id,'The blocked request'),undefined,large.map(x=>x.id).join()]);}
+ // Many different attacks of one device at once: one task, decided as a whole.
+ for(const x of (decisionActivity.probes||[]))taskRows.push([`Security test or scan on ${x.host}`,`${x.runs>1?`${x.runs} tests, the newest: `:''}${scanWords(x)} · ${new Date(x.last).toLocaleString('en-GB',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})}`,'Decide',()=>openEvent(x.open_id,'The newest of these requests'),undefined,`${x.open_id} ${x.open} ${x.runs}`]);
  const flagged=decisionActivity.possible;
  if(flagged){const from=flagged===decisionActivity.local?'from your network':'from your network or recurring across clients',line=`${flagged} flagged request${flagged===1?'':'s'} ${from}`;taskRows.push([`${flagged} flagged request${flagged===1?'':'s'}`,capital(from),'Show requests',async()=>{clearFilters();possibleOnly=true;resultFilter='blocked';$('group-similar').checked=true;$('events-scope').textContent=line+'.';tab('events');await refreshEvents(true);}]);}
  const reviews=inventory(config,decisionActivity), due=reviews.filter(r=>r.due).length, soon=reviews.filter(r=>r.soon&&!r.due).length;
@@ -410,11 +421,13 @@ function renderOverviewNow(sum) {
  if(hostsData)renderStatus(sum); // without hosts (first fetch failed) the live refresh retries them below
  $('gap-task').hidden=!gapNeeded(config,strictLimits);if(!$('gap-task').hidden)updateLargeTask();renderTasks();
  const h = sum.history;
- const attacks = c => c.blocked + c.would_block;
+ // Blocked is not attacked: rule hits from your own network and requests only a limit stopped have their own number (as the report sorts them).
+ const own = c => c.own || 0, limited = c => c.limited || 0, flagged = c => c.blocked + c.would_block;
+ const attacks = c => Math.max(0, flagged(c) - own(c) - limited(c)), attacksPassed = c => Math.max(0, c.would_block - (c.own_passed || 0) - (c.limited_passed || 0));
  $('hm-today').textContent = fmt(attacks(h.today));
- $('hm-today-note').textContent = h.usual_days ? `since midnight · usually ${h.usual_day.toFixed(1)} per day (last ${h.usual_days} full day${h.usual_days > 1 ? 's' : ''})` : 'since midnight';
- $('hm-blocked').textContent = fmt(h.h24.blocked); $('hm-blocked-note').textContent = vs(h.h24.blocked, h.prev_h24.blocked);
- $('hm-recorded').textContent = fmt(h.h24.would_block); $('hm-recorded-note').textContent = joined('learning or report only', vs(h.h24.would_block, h.prev_h24.would_block));
+ $('hm-today-note').textContent = joined(attacksPassed(h.today) ? `${fmt(attacksPassed(h.today))} not blocked (learning or report only)` : '', h.usual_days ? `since midnight · usually ${h.usual_day.toFixed(1)} per day (last ${h.usual_days} full day${h.usual_days > 1 ? 's' : ''})` : 'since midnight');
+ $('hm-own').textContent = fmt(own(h.h24)); $('hm-own-note').textContent = joined('flagged by a rule, usually your own apps', vs(own(h.h24), own(h.prev_h24)));
+ $('hm-limited').textContent = fmt(limited(h.h24)); $('hm-limited-note').textContent = joined('too large or too slow, no attack found', vs(limited(h.h24), limited(h.prev_h24)));
  const partial = c => c.error + (c.partial || 0); // same number as the report and the Zoraxy status card
  $('hm-partial').textContent = fmt(partial(h.h24)); $('hm-partial-note').textContent = joined('engine errors, overload, passed partly inspected', vs(partial(h.h24), partial(h.prev_h24)));
  $('hm-p95').textContent = sum.stats.LatencyP95MS ? `Inspection time p95: ${sum.stats.LatencyP95MS.toFixed(2)} ms (last 1,024 requests)` : '';
@@ -436,28 +449,31 @@ function renderOverviewNow(sum) {
  sysTask.hidden=!faults.length;
  if(faults.length){sysTask.querySelector('.task-title').textContent=faults.length===1?faults[0][0]:`${faults.length} system problems`;sysTask.querySelector('.task-detail').textContent=faults.length===1?faults[0][1]:faults.map(f=>f[0]).join(' · ');}
  updateTodo();
- const series = [{name: 'blocked', color: '#3B6FF5'}, {name: 'not blocked', color: '#FBBF0F'}, {name: 'errors', color: '#E02424'}];
- const vals = c => [c.blocked, c.would_block, c.error]; // requests over a limit are no errors: they have their own number above
+ const series = [{name: 'attacks blocked', color: '#3B6FF5'}, {name: 'attacks not blocked', color: '#FBBF0F'}, {name: 'your network', color: '#0EA5A4'}, {name: 'over a limit', color: '#8B5CF6'}, {name: 'errors', color: '#E02424'}];
+ const vals = c => [attacks(c) - attacksPassed(c), attacksPassed(c), own(c), limited(c), c.error];
  // Every number opens the requests it counts (overviewEvents); the event list keeps only the newest ones.
  const ATTACK='blocked,would_block',BAR='blocked,would_block,error';
  // Windows from the server's own buckets (its time zone): today = the last day, 24 h = the 24 hour buckets.
  const end=(list,i)=>i+1<list.length?list[i+1].time:''; // the next bucket's start (exclusive); the running one stays open
  historyBuckets={hours:h.hours.map(p=>p.time),days:h.days.map(p=>p.time)};
- overviewLinks={today:{what:'Attacks today',action:ATTACK,period:'today',count:attacks(h.today)},blocked:{what:'Blocked in the last 24 hours',action:'blocked',period:'24h',count:h.h24.blocked},recorded:{what:'Not blocked in the last 24 hours (learning or report only)',action:'would_block',period:'24h',count:h.h24.would_block},partial:{what:'Not fully inspected in the last 24 hours',action:'error,partial',period:'24h',count:partial(h.h24)}};
- for(const [k,label] of [['today','Attacks today'],['blocked','Blocked in the last 24 hours'],['recorded','Not blocked in the last 24 hours'],['partial','Not fully inspected in the last 24 hours']])$('hm-'+k).setAttribute('aria-label',`${label}: ${$('hm-'+k).textContent}. Show the events`);
- bars($('chart-hours'), h.hours.map(p => ({label: new Date(p.time).toLocaleTimeString(LOCALE, HOUR), time: p.time, values: vals(p)})), series, {every: narrow() ? 6 : 4, label: 'Attacks per hour, last 24 hours', pick: p => showEvents({what: `Attacks and errors ${new Date(p.time).toLocaleString(LOCALE, FULL)} – ${new Date(Date.parse(p.time) + 36e5).toLocaleTimeString(LOCALE, HOUR)}`, action: BAR, period: 'custom', since: p.time, until: end(h.hours, h.hours.findIndex(x => x.time === p.time)), count: p.values.reduce((a, b) => a + b, 0)})});
+ overviewLinks={today:{what:'Attacks from outside today',action:ATTACK,means:'attack',period:'today',count:attacks(h.today)},own:{what:'Flagged from your network in the last 24 hours',action:ATTACK,means:'own',period:'24h',count:own(h.h24)},limited:{what:'Over a limit in the last 24 hours, no attack found',action:ATTACK,means:'limit',period:'24h',count:limited(h.h24)},partial:{what:'Not fully inspected in the last 24 hours',action:'error,partial',period:'24h',count:partial(h.h24)}};
+ for(const [k,label] of [['today','Attacks from outside today'],['own','Flagged from your network in the last 24 hours'],['limited','Over a limit in the last 24 hours'],['partial','Not fully inspected in the last 24 hours']])$('hm-'+k).setAttribute('aria-label',`${label}: ${$('hm-'+k).textContent}. Show the events`);
+ bars($('chart-hours'), h.hours.map(p => ({label: new Date(p.time).toLocaleTimeString(LOCALE, HOUR), time: p.time, values: vals(p)})), series, {every: narrow() ? 6 : 4, label: 'Attacks and other stops per hour, last 24 hours', pick: p => showEvents({what: `Attacks, other stops and errors ${new Date(p.time).toLocaleString(LOCALE, FULL)} – ${new Date(Date.parse(p.time) + 36e5).toLocaleTimeString(LOCALE, HOUR)}`, action: BAR, period: 'custom', since: p.time, until: end(h.hours, h.hours.findIndex(x => x.time === p.time)), count: p.values.reduce((a, b) => a + b, 0)})});
  const count = (n, one, many) => `${fmt(n)} ${n === 1 ? one : many}`;
- $('hours-sub').textContent = `Last 24 hours · ${count(h.h24.blocked + h.h24.would_block, 'attack', 'attacks')} · ${count(h.h24.allowed, 'clean request', 'clean requests')}`;
- bars($('chart-days'), h.days.map(p => ({label: new Date(p.time).toLocaleDateString(LOCALE, DAY), time: p.time, values: vals(p)})), series, {every: narrow() ? 7 : 5, label: 'Attacks per day, last 30 days', pick: p => showEvents({what: `Attacks and errors on ${new Date(p.time).toLocaleDateString(LOCALE, DATE)}`, action: BAR, period: 'custom', since: p.time, until: end(h.days, h.days.findIndex(x => x.time === p.time)), count: p.values.reduce((a, b) => a + b, 0)})});
- $('days-sub').textContent = h.since ? `Last 30 days · ${count(h.days.reduce((a, p) => a + p.blocked + p.would_block, 0), 'attack', 'attacks')}` : 'Last 30 days';
+ // An older version counted everything together; what the event log no longer holds stays that way.
+ const mixed = t => t ? ` · before ${new Date(t).toLocaleDateString(LOCALE, DAY)} your network and limits are counted too` : '';
+ $('hours-sub').textContent = `Last 24 hours · ${count(attacks(h.h24), 'attack from outside', 'attacks from outside')} · ${count(h.h24.allowed, 'clean request', 'clean requests')}`;
+ bars($('chart-days'), h.days.map(p => ({label: new Date(p.time).toLocaleDateString(LOCALE, DAY), time: p.time, values: vals(p)})), series, {every: narrow() ? 7 : 5, label: 'Attacks and other stops per day, last 30 days', pick: p => showEvents({what: `Attacks, other stops and errors on ${new Date(p.time).toLocaleDateString(LOCALE, DATE)}`, action: BAR, period: 'custom', since: p.time, until: end(h.days, h.days.findIndex(x => x.time === p.time)), count: p.values.reduce((a, b) => a + b, 0)})});
+ $('days-sub').textContent = h.since ? `Last 30 days · ${count(h.days.reduce((a, p) => a + attacks(p), 0), 'attack from outside', 'attacks from outside')}${mixed(h.mixed_until)}` : 'Last 30 days';
  // Rankings cover a named period (daily counts), never "the latest N events".
- const rk = sum.ranking, total = rk.attacks, none = `No attacks ${sum.period === 'today' ? 'today' : 'in this period'}`;
+ const rk = sum.ranking, total = rk.attacks, none = `No attacks from outside ${sum.period === 'today' ? 'today' : 'in this period'}`;
  document.querySelectorAll('[data-period]').forEach(b => b.classList.toggle('active', b.dataset.period === sum.period));
  // A report covers closed periods; for today it shows the last 7 days and says so.
  $('report-open').textContent = sum.period === 'today' ? 'Printable report (last 7 days)' : 'Printable report';
  const since = rk.since && Date.parse(rk.since) > Date.parse(rk.from) ? `on record since ${new Date(rk.since).toLocaleDateString(LOCALE, DATE)}` : '';
- $('period-sub').textContent = joined(PERIOD[sum.period], total ? `${fmt(total)} attack${total === 1 ? '' : 's'} from ${rk.more_ips ? 'more than ' : ''}${ips({ips: rk.distinct_ips})}` : '', since);
- const inPeriod = (what, f, r) => showEvents({...f, what: `${what} · ${PERIOD[sum.period]}`, action: ATTACK, attacks: true, period: sum.period, count: r.count}); // as the rankings count (no capacity events); the period runs until now
+ $('period-sub').textContent = joined(PERIOD[sum.period], total ? `${fmt(total)} attack${total === 1 ? '' : 's'} from outside, by ${rk.more_ips ? 'more than ' : ''}${ips({ips: rk.distinct_ips})}` : '', since);
+ $('period-sub').textContent += mixed(rk.mixed_until);
+ const inPeriod = (what, f, r) => showEvents({...f, what: `${what} · ${PERIOD[sum.period]}`, action: ATTACK, means: 'attack', period: sum.period, count: r.count}); // as the rankings count; the period runs until now
  const eventsLink = (title, go) => { const a = el('a', 'Events ›', 'linkish rank-action'); a.href = '#events'; a.title = title; a.addEventListener('click', e => { e.preventDefault(); go(); }); return a; };
  categoryChoices(rk.categories.map(c => c.key));
  donut($('chart-categories'), rk.categories.map(c => ({key: c.key, label: `${c.key} · ${ips(c)}`, value: c.count})), {label: 'Attack types', empty: none, pick: it => inPeriod(it.key, {category: it.key}, {count: it.value})});
@@ -490,34 +506,18 @@ function renderPolicies() {
 function ruleEditors(row){
   const links=(...nodes)=>{const box=el('div','','exception-editor-links');box.append(...nodes);return box;};
   if(row.address||row.method||row.profile){const open=async focus=>{if(!await fillHostForm(row.host,config.hosts[row.host]))return;if(row.profile)return openProfile(row.host,row.profile,'host-profile-review');$('host-advanced').open=true;if(row.address){limitUI.openDraft(row.items[0]);if(focus)$('budget-expiry').focus();}else $('host-methods').focus();};const edit=hostLink('Edit exception ›','#host-page',()=>open(false));return links(...(row.address?[hostLink('Change review date ›','#budget-expiry',()=>open(true))]:[]),edit);}
-  const ex=row.items[0],g={ex,items:row.items,rules:row.items.map(x=>x.rule_id)},n=g.items.length;
+  const ex=row.items[0],n=row.items.length;
   const what = ex.all_rules ? `field ${ex.argument}` : n === 1 ? `rule ${ex.rule_id}` : `${n} rules`;
 
-  // One rule: edit everything. A group (profile line, several rules, a field): set its expiry as a whole.
-  // A single rule that is due gets the short way to a new date as well.
-  const group = ex.all_rules || n > 1, state = expiryState(g.items);
+  // One rule: edit everything. A group (several rules, a field): one review date for the whole line.
+  const group = ex.all_rules || n > 1;
   const dateLabel=ex.no_expiry?'Set review date ›':'Change review date ›';
-  const expiry=()=>capabilities.rule_exclusions?hostLink(dateLabel,'#expiry-editor',()=>openExpiry(g,n>1&&!ex.all_rules?`the exceptions for ${n} rules`:`the exception for ${what}`)):el('span','Review date cannot be changed with this engine.');
-  const edits=capabilities.rule_exclusions?row.items.map(i=>hostLink(group?`Edit exception for rule ${i.rule_id} ›`:'Edit exception ›','#exception-editor',()=>draft(i,i.id))):[el('span','Exception cannot be changed with this engine.')];
+  const expiry=()=>capabilities.rule_exclusions?hostLink(dateLabel,'#exception-wizard',()=>wizard.dates({items:row.items,what:`${n>1&&!ex.all_rules?'the exceptions':'the exception'} for ${what} on ${ex.host}`,about:`${row.text} ${row.review}.`,suggested:row.suggestion==='Suggested: Extend'},exceptionsHome(row.key))):el('span','Review date cannot be changed with this engine.');
+  const edits=capabilities.rule_exclusions?ex.all_rules?[]:row.items.map(i=>hostLink(group?`Edit exception for rule ${i.rule_id} ›`:'Edit exception ›','#exception-wizard',()=>wizard.edit(i,exceptionsHome(row.key)))):[el('span','Exception cannot be changed with this engine.')];
   return links(expiry(),...edits);
 }
 // ---- expiry of exceptions ----
-const DAY_MS = 86400000, warnDays = () => (config.alerts && config.alerts.exception_expiry_days) || 14;
-// A row has one expiry (rows are grouped by it): never, expired, soon, or a date.
-function expiryState(items) {
- if (items[0].no_expiry) return {never: true};
- const at = Math.min(...items.map(e => Date.parse(e.expires_at))), left = at - Date.now();
- return {at, expired: left <= 0, soon: left > 0 && left <= warnDays() * DAY_MS, days: Math.ceil(left / DAY_MS)};
-}
-function expiryCell(items, created) {
- const s = expiryState(items), day = t => new Date(t).toLocaleDateString(LOCALE, DATE);
- // Two lines: the date (or "Never"), and what it means now.
- if (s.never) return stack(el('div', 'Never', 'nowrap'), el('div', `created ${day(created)}`, 'expiry-state muted'));
- // Red where the rule checks again; amber where the exception still applies and waits for review.
- if (s.expired) { const keep = config.expired_exceptions === 'keep', cls = keep ? 'warn-text' : 'due-text'; return stack(el('div', day(s.at), 'nowrap ' + cls), el('div', keep ? 'expired, still applies' : 'expired, not applied', 'expiry-state ' + cls)); }
- if (s.soon) return stack(el('div', day(s.at), 'nowrap warn-text'), el('div', s.days <= 1 ? 'expires within a day' : `expires in ${s.days} days`, 'expiry-state warn-text'));
- return el('div', day(s.at), 'nowrap');
-}
+const DAY_MS = 86400000;
 // One line above the list: what is due, and what an expired exception does.
 // The counts follow the page: all hosts on the overview, one host on its page.
 function renderExceptionPolicy(host = '') {
@@ -529,36 +529,6 @@ function renderExceptionPolicy(host = '') {
 
  renderExpiredNote(); // its count follows the list
 }
-let expiryGroup = null; // {ids, what} of the row whose expiry is being set
-function openExpiry(g, what) {
- const ex = g.ex, s = expiryState(g.items);
- closeExceptionEditor(); expiryGroup = {ids: new Set(g.items.map(e => e.id)), what: `${what} on ${ex.host}`, from: document.activeElement, allRules: !!ex.all_rules, host: ex.host};
- $('expiry-title').textContent = `Expiry of ${what} on ${ex.host}`;
- $('expiry-never').checked = false; $('expiry-date').value = localDate(Date.now() + 365 * DAY_MS); // a date is what both buttons are for: one year from today, like a new exception
- renderExpiryScope(); $('expiry-editor').hidden = false; $('expiry-editor').scrollIntoView({block: 'nearest'}); $('expiry-date').focus();
-}
-// Closing returns the keyboard to where the editor was opened from, if that button is still there.
-function closeExpiry() { const from = expiryGroup && expiryGroup.from; expiryGroup = null; $('expiry-editor').hidden = true; if (from && from.isConnected) from.focus(); }
-function renderExpiryScope() {
- if (!expiryGroup) return;
- const never = $('expiry-never').checked, d = new Date(val('expiry-date')); $('expiry-date').disabled = never;
- $('expiry-scope').textContent = never ? `Saving keeps ${expiryGroup.what} without an expiry date.` + (expiryGroup.allRules ? ` No rule inspects this field. With a date you are reminded once a year to check that the service behind ${expiryGroup.host} still only compares this value and never interprets it.` : '')
-  : isNaN(d) ? 'Choose a date, or tick "Never expires".' : `Saving keeps ${expiryGroup.what} until ${d.toLocaleDateString(LOCALE, DATE)}.`;
-}
-$('expiry-date').addEventListener('input', renderExpiryScope); $('expiry-never').addEventListener('change', renderExpiryScope);
-$('expiry-cancel').addEventListener('click', closeExpiry);
-$('expiry-editor').addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.matches('input')) { e.preventDefault(); $('expiry-save').click(); } else if (e.key === 'Escape') closeExpiry(); });
-$('expiry-save').addEventListener('click', async () => {
- try {
-  const never = $('expiry-never').checked, d = new Date(val('expiry-date')), {ids, what} = expiryGroup;
-  if (!never && isNaN(d)) throw new Error('Choose an expiry date, or tick "Never expires".');
-  if (!never && d <= new Date()) throw new Error('The expiry must be in the future.');
-  // Someone else may have removed the line meanwhile: say so instead of "Saved".
-  await save(c => { let n = 0; for (const e of c.exceptions) if (ids.has(e.id)) { n++; if (never) { delete e.expires_at; e.no_expiry = true; } else { e.expires_at = d.toISOString(); delete e.no_expiry; } } if (!n) throw new Error('This exception no longer exists. Close this and check the list.'); },
-   never ? `Saved: ${what} without an expiry date.` : `Saved: ${what} until ${d.toLocaleDateString(LOCALE, DATE)}.`);
-  closeExpiry();
- } catch (e) { notice(e.message, true, null, $('expiry-scope')); }
-});
 function renderExpiredNote() {
  // Switching acts at once on exceptions that are already past their date: say how many before saving.
  const pick = val('expired-exceptions'), n = config && pick !== config.expired_exceptions ? config.exceptions.concat(config.path_budgets||[]).filter(e=>Date.parse(e.expires_at)<=Date.now()).length : 0;
@@ -620,7 +590,7 @@ async function save(mutate, message, strictRevision = false, writingHost = '', r
  document.querySelectorAll('button[type="submit"]').forEach(b=>b.disabled=true);
  const base=clone(), mine=clone();let undo=null;
  const put=async c=>{const retention=JSON.stringify(config.events)!==JSON.stringify(c.events),revision=c.revision;config=await api('api/config',{method:'PUT',body:JSON.stringify(c)},r=>{result.restorable=r.headers.get('X-WAF-Undo-Available')==='true';});const saved=result.revision=config.revision;
-  if(!result.cardReceipt&&result.restorable&&saved===revision+1)undo={label:'Undo',fn:async()=>{await api('api/changes/revert',{method:'POST',body:JSON.stringify({revision,undo_revision:saved})});closeHostEditor();await load();notice('Settings restored.');}};
+  if(!result.cardReceipt&&result.restorable&&saved===revision+1)result.undo=undo={label:'Undo',fn:async()=>{await api('api/changes/revert',{method:'POST',body:JSON.stringify({revision,undo_revision:saved})});closeHostEditor();await load();notice('Settings restored.');}};
   return retention;};
  try {
   const route=aliasRoute(writingHost);
@@ -711,7 +681,7 @@ function describe(c) {
   try{const a=entries(from),b=entries(to),lines=[];for(const id of new Set([...a.keys(),...b.keys()])){const old=a.get(id),next=b.get(id);if(JSON.stringify(old)===JSON.stringify(next))continue;const p=next||old,effects=[];
    for(const [key,name] of [['upload_oversize','large uploads'],['structured_oversize','large form and app data']])if(p[key])effects.push(name+(p[key]==='prefix'?' let through':' rejected'));
    if(p.body_max_fields||p.url_max_fields)effects.push(`field limit ${p.body_max_fields||p.url_max_fields}`);if(p.url_field_overflow)effects.push(`extra URL fields: ${p.url_field_overflow==='block'?'reject':'check the first fields'}`);if(p.field_overflow)effects.push(`extra form and app fields: ${p.field_overflow==='block_notify'?'reject and report':'check first fields, report'}`);
-   lines.push(`Address setting ${!old?'added':!next?'removed':'changed'} on ${p.host}: ${p.method} ${p.path.replaceAll('{id}','<any ID>')}${effects.length?' — '+effects.join(', '):''}`);
+   lines.push(`Address setting ${!old?'added':!next?'removed':'changed'} on ${p.host}: ${p.method} ${p.path.replaceAll('{id}','<any ID>').replaceAll('{any}','<any name>')}${effects.length?' — '+effects.join(', '):''}`);
   }return lines.join('\n');}catch{return 'Address settings changed.';}
  }
  if (['learning.activated_at', 'revision', 'schema_version', 'hosts', 'alerts'].includes(f)) return '';
@@ -859,8 +829,8 @@ async function leaveHostPage(){
 }
 $('host-decisions').onclick=async e=>{e.preventDefault();if(await leaveHostPage())openFindings(val('host-key'),true);};
 $('host-exceptions').onclick=async e=>{e.preventDefault();if(await leaveHostPage()){tab('exceptions');listUI.view('',val('host-key'));}};
-// The list under the editor shows only this host's exceptions, like "Exceptions for this host".
-$('host-add-exception').onclick=async e=>{e.preventDefault();const host=val('host-key').trim().toLowerCase();if(await leaveHostPage()){draft({host});listUI.view('',host);}};
+// Starts with this host's blocked requests and comes back to this page.
+$('host-add-exception').onclick=async e=>{e.preventDefault();const host=val('host-key').trim().toLowerCase();if(await leaveHostPage())wizard.start({host,from:hostHome(host)});};
 function closeHostEditor() { $('host-advanced').open=false; $('host-editor').hidden = true; $('host-add').hidden = !!hostsData?.routes.loaded; $('host-key').readOnly = false; if(!$('host-page').hidden)tab('hosts'); }
 $('host-cancel').onclick=async e=>{e.preventDefault();if((Object.keys(changedHostValues(hostValues())).length||limitUI.hasDraft?.())&&!await ask('Discard the changes on the open host page?','Discard changes',true))return;closeHostEditor();};
 $('host-add').addEventListener('click', () => fillHostForm('', null));
@@ -877,97 +847,49 @@ onForm('host-form',async()=>{const key=val('host-key').trim().toLowerCase(), h=h
   if(Object.keys(fields).length){const next={mode:'inherit',...c.hosts[key],...fields};if(Object.entries(next).some(([k,v])=>k==='mode'?v&&v!=='inherit':Array.isArray(v)?v.length:!!v))c.hosts[key]=next;else delete c.hosts[key];}
  },aliasRoute(key)?`Saved settings for ${key}.`:`Saved ${key}: ${h.mode==='inherit'?'default mode':MODE_LABEL[h.mode]}, ${methodsLabel(h.methods)}.`,false,Object.keys(changes).some(k=>k!=='failure')?key:'',{onSaved:()=>{hostBaseline={...hostBaseline,...h};}}).then(async fresh=>{if(!fresh)return;await refreshHostFields(key);$('host-form-title').textContent=key;$('host-key').readOnly=true;fillProfileSelect();});});
 $('host-methods').addEventListener('change',()=>{$('host-methods-custom-field').hidden=val('host-methods')!=='custom';});
-// ---- exception editor ----
-let draftFinding = null, draftRules = [], draftFrom = ''; // finding {host, key}; rules when several flag the request; tab the draft came from
-function draft(ex, id = '', rules = [], evidence = '', finding = null) {
- const from = document.querySelector('.tab:not([hidden])')?.id || '';
- closeExpiry(); exceptionID = id; draftFinding = finding; draftRules = rules.length >= 2 ? rules : []; draftFrom = from === 'exceptions' ? '' : from; tab('exceptions');
- $('exception-editor').hidden = false; $('exception-add').hidden = true;
- $('exception-community').replaceChildren(...(id?[communityUI.badge([id])]:[]));
- $('exception-cancel').textContent = finding ? 'Cancel, back to the decision' : draftFrom === 'events' ? 'Cancel, back to the events' : 'Cancel';
- for (const [input, field] of Object.entries({'exception-rule': 'rule_id', 'exception-host': 'host', 'exception-method': 'method', 'exception-path': 'path', 'exception-argument': 'argument', 'exception-reason': 'reason'})) $(input).value = ex[field] || '';
- // Several rules: one checkbox each, all ticked; each exception keeps its rule's parameter.
- const multi = draftRules.length > 0, list = $('exception-rule-list'); list.replaceChildren();
- $('exception-rules').hidden = !multi; $('exception-rule-field').hidden = multi; $('exception-argument-field').hidden = multi; $('exception-rule').required = !multi;
- const allWhole = draftRules.every(r => !r.argument);
- for (const r of draftRules) { const l = el('label', '', 'rule-check'); const c = document.createElement('input'); c.type = 'checkbox'; c.checked = !!r.argument || allWhole; c.value = String(draftRules.indexOf(r)); l.append(c, ` ${r.id} ${r.message || ''} · `, el('strong', r.argument ? 'parameter ' + r.argument : 'whole request')); list.append(l); }
- $('exception-title').textContent = id ? `Edit exception for rule ${ex.rule_id}` : multi ? `New exceptions: ${draftRules.length} rules flag this request (not saved yet)` : 'New exception (not saved yet)';
- $('exception-editor').querySelector('button[type="submit"]').textContent = multi ? 'Save exceptions' : 'Save exception';
- $('exception-evidence').hidden = !evidence; $('exception-evidence').textContent = evidence;
- let help=$('exception-rule-help');if(!help){help=el('div');help.id='exception-rule-help';$('exception-evidence').after(help)}
- const source=resolveFinding(hostsData?.hosts,ex,finding);
- const helpFinding=findingInput(source||{host:ex.host,method:ex.method,path:ex.path,rules:rules.length?rules:ex.rule_id?[{id:ex.rule_id,argument:ex.argument}]:[]},ex.host);
- help.replaceChildren(helpForFinding(helpFinding,helpFinding.host));help.hidden=!helpFinding.rules?.length;
- $('exception-editor').querySelector('button[type="submit"]').classList.toggle('primary',assessFinding(helpFinding,ruleFacts).primary==='exception');
- $('exception-never').checked = !!ex.no_expiry; $('exception-expiry').value = localDate(ex.expires_at || Date.now() + 365 * DAY_MS);
- renderExceptionScope();
- $('exception-editor').scrollIntoView({block: 'nearest'}); $('exception-reason').focus();
-}
-// One sentence above Save: exactly what stops being checked, and until when.
-function renderExceptionScope() {
- const out = $('exception-scope'), never = $('exception-never').checked, exp = new Date(val('exception-expiry')), where = `${val('exception-method').trim().toUpperCase() || 'any method'} ${val('exception-host').trim() || '(host)'}${val('exception-path') || ''}`;
- $('exception-expiry').disabled = never; // a disabled field is neither required nor sent
- const keeps = config.expired_exceptions === 'keep';
- const until = never ? ', with no expiry date' : isNaN(exp) ? '' : keeps ? `, to be reviewed by ${exp.toLocaleDateString(LOCALE, DATE)}` : ` until ${exp.toLocaleDateString(LOCALE, DATE)}`;
- let groups;
- if (draftRules.length) {
-  const picked = new Set([...$('exception-rule-list').querySelectorAll('input:checked')].map(c => draftRules[Number(c.value)])), by = new Map();
-  for (const r of draftRules) if (picked.has(r)) { const k = r.argument || ''; by.set(k, [...(by.get(k) || []), r.id]); }
-  groups = [...by].map(([a, ids]) => `${a ? 'in parameter ' + a : 'on the whole request'}: ${ids.join(', ')}`);
-  if (draftRules.some(r => picked.has(r) && !r.argument && Number(r.id)===920420)) groups.push('any content-type label; the content itself must be empty, JSON or form data and is still checked');
-  const kept = draftRules.filter(r => !picked.has(r)).map(r => r.id);
-  if (kept.length) groups.push(`still checked: ${kept.join(', ')}${draftFinding ? ' (the decision stays open)' : ''}`);
-  if (picked.size === 0) groups = [];
- } else groups = val('exception-rule') ? [`${val('exception-argument').trim() ? 'in parameter ' + val('exception-argument').trim() : 'on the whole request'}: ${val('exception-rule')}`] : [];
- const one = draftRules.length ? $('exception-rule-list').querySelectorAll('input:checked').length === 1 : true;
- const after = never || isNaN(exp) ? '' : keeps ? ' Past that date the exception keeps applying and is marked for review.' : ' After that date the rule checks again.';
- out.textContent = groups.length ? `Saving stops ${one ? 'this rule' : 'these rules'} from checking ${where}${until}. ${groups.map(g => g[0].toUpperCase() + g.slice(1)).join('. ')}.${after}`
-  : draftRules.length ? 'Tick at least one rule.' : 'Enter a rule ID to see what this exception stops checking.';
- // The field limit is not a check of a value: say what passes instead.
- const pickedIds = draftRules.length ? [...$('exception-rule-list').querySelectorAll('input:checked')].map(c => Number(draftRules[Number(c.value)].id)) : val('exception-rule') ? [Number(val('exception-rule'))] : [];
- if (pickedIds.length && pickedIds.every(i => FIELD_LIMIT_RULES.includes(i)))
-  out.textContent = `Saving disables field-overflow rejection ${pickedIds.includes(200004) ? 'in the URL or body' : 'in the body'} on ${where}${until}. It does not raise the inspection budget (${effectiveFields(config, val('exception-host').trim()).limit} fields per source); other rules and body limits still apply.` + (never || isNaN(exp) ? '' : keeps ? ' Past that date the exception keeps applying and is marked for review.' : ' After expiry the selected field-overflow policy applies again.');
- const savedScope=config.exceptions.find(e=>e.id===exceptionID);
- if(savedScope?.exact_host)out.textContent+=' This exception applies only to the named host.';
- else if (!savedScope?.source) out.textContent += ' Manual scope also matches the Zoraxy route ID and its aliases; profile exceptions stay exact-host.';
-}
-$('exception-form').addEventListener('input', renderExceptionScope); $('exception-form').addEventListener('change', renderExceptionScope);
-function closeExceptionEditor() { exceptionID = ''; draftFinding = null; draftRules = []; draftFrom = ''; $('exception-form').reset(); $('exception-editor').hidden = true; $('exception-add').hidden = !capabilities.rule_exclusions; }
-// Cancel goes back to where the draft was opened (a finding, the events).
-$('exception-cancel').addEventListener('click', () => {
- const f = draftFinding, from = draftFrom; closeExceptionEditor();
- if (f) { findingsHost = f.host; tab('learning'); renderLearning(); } else if (from === 'events') tab('events');
-});
-$('exception-add').addEventListener('click',e=>{e.preventDefault();draft({});});
-$('manual-exception').addEventListener('click',()=>draft({}));
-
+// ---- adding and editing exceptions ----
 const newID = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
-onForm('exception-form',async()=>{
- const previous=config.exceptions.find(e=>e.id===exceptionID);const now=new Date();
- if(!$('exception-never').checked&&isNaN(new Date(val('exception-expiry'))))throw new Error('Choose an expiry date, or tick "Never expires".');
- const base={...(previous?.exact_host ? {exact_host:true,path_syntax:2} : {}),...(previous?.protocol ? {protocol:previous.protocol} : {}),...(previous?.source ? {source:previous.source} : {}),host:val('exception-host').trim(),method:val('exception-method'),path:val('exception-path'),reason:val('exception-reason'),created_at:previous?.created_at||now.toISOString(),...($('exception-never').checked?{no_expiry:true}:{expires_at:new Date(val('exception-expiry')).toISOString()})};
- if(!base.no_expiry&&new Date(base.expires_at)<=now)throw new Error('The expiry must be in the future. Choose a later date, or tick "Never expires".');if(!base.path||(!(base.path.endsWith('*')&&base.path.indexOf('*')===base.path.lastIndexOf('*'))&&base.path.split('/').some(s=>s.includes('*')&&s!=='*')))throw new Error('Use * for one path segment; a final * keeps prefix matching.');
- let list;
- if (draftRules.length) {
-  const picked = new Set([...$('exception-rule-list').querySelectorAll('input:checked')].map(c => draftRules[Number(c.value)]));
-  if (!picked.size) throw new Error('Tick at least one rule.');
-  list = draftRules.filter(r => picked.has(r)).map(r => ({...base, id: newID(), rule_id: Number(r.id), argument: r.argument || '', ...(!r.argument && Number(r.id)===920420 ? {protocol:'body-form'} : {})}));
- } else list = [{...base, id: exceptionID || newID(), rule_id: num('exception-rule'), argument: val('exception-argument')}];
- const finding = draftFinding;
- const done = list.length === 1 ? `Exception for rule ${list[0].rule_id} on ${base.host} saved.` : `${list.length} exceptions for ${base.host} ${base.path} saved.`;
- const fresh = await save(c=>{const ids=new Set(list.map(e=>e.id));c.exceptions=c.exceptions.filter(e=>!ids.has(e.id));c.exceptions.push(...list);}, done);
- closeExceptionEditor(); if (!finding) listUI.reveal(base.host);
+// Back to the list as it was left: same host, same place, and the keyboard on the line it came from.
+const exceptionsHome = key => { const y = scrollY, label = document.activeElement?.textContent; return {label: listUI.host() || 'Exceptions', go: () => {
+ tab('exceptions'); listUI.render(); 
+ const links = key ? [...([...document.querySelectorAll('#exception-list tr[data-key]')].find(r => r.dataset.key === key)?.querySelectorAll('.exception-editor-links a') || [])] : [$('exception-add')];
+ (links.find(a => a.textContent === label) || links[0])?.focus({preventScroll: true}); scrollTo({top: y}); }}; };
+const hostHome = host => ({label: host, go: () => fillHostForm(host, config.hosts[host])});
+const decisionHome = host => ({label: 'Decision', go: () => { findingsHost = host; tab('learning'); renderLearning(); }});
+const wizard = initExceptionWizard({api, el, button, ask, notice, tab, newID, getConfig: () => config, getHosts: () => hostsData, getFacts: () => ruleFacts, commit: saveExceptions, commitDates: saveReviewDate, refreshConfig,
+ strictness: host => capabilities?.paranoia_levels ? config.hosts[host]?.paranoia_level || parentSettings(host).paranoia_level || config.coraza.paranoia_level : 0,
+ fieldLimit: host => effectiveFields(config, host).limit, badge: ids => communityUI.badge(ids),
+ help: (ex, rules, finding) => {
+  const source = resolveFinding(hostsData?.hosts, ex, finding), f = findingInput(source || {host: ex.host, method: ex.method, path: ex.path, rules: rules.map(r => ({id: r.rule_id, argument: r.argument}))}, ex.host);
+  return {node: helpForFinding(f, f.host), primary: assessFinding(f, ruleFacts).primary === 'exception'};
+ }});
+$('exception-add').addEventListener('click', () => wizard.start({host: listUI.host(), from: exceptionsHome()}));
+// Saves what the wizard collected and goes where the result shows. closeWizard drops the entries: they are saved.
+async function saveExceptions(list, finding, closeWizard) {
+ const base = list[0], done = list.length === 1 ? `Exception for rule ${base.rule_id} on ${base.host} saved.` : `${list.length} exceptions for ${base.host} ${base.path} saved.`;
+ const fresh = await save(c => { const ids = new Set(list.map(e => e.id)); c.exceptions = c.exceptions.filter(e => !ids.has(e.id)); c.exceptions.push(...list); }, done);
+ closeWizard();
+ const heading = document.querySelector('#exceptions > .page-head');
+ if (!finding || !fresh) { tab('exceptions'); listUI.reveal(base.host); }
  // Saved, but the page could not reload: say so where it stays visible, and claim nothing about the finding.
- if (!fresh) { notice(`${done} The page could not refresh: reload it to see the current state${finding ? ' of the decision' : ''}.`, true, null, document.querySelector('#exceptions > h2')); return; }
+ if (!fresh) { notice(`${done} The page could not refresh: reload it to see the current state${finding ? ' of the decision' : ''}.`, true, null, heading); return; }
  const sharing = await communityUI.saved(list.map(e => e.id));
  const viewSharing = {label:'View', fn:async () => { tab('community'); await communityUI.refresh(); }};
- if (!finding) { notice(done + ' ' + sharing, false, viewSharing, document.querySelector('#exceptions > h2')); return; }
+ if (!finding) { notice(done + ' ' + sharing, false, viewSharing, heading); return; }
  // State of the finding as the plugin reports it now, not as the tick boxes suggest.
  const f = ((hostsData.hosts.find(r => r.host === finding.host) || {findings: []}).findings).find(x => x.key === finding.key);
  const still = f ? [...new Set(f.rules.filter((x, i) => !f.rule_resolved[i]).map(x => x.id))] : [];
  findingsHost = finding.host; tab('learning'); renderLearning(); // the filter stays as the admin set it
  notice((!f || f.status === 'resolved' || !still.length ? `${done} The decision on ${finding.host} is complete.` : `${done} The decision stays open: ${still.join(', ')} still flag${still.length === 1 ? 's' : ''} it.`) + ' ' + sharing, false, viewSharing, $('learn-intro'));
-});
+}
+// One review date, or none, for all exceptions of a line.
+async function saveReviewDate({items, what}, until, closeWizard) {
+ const ids = new Set(items.map(e => e.id)), result = {}, done = until.no_expiry ? `Saved: ${what} without a review date.` : `Saved: review date of ${what} is ${new Date(until.expires_at).toLocaleDateString(LOCALE, DATE)}.`;
+ // Someone else may have removed the line meanwhile: say so instead of "Saved".
+ const fresh = await save(c => { const list = c.exceptions.filter(e => ids.has(e.id)); if (list.length < ids.size) throw new Error('This line was changed meanwhile. Go back and check the list.'); for (const e of list) { delete e.expires_at; delete e.no_expiry; Object.assign(e, until); } }, done, false, '', result);
+ closeWizard(); tab('exceptions'); listUI.reveal(items[0].host);
+ notice(done + (fresh ? '' : ' The page could not refresh: reload it to see the current state.'), !fresh, fresh ? result.undo : null, document.querySelector('#exceptions > .page-head'));
+}
 // Overview → Events: the requests a number counts (result, attack type, first
 // rule, host, IP, period). The counts go back further than the stored events.
 let overviewLinks={};
@@ -982,7 +904,7 @@ function showEvents(f){
  if(f.category)selectOption('filter-category',f.category);
  setPeriod(f.period||'',f.since,f.until);
  resultFilter=f.action||'';
- overviewScope={inputs:filterValues(),scanners:$('hide-scanners').checked,what:f.what,count:f.count,action:resultFilter,attacks:!!f.attacks};
+ overviewScope={inputs:filterValues(),scanners:$('hide-scanners').checked,what:f.what,count:f.count,action:resultFilter,means:f.means||''};
  tab('events');refreshEvents(true).catch(e=>notice(e.message,true));
 }
 // The overview number's scope holds while every filter is as the link set it.
@@ -1018,10 +940,10 @@ function periodBounds(p=val('filter-period')){
  return {};
 }
 
-for(const k of ['today','blocked','recorded','partial'])$('hm-'+k).addEventListener('click',e=>{e.preventDefault();if(overviewLinks[k])showEvents(overviewLinks[k]);});
+for(const k of ['today','own','limited','partial'])$('hm-'+k).addEventListener('click',e=>{e.preventDefault();if(overviewLinks[k])showEvents(overviewLinks[k]);});
 // Apply a changed filter immediately; polls retain the applied query.
 let appliedQuery = 'limit=200&action=blocked', resultFilter = 'blocked', findingFilter = null;
-function query() {const q=new URLSearchParams({limit:'200'});if(resultFilter)q.set('action',resultFilter);for(const [id,key] of Object.entries({'filter-host':'host','filter-rule':ruleFirst?'first_rule':'rule_id','filter-ip':'client_ip','filter-text':'text','filter-category':'category'}))if(val(id))q.set(key,val(id).trim());const id=eventIDInput();if(id)q.set('id',id);const b=periodBounds();if(b.since)q.set('since',b.since);if(b.before)q.set('before',b.before);if($('hide-scanners').checked&&!findingFilter?.id&&!findingFilter?.window)q.set('hide_scanners','1');if(overviewScope?.attacks&&overviewHolds())q.set('attacks','1');if(findingFilter?.id){q.set('id',findingFilter.id);return q.toString();}if(findingFilter){if(findingFilter.stored_count>0){q.set('limit',String(Math.min(10000,findingFilter.stored_count)));q.set('since',findingFilter.first_seen);q.set('until',findingFilter.last_seen);}else if(findingFilter.window){if(findingFilter.first_seen)q.set('since',findingFilter.first_seen);if(findingFilter.last_seen)q.set('until',findingFilter.last_seen);}if(findingFilter.method)q.set('method',findingFilter.method);if(findingFilter.path)q.set('path_pattern',findingFilter.path);if(findingFilter.attacks)q.set('attacks','1');if(findingFilter.category)q.set('category',findingFilter.category);if(findingFilter.first_rule)q.set('first_rule',findingFilter.first_rule);if(findingFilter.limit_kind)q.set('limit_kind',findingFilter.limit_kind);else if(findingFilter.rules?.length||!findingFilter.window)q.set('rule_ids',(findingFilter.rules||[]).join(','));}return q.toString();}
+function query() {const q=new URLSearchParams({limit:'200'});if(resultFilter)q.set('action',resultFilter);for(const [id,key] of Object.entries({'filter-host':'host','filter-rule':ruleFirst?'first_rule':'rule_id','filter-ip':'client_ip','filter-text':'text','filter-category':'category'}))if(val(id))q.set(key,val(id).trim());const id=eventIDInput();if(id)q.set('id',id);const b=periodBounds();if(b.since)q.set('since',b.since);if(b.before)q.set('before',b.before);if($('hide-scanners').checked&&!findingFilter?.id&&!findingFilter?.window)q.set('hide_scanners','1');if(overviewScope?.means&&overviewHolds())q.set('means',overviewScope.means);if(findingFilter?.id){q.set('id',findingFilter.id);return q.toString();}if(findingFilter){if(findingFilter.stored_count>0){q.set('limit',String(Math.min(10000,findingFilter.stored_count)));q.set('since',findingFilter.first_seen);q.set('until',findingFilter.last_seen);}else if(findingFilter.window){if(findingFilter.first_seen)q.set('since',findingFilter.first_seen);if(findingFilter.last_seen)q.set('until',findingFilter.last_seen);}if(findingFilter.method)q.set('method',findingFilter.method);if(findingFilter.path)q.set('path_pattern',findingFilter.path);if(findingFilter.attacks)q.set('attacks','1');if(findingFilter.category)q.set('category',findingFilter.category);if(findingFilter.first_rule)q.set('first_rule',findingFilter.first_rule);if(findingFilter.limit_kind)q.set('limit_kind',findingFilter.limit_kind);else if(findingFilter.rules?.length||!findingFilter.window)q.set('rule_ids',(findingFilter.rules||[]).join(','));}return q.toString();}
 // The Rule field: from a ranking link it holds the first detection rule (as
 // the ranking counts); typed by hand it finds the rule anywhere in a request.
 let ruleFirst=false;
@@ -1034,16 +956,16 @@ async function suggestions(ev,card,technical) {
  const kind=addressKind(ev),n=ev.field_budget?.n;
  const address=kind?{kind,host:ev.host,method:ev.method,path:ev.path,n:kind==='fields'?n:0}:null;
  if(kind==='fields'&&(!n||ev.field_budget.observed_max_incomplete||ev.field_budget.byte_limit||n<Math.max(ev.body_fields||0,ev.url_fields||0)))throw Error('The recorded request needs more fields than can be checked safely. Ask the sender to split it.');
- const all=await api(`api/events/${encodeURIComponent(ev.id)}/suggestions`),rows=(all||[]).filter(r=>kind!=='fields'||!FIELD_LIMIT_RULES.includes(r.rule_id));
+ const all=await api(`api/events/${encodeURIComponent(ev.id)}/suggestions`),rows=uncheckable(ev)?[]:(all||[]).filter(r=>kind!=='fields'||!FIELD_LIMIT_RULES.includes(r.rule_id));
  const evidence=!address&&rows.length?await api('api/hosts'):null;
  const legitimate=!!evidence&&!ev.unconfirmed&&rows.every(r=>{const f=resolveFinding(evidence.hosts,r);return !!f?.app_context&&!f.dismissed&&f.status!=='dismissed'&&assessFinding(findingInput({...f,local:f.verified_local||0},r.host),ruleFacts).primary==='exception';});
  if(!card.isConnected)return;
  const anchor=$('events').querySelector('h2'),review=address&&addressReview(config,address);
  if(kind==='fields'&&review.row&&!review.replace)address.n=Math.max(n,review.row.body_max_fields||0,review.row.url_max_fields||0);
  if(rows.some(r=>FIELD_LIMIT_RULES.includes(r.rule_id)||r.rule_id===911100&&['TRACE','CONNECT'].includes(r.method)))throw Error('This request needs a separate address or protocol decision. No exception was saved.');
- return allowRequest({card,technical,ev,rows,address,review,revision,legitimate,api,el,button,expiryPolicy:config.expired_exceptions,commit:async(parts,a)=>{
-  const count=parts.length+Number(!!a),message=`Saved ${count===1?'one exception':count+' exceptions'} for ${ev.method} ${a?.host||parts[0].host}${a?.path||parts[0].path}.`;
-  await saveDecision(revision,c=>{const now=new Date();if(a)addAddressPart(c,a,a.kind,a.n,now);for(const p of parts)c.exceptions.push({...p,id:newID(),created_at:now.toISOString(),expires_at:new Date(+now+365*DAY_MS).toISOString(),reason:'Reviewed request on '+ev.method+' '+ev.path.slice(0,400)});},message,anchor);
+ return allowRequest({card,technical,ev,rows,address,review,choices:kind==='upload'?addressChoices(ev.path):[],reviewAddress:a=>addressReview(config,a),revision,legitimate,api,el,button,expiryPolicy:config.expired_exceptions,commit:async(parts,a)=>{
+  const count=parts.length+Number(!!a),message=`Saved ${count===1?'one exception':count+' exceptions'} for ${ev.method} ${a?.host||parts[0].host}${a?readable(a.path):parts[0].path}.`;
+  await saveDecision(revision,c=>{const now=new Date();if(a)addAddressPart(c,{...a,findingPattern:a.path!==ev.path},a.kind,a.n,now);for(const p of parts)c.exceptions.push({...p,id:newID(),created_at:now.toISOString(),expires_at:new Date(+now+365*DAY_MS).toISOString(),reason:'Reviewed request on '+ev.method+' '+ev.path.slice(0,400)});},message,anchor);
   if(openDetailID===ev.id)toggleDetail(ev);
  }});
 }
@@ -1088,7 +1010,7 @@ function resultCell(ev) {
  const unchecked = notChecked(ev), rejected = rejectedUnchecked(ev);
  const t = unchecked ? (rejected ? (['time', 'capacity'].includes(ev.inspection_limit) && !String(ev.limit_text||'').startsWith('The check did not finish; the older plugin version') ? 'Rejected (WAF busy)' : 'Rejected (WAF failed)') : ev.limit_action === 'fail_open' ? 'Passed unchecked' : 'Not checked — outcome unknown') : ev.action === 'would_block' ? `Not blocked (${ev.mode === 'learn' ? 'learning' : 'report only'})` : ev.action === 'oversize' ? overLimit(ev) : RESULT[ev.action] || ev.action;
  const explanation=(ev.limit_text||ev.error||'').replace(t==='Not checked — outcome unknown'?/\s*Not checked — outcome unknown\.$/:/$^/,'');
- return stack(el('div', t, unchecked ? (rejected ? 'bad-text' : 'warn-text') : ''), ev.coverage === 'partial' ? muted(partialText(ev)) : null, explanation ? el('p', explanation, 'event-explanation') : null, ev.severity==='log' ? el('p','Logged only — no alert sent','muted') : null);
+ return stack(el('div', t, unchecked ? (rejected ? 'bad-text' : 'warn-text') : ''), ev.coverage === 'partial' && !uncheckable(ev) ? muted(partialText(ev)) : null, explanation ? el('p', explanation, 'event-explanation') : null, ev.severity==='log' ? el('p','Logged only — no alert sent','muted') : null);
 }
 let openDetailID = '', techOpen = false, budgetOpen = false;
 function toggleDetail(ev) { openDetailID = openDetailID === ev.id ? '' : ev.id; techOpen = budgetOpen = false; renderEvents(); }
@@ -1099,7 +1021,7 @@ function insertDetailRow(previous,changed=false) {
  if(previous&&!changed){tr.after(previous);return;}
  const row = document.createElement('tr'); row.className = 'detail-row';row.dataset.revision=config.revision; const td = row.insertCell(); td.colSpan = tr.cells.length;
  const ul = el('ul', '', 'changes'); for (const m of ev.matches || []) ul.append(el('li', `${m.rule_id} ${m.message || ''}${(m.targets || []).length ? ' · in ' + m.targets.join(', ') : ''}`));
- if (!ul.children.length && !notChecked(ev)) ul.append(el('li', 'No rule details (engine without rule names).', 'muted'));
+ if (!ul.children.length && !notChecked(ev) && !uncheckable(ev)) ul.append(el('li', 'No rule details (engine without rule names).', 'muted'));
  const tech = el('details','','decision-disclosure'); tech.open = techOpen; tech.addEventListener('toggle', () => { techOpen = tech.open; }); tech.append(el('summary', 'Technical details')); const pre = el('pre', JSON.stringify(ev, null, 2)); tech.append(pre);
  // CRS reports the score only when it reaches the blocking threshold.
  const score = ev.anomaly_score ? `Anomaly score ${ev.anomaly_score}` : (ev.matches || []).length ? 'Below the blocking score' : 'No rule matched';
@@ -1110,8 +1032,21 @@ function insertDetailRow(previous,changed=false) {
  const back=pageBack(hostLink('','#event-list',()=>{toggleDetail(ev);$('event-list').querySelectorAll('tbody tr:not(.detail-row) .event-link')[i]?.focus();}),'Events');
  const content=el('div');content.append(tech);card.append(back,eventIDLine(ev),content);td.prepend(card);tr.after(row);
  if(changed)content.prepend(el('p','The request or its settings changed. Reopen this request before allowing it.'));
- else if(capabilities.rule_exclusions&&(addressKind(ev)||ev.matches?.length))suggestions(ev,content,tech).catch(e=>content.prepend(el('p',e.message)));
- else content.prepend(el('p',ev.matches?.length?'Exceptions are not available with the selected engine.':'No rule was recorded — nothing to except'));
+ else if(capabilities.rule_exclusions&&(addressKind(ev)||ev.matches?.length||uncheckable(ev)))suggestions(ev,content,tech).catch(e=>content.prepend(el('p',e.message))).then(()=>keepDecision(ev,content));
+ else keepDecision(ev,content),content.prepend(el('p',ev.matches?.length?'Exceptions are not available with the selected engine.':'No rule was recorded — nothing to except'));
+}
+// The other answer to a task: this request is blocked rightly, do not ask again.
+async function keepDecision(ev,content){
+ if(ev.action!=='blocked'||!ev.id)return;
+ const url='api/events/keep',state=await api(`${url}?id=${encodeURIComponent(ev.id)}`).catch(()=>null);
+ if(!content.isConnected||!state||!state.task&&!state.kept)return;
+ const scan=state.scan,n=scan?.open||0,all=n>0; // the security tests of a device are decided as a whole
+ const set=async keep=>{decisionActivity=await api(url,{method:'POST',body:JSON.stringify({id:ev.id,keep,...(scan?{scan:true,until:scan.until}:{})})});renderTasks();};
+ const anchor=$('events').querySelector('h2'),again=()=>refreshEvents(true);
+ let row=content.querySelector('.event-actions');if(!row){row=el('div','','event-actions');row.append(el('p'));content.append(row);}
+ row.querySelector('p').textContent=state.kept?'You decided to keep requests like this blocked. No task and no single alert for them.':all?`Keeps the ${n===1?'open request':n+' open requests'} of ${scan.runs>1?`these ${scan.runs} tests`:'this test'} blocked and takes ${n===1?'it':'them'} off your To do list. A new test is a new task.`:'Keep blocking takes requests like this off your To do list and ends the single alerts about them.';
+ const b=button(state.kept?'Ask me again':n>1?`Keep all ${n} blocked`:'Keep blocking',async()=>{b.disabled=true;try{await set(!state.kept);if(openDetailID===ev.id)toggleDetail(ev);await again();notice(state.kept?'Listed under To do again.':n>1?`All ${n} stay blocked. They are off your To do list.`:all?'Stays blocked. This test is off your To do list.':'Stays blocked. Requests like this are off your To do list.',false,state.kept?null:{label:'Undo',fn:async()=>{await set(false);await again();notice('Listed under To do again.',false,null,anchor);}},anchor);}catch(e){b.disabled=false;throw e;}});
+ if(!state.kept){b.classList.add('keep-blocking');b.classList.toggle('primary',content.querySelector('.decision-suggestion')?.dataset.suggest==='keep');}row.querySelector('p').after(b);
 }
 function addressKind(ev){const k=ev.inspection_limit||ev.partial||(ev.action==='oversize'?'body':'');return k==='fields'&&ev.content_class==='structured'?'fields':k==='body'&&['structured','upload'].includes(ev.content_class)?ev.content_class:'';}
 function eventLink(ev){const a=el('a','Request details ›','event-link');a.href='#event-card';a.setAttribute('aria-expanded',String(openDetailID===ev.id));return a;}
@@ -1146,7 +1081,7 @@ function renderFilterTags(aq,acts){
 const knownCategories=new Set();
 function categoryChoices(list){for(const c of list)if(c)knownCategories.add(c);const s=$('filter-category'),cur=s.value,all=[...knownCategories].sort();if(cur&&!all.includes(cur))all.push(cur);if([...s.options].slice(1).map(o=>o.value).join('\n')===all.join('\n'))return;s.replaceChildren(new Option('All types',''),...all.map(c=>new Option(c,c)));s.value=cur;}
 // The event's ID (to quote, search, or link it) with copy actions.
-function eventIDLine(ev){if(!ev.id)return el('span');const p=el('p','','event-id-line');const copy=(label,text,done)=>{const b=el('button',label,'linkish');b.type='button';b.onclick=async()=>{b.textContent=await copyText(text)?done:'Copy failed';setTimeout(()=>{if(b.isConnected)b.textContent=label;},2000);};return b;};p.append('Event ID ',el('code',ev.id.slice(0,8),'event-id'),el('span',ev.id.slice(8),'event-id-rest'),' · ',copy('Copy ID',ev.id,'ID copied'),' · ',copy('Copy link',(alertLink.base||pageBase())+'#open-event='+ev.id,'Link copied'));return p;}
+function eventIDLine(ev){if(!ev.id)return el('span');const p=el('p','','event-id-line');const copy=(label,text,done)=>{const b=el('button',label,'linkish');b.type='button';b.onclick=async()=>{b.textContent=await copyText(text)?done:'Copy failed';setTimeout(()=>{if(b.isConnected)b.textContent=label;},2000);};return b;};p.append('Event ID ',el('code',ev.id.slice(0,8),'event-id'),el('span',ev.id.slice(8),'event-id-rest'),' ',copy('Copy ID',ev.id,'ID copied'),' · ',copy('Copy link',(alertLink.base||pageBase())+'#open-event='+ev.id,'Link copied'));return p;}
 function whenCell(ev){const t=ago(ev.time);if(ev.count>1||!ev.id)return t;const id=el('code',ev.id.slice(0,8),'event-id');id.title='Event ID (find it under Filters → Event ID)';const a=el('div'),b=el('div');a.append(t);b.append(id);return stack(a,b);}
 function clientCell(ev){if(!ev.client_ip)return '–';return ev.client_name?stack(ev.client_ip,el('div',ev.client_name,'muted client-name')):ev.client_ip;}
 function renderEvents(previous,changed=false) {
@@ -1176,7 +1111,7 @@ async function refreshEvents(apply = false) {
  // A relative period (last hour, today …) moves on with the live updates.
  if (!apply && appliedPeriod && appliedPeriod !== 'custom' && !findingFilter) { const q = new URLSearchParams(appliedQuery), b = periodBounds(appliedPeriod); if (b.since && q.get('since') !== b.since) { q.set('since', b.since); nextQuery = appliedQuery = q.toString(); } }
  const q=new URLSearchParams(nextQuery),grouped=$('group-similar').checked&&[...q.keys()].every(k=>['limit','action','host','hide_scanners'].includes(k))&&(dropScope||!findingFilter);
- if(possibleOnly&&grouped)q.set('possible','1');else if(possibleOnly){possibleOnly=false;$('events-scope').textContent='';}
+ if(possibleOnly&&grouped)q.set('possible',possibleOnly==='size'?'size':'1');else if(possibleOnly){possibleOnly=false;$('events-scope').textContent='';}
  const rows = await api((grouped?'api/event-groups?':'api/events?') + q);
  const retention=savedFinding&&!dropScope&&!rows.length?(await api('api/events-retention')).oldest_kept:null;
  if(generation!==filterGeneration||!apply&&nextQuery!==appliedQuery)return;
@@ -1452,7 +1387,7 @@ function renderHosts() {
  $('known-hosts').replaceChildren(...views.map(({r})=>new Option(r.host,r.host)));
  failureChoices();
  const selectedHost=val('filter-host');$('filter-host').replaceChildren(new Option('All hosts',''),...views.map(({r})=>new Option(r.host,r.host)));$('filter-host').value=selectedHost;
- for(const id of ['selftest-host','exception-host'])$(id).setAttribute('list','known-hosts');
+ $('selftest-host').setAttribute('list','known-hosts');
  const aliases=new Map();for(const {r} of views)if(r.route)aliases.set(r.route,(aliases.get(r.route)||0)+1);
  $('host-count').hidden=!filter&&!search;$('host-count').textContent=`${visible.length} of ${views.length} hosts`;
  table('host-list',['Host','Protection'],visible.map(({r,reasons})=>{
@@ -1517,7 +1452,7 @@ function renderLearning() {
     else {const v=(hostsData.field_budgets||[]).find(v=>v.host===r.host&&v.method===f.method&&v.path===(f.example||f.path));if(v)acts.push(fieldBudgetUI(v));acts.push(hostLink('Partial field checks for this address ›','#budget-form',address));}
    }
    if (open.some(x => x.id === 911100)) acts.push(button(`Allow ${f.method} on ${r.host}`, () => allowMethods(r.host, [f.method], f.key), false, f.status === 'open' ? 'primary' : ''));
-   if (exRules.length) acts.push(!capabilities.rule_exclusions?el('span','Exceptions are not available with the selected engine.'):hostLink(exceptionActionLabel(exRules),'#exception-editor', () => draft({rule_id: exRules[0].id, host: r.host, method: f.method, path: f.exception_path, argument: exRules[0].argument}, '', exRules, `Lifetime totals for this decision: ${fmt(f.count)} requests, ${fmt(f.with_login)} had a login header (not verified), from ${fmt(f.client_count)}${f.client_count>=32?'+':''} client${f.client_count === 1 ? '' : 's'}. Latest: ${f.example}`, {host: r.host, key: f.key})));
+   if (exRules.length) acts.push(!capabilities.rule_exclusions?el('span','Exceptions are not available with the selected engine.'):hostLink(exceptionActionLabel(exRules),'#exception-wizard', () => wizard.forDecision({rule_id: exRules[0].id, host: r.host, method: f.method, path: f.exception_path, argument: exRules[0].argument}, exRules, `Lifetime totals for this decision: ${fmt(f.count)} requests, ${fmt(f.with_login)} had a login header (not verified), from ${fmt(f.client_count)}${f.client_count>=32?'+':''} client${f.client_count === 1 ? '' : 's'}. Latest: ${f.example}`, {host: r.host, key: f.key, example: f.example}, decisionHome(r.host))));
    if (f.status !== 'resolved') acts.push(button(f.dismissed ? 'Reopen' : limitFinding ? 'Reject these requests' : 'Mark as attack', async () => {
     if (limitFinding && !f.dismissed && !await ask(`Reject these requests for ${r.host}: ${f.method} ${f.path}? This resolves its learning hold; once the learning period and other holds end, requests over the saved limits can be rejected. This does not raise a limit or permit partial inspection.`, 'Reject these requests', true)) return;
     const flip = d => api('api/findings/dismiss', {method: 'POST', body: JSON.stringify({host: r.host, key: f.key, dismissed: d})}).then(refreshHosts).then(() => { renderHosts(); renderLearning(); });
@@ -1739,7 +1674,7 @@ const communityUI = initCommunity({api, getConfig: () => config, profileName: id
  for (const [key, entry] of profileReviews) if (entry.target === 'community-profile-review' && entry.preview.catalogue_token !== token) { profileReviews.delete(key); profileMessages.delete(key); }
  renderCommunityReview();
 }});
-const listUI=exceptionList({routeFor:aliasRoute,ask,policy:renderExceptionPolicy,getConfig:()=>config,getActivity:()=>decisionActivity,el,button,editor:ruleEditors,details:items=>profileEntries(items,true),commit:(rev,fn,msg)=>saveDecision(rev,fn,msg,$('exceptions').querySelector('h2')),afterRemove:()=>communityUI.saved()});
+const listUI=exceptionList({routeFor:aliasRoute,ask,policy:renderExceptionPolicy,getConfig:()=>config,getActivity:()=>decisionActivity,el,button,editor:ruleEditors,details:items=>profileEntries(items,true),commit:(rev,fn,msg)=>saveDecision(rev,fn,msg,$('exceptions').querySelector('.page-head')),afterRemove:()=>communityUI.saved()});
 const fieldBudgetUI = initFieldBudget({api,getConfig:()=>config,save,ask,notice,refresh:async()=>{await refreshHosts();await refreshEvents();}});
 const occurrenceBudget = ev => ev.field_budget || (hostsData?.field_budgets || []).find(v=>v.host===ev.host&&v.method===ev.method&&v.path===ev.path);
 const limitUI = initLimitPolicy({api, addressID, getDevice:()=>deviceState,getConfig: () => config, getHosts: () => hostsData, save, refreshHostFields, ask, notice, onForm});
@@ -1754,11 +1689,15 @@ function renderAlertLink(){const input=$('alert-link-base');if(document.activeEl
 async function learnLinkBase(){alertLink=await api('api/alert-link');if(!alertLink.manual&&alertLink.base!==pageBase()&&/^https?:$/.test(location.protocol))alertLink=await api('api/alert-link',{method:'POST',body:JSON.stringify({base:pageBase(),learn:true})});renderAlertLink();}
 $('alert-link-base').addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();$('alert-link-save').click();}});// its own save, not the alerts form's
 $('alert-link-save').addEventListener('click',()=>Promise.resolve().then(async()=>{alertLink=await api('api/alert-link',{method:'POST',body:JSON.stringify({base:val('alert-link-base')})});if(!alertLink.manual)await learnLinkBase();$('alert-link-base').value=alertLink.manual?alertLink.base:'';renderAlertLink();notice(alertLink.manual?'Address saved: alerts link to it.':'Automatic again: alerts link to the address you open this page with.');}).catch(e=>notice(e.message,true)));
+// Opens one stored request with its details in view.
+async function openEvent(id,scope){
+ clearFilters();findingFilter={inputs:filterValues(),id};openDetailID=id;$('events-scope').textContent=scope;tab('events');await refreshEvents(true);const reveal=(n=0)=>{const card=$('event-card');if(!card){if(n<30)setTimeout(()=>reveal(n+1),100);return;}card.tabIndex=-1;card.focus({preventScroll:true});let moved=false;for(const e of ['wheel','touchstart','keydown'])addEventListener(e,()=>{moved=true;},{once:true,passive:true});
+  // The details load after the card appears: keep it in view while the page grows, until the admin scrolls.
+  const keep=new ResizeObserver(()=>{if(!moved&&card.isConnected)card.scrollIntoView({block:'start'});});for(const n of [$('events'),card,...card.children])keep.observe(n);setTimeout(()=>keep.disconnect(),3000);card.scrollIntoView({block:'start'});};requestAnimationFrame(()=>reveal());
+}
 async function openFromLink(){
  const h=location.hash.slice(1);
- if(h.startsWith('open-event=')){const id=h.slice(11);if(!/^[0-9a-f]{8,64}$/.test(id))return;clearFilters();findingFilter={inputs:filterValues(),id};openDetailID=id;$('events-scope').textContent='The request from the alert';tab('events');await refreshEvents(true);const reveal=(n=0)=>{const card=$('event-card');if(!card){if(n<30)setTimeout(()=>reveal(n+1),100);return;}card.tabIndex=-1;card.focus({preventScroll:true});let moved=false;for(const e of ['wheel','touchstart','keydown'])addEventListener(e,()=>{moved=true;},{once:true,passive:true});
-  // The details load after the card appears: keep it in view while the page grows, until the admin scrolls.
-  const keep=new ResizeObserver(()=>{if(!moved&&card.isConnected)card.scrollIntoView({block:'start'});});for(const n of [$('events'),card,...card.children])keep.observe(n);setTimeout(()=>keep.disconnect(),3000);card.scrollIntoView({block:'start'});};requestAnimationFrame(()=>reveal());return;}
+ if(h.startsWith('open-event=')){const id=h.slice(11);if(/^[0-9a-f]{8,64}$/.test(id))await openEvent(id,'The request from the alert');return;}
  if(h.startsWith('open-events?')){const q=new URLSearchParams(h.slice(12)),get=k=>(q.get(k)||'').slice(0,1024);clearFilters();const hostSelect=$('filter-host'),host=get('host');if(host&&hostSelect.tagName==='SELECT'&&![...hostSelect.options].some(o=>o.value===host))hostSelect.add(new Option(host,host));hostSelect.value=host;if(['blocked','too_large','would_block'].includes(get('action')))resultFilter=get('action');findingFilter={inputs:filterValues(),window:true,method:get('method'),path:get('path'),limit_kind:['fields','body'].includes(get('limit_kind'))?get('limit_kind'):'',rules:get('rule_ids').split(',').filter(x=>/^\d+$/.test(x)),first_seen:get('since'),last_seen:get('until')};const from=findingFilter.first_seen?new Date(findingFilter.first_seen):null;$('events-scope').textContent=['From an alert',get('host'),[get('method'),get('path')].filter(Boolean).join(' '),from&&!isNaN(from)?'since '+from.toLocaleString(LOCALE,FULL):''].filter(Boolean).join(' · ');tab('events');await refreshEvents(true);return;}
  if(h.startsWith('open-tab=')){const t=h.slice(9);if(['overview','events','exceptions','hosts'].includes(t))tab(t);}
 }

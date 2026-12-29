@@ -174,7 +174,7 @@ func TestEffectiveHostRouteIDPrecedenceAndInheritance(t *testing.T) {
 	if !e.FailClosed {
 		t.Fatalf("inversion should flip fail-open to fail-closed: %+v", e)
 	}
-	e = c.Effective("unknown.example.", "")
+	e = c.Effective("Unknown.example:443:1", "")
 	if e.Mode != ModeReport || e.Key != "unknown.example" || e.FailClosed {
 		t.Fatalf("default: %+v", e)
 	}

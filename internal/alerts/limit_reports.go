@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/netip"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -16,6 +17,10 @@ import (
 
 const maxLimitReportKeys = 64
 const maxLimitIPs = 256
+
+// maxLimitEvents bounds the event IDs a collected row remembers. A row with
+// more requests is always reported.
+const maxLimitEvents = 64
 
 // A client that stops sending mid-request (body_wait) is usually a slow or
 // broken connection: no notice, the report lists it. Only many different
@@ -72,6 +77,7 @@ type LimitRow struct {
 	Unusual          bool            `json:"unusual_field_count,omitempty"`
 	IPs              map[string]bool `json:"ips,omitempty"`     // journal only; stripped from messages
 	Sources          []string        `json:"sources,omitempty"` // up to 3 client IPs, named in the message
+	Events           []string        `json:"events,omitempty"`  // journal only: the stored event of every request (KeptLimit)
 	// Facts of the first request of the row, and the link the message shows.
 	EventID     string `json:"event_id,omitempty"`
 	UserAgent   string `json:"user_agent,omitempty"`
@@ -180,6 +186,9 @@ func addLimitRow(r *LimitRow, e LimitEvent, now time.Time) {
 		r.Status, r.BodyBytes = min(max(e.Status, 0), 999), max(e.BodyBytes, 0)
 	}
 	r.Count++
+	if validEventID(e.EventID) && len(r.Events) < maxLimitEvents {
+		r.Events = append(r.Events, e.EventID)
+	}
 	if r.ExactPath == "" {
 		r.ExactPath = bounded(e.ExactPath, 1024)
 	}
@@ -225,7 +234,7 @@ func (n *Notifier) RecordLimit(e LimitEvent) {
 		return
 	}
 	switch e.Reason {
-	case "url_fields", "body_fields", "fields", "body", "body_wait", "missing_body", "json_depth", "json_memory", "time", "capacity":
+	case "url_fields", "body_fields", "fields", "body", "body_wait", "missing_body", "json_depth", "json_memory", "request_head", "time", "capacity":
 	default:
 		return
 	}
@@ -429,8 +438,10 @@ func reportAlertWith(lk linker, kind string, rows []LimitRow, other uint64, firs
 	link1 := ""
 	for i := range rows {
 		v := &rows[i]
-		v.Sources = limitSources(v.IPs, 3)
-		v.IPs = nil
+		if v.IPs != nil { // a report that was too long is worded again
+			v.Sources = limitSources(v.IPs, 3)
+		}
+		v.IPs, v.Events = nil, nil
 		r.Count += v.Count
 		if r.First.IsZero() || v.First.Before(r.First) {
 			r.First = v.First
@@ -706,6 +717,33 @@ func (n *Notifier) queueLimitLocked(kind string, rows []LimitRow, other uint64, 
 	n.queue.dirty = true
 	return true
 }
+
+// dropKeptLimitsLocked removes collected requests the admin has decided to
+// keep blocked, also those waiting for the summary since before the decision.
+func (n *Notifier) dropKeptLimitsLocked(kept func(LimitRow) bool) {
+	l := n.queue.Limits
+	if l == nil || kept == nil {
+		return
+	}
+	drop := func(r *LimitRow) bool {
+		if r == nil || r.Count == 0 || !kept(*r) {
+			return false
+		}
+		l.Recorded -= r.Count
+		n.queue.dirty = true
+		return true
+	}
+	l.Singles = slices.DeleteFunc(l.Singles, func(r LimitRow) bool { return drop(&r) })
+	for _, b := range l.Keys {
+		if drop(b.First) {
+			b.First = nil
+		}
+		if drop(&b.Rest) {
+			b.Rest = LimitRow{}
+		}
+	}
+}
+
 func (n *Notifier) stageLimitReportsLocked(now time.Time) {
 	l := n.queue.Limits
 	if l == nil {

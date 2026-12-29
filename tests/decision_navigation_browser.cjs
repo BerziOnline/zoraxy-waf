@@ -37,11 +37,9 @@ module.exports=async({page,p,out})=>{
   await dest();if(await p.locator('#ask[open]').count()){await p.locator('#ask-cancel').click();assert.ok(await mode.isVisible());assert.equal(await mode.inputValue(),'report');}else{assert.fail('Dirty host navigation left without asking');}
  }
  await mode.selectOption(original);
- // Add exception from a host shows that host's exceptions only, same view as "Exceptions for this host".
- {const host=await p.locator('#host-key').inputValue();await p.locator('#host-add-exception').click();await p.locator('#exception-editor').waitFor();
-  // Same page as "Exceptions for this host": back to the overview, the host as heading, its boxes by kind.
-  const heads=await p.locator('#exception-list h3').allTextContents();
-  check('Add exception lists only this host',await p.locator('#exception-back').isVisible()&&await p.locator('#exception-page-title').innerText()===host&&heads.every(h=>/^(Needs review|App profiles|Own exceptions|Address settings|Extra methods) · \d+$/.test(h)));
-  await p.locator('#exception-cancel').click();}
+ // Add exception from a host is a page of its own: this host's blocked requests, and back to the host.
+ {const host=await p.locator('#host-key').inputValue();await p.locator('#host-add-exception').click();await p.locator('#wizard-pick').waitFor();
+  check('Add exception starts with this host and hides the list',await p.locator('#wizard-host').inputValue()===host&&await p.locator('#exceptions').isHidden()&&(await p.locator('#wizard-back').textContent()).includes(host));
+  await p.locator('#wizard-back').click();check('Back leads to the host page',await p.locator('#host-page').isVisible()&&await p.locator('#host-form-title').innerText()===host);}
  await tab('Overview');assert.deepEqual(bad,[]);
 };

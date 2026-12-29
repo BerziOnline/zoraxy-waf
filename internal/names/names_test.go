@@ -183,3 +183,24 @@ func TestFullCacheMakesRoom(t *testing.T) {
 		t.Fatalf("full of fresh entries: %d entries", n)
 	}
 }
+
+// A report waits for the names of its own-network addresses, but not forever.
+func TestResolveWaitsForNames(t *testing.T) {
+	f := &fakeResolver{ptr: map[string][]string{"10.0.0.41": {"desk.example.org."}}}
+	c := New(f)
+	c.Resolve(context.Background(), []string{"10.0.0.41", "10.0.0.42", "203.0.113.9", "x"})
+	if got := c.Name("10.0.0.41"); got != "desk.example.org" {
+		t.Fatalf("name: %q", got)
+	}
+	slow := New(&fakeResolver{hold: make(chan struct{})})
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	done := make(chan struct{})
+	go func() { slow.Resolve(ctx, []string{"10.0.0.41"}); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Resolve ignores its deadline")
+	}
+	(*Cache)(nil).Resolve(context.Background(), []string{"10.0.0.41"})
+}

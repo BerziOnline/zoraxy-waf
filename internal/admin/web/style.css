@@ -96,10 +96,23 @@ html.dark { --bg: #1b1c1d; --card: #242526; --text: #e8eaed; --muted: #a0a6ad; -
 #event-card[tabindex="-1"]:focus {outline:none}
 #alert-link-state{overflow-wrap:anywhere}
 #event-card :is(h3,label,summary,button) {font-weight:400}
-#event-card .decision-suggestion {display:block;font-weight:700}
-#event-card .event-actions {display:flex;align-items:center;justify-content:space-between;gap:.65rem}
-#event-card .event-actions p {margin:0;flex:1}
-#event-card .event-actions button {max-width:50%;margin:0}
+:is(#event-card,#exception-form) .decision-suggestion {margin:1rem 0;padding:.75rem .9rem .75rem 1.15rem;border-radius:.4rem;background:var(--bg);box-shadow:inset 4px 0 0 var(--accent)}
+:is(#event-card,#exception-form) .decision-suggestion.allow {box-shadow:inset 4px 0 0 var(--ok)}
+:is(#event-card,#exception-form) .decision-suggestion p {margin:.25rem 0 0}
+#event-card .decision-host {margin:.15rem 0 0;color:var(--muted)}
+/* One fact per line: name left, answer right. */
+#event-card .decision-facts {display:grid;grid-template-columns:7.5rem minmax(0,1fr);gap:.7rem .9rem;margin:1rem 0}
+#event-card .decision-facts dt {color:var(--muted);font-weight:400}
+#event-card .decision-facts dd {margin:0}
+#event-card .decision-facts small {margin-top:.1rem;font-size:14px}
+#event-card .decision-facts small:empty {display:none}
+#event-card h3 {margin:1.25rem 0 0;padding-top:1rem;border-top:1px solid var(--border);font-size:1.05rem;font-weight:700}
+#event-card .decision-parts h3 {padding-top:0;border-top:0}
+#event-card .event-actions {display:flex;flex-wrap:wrap;gap:.65rem;margin-top:1.25rem}
+#event-card .event-actions p {order:1;flex:1 0 100%;margin:0;color:var(--muted);font-size:14px}
+#event-card .upload-place {display:flex;flex-direction:column;align-items:stretch;gap:.25rem;margin:.35rem 0 .35rem 1.6rem}
+#event-card .upload-place select {width:100%;min-height:44px}
+#event-card .event-actions button {flex:1 1 8rem;max-width:18rem;margin:0;padding-inline:.6rem}
 #event-card .event-network-warning {text-align:right;margin:.75rem 0 .25rem}
 .event-card small {display:block}.event-card p:empty {display:none}.event-card button{min-height:44px}.event-card>.ui.button {display:block;margin-left:auto}.event-card>.ui.button[hidden]{display:none}
 #event-list tr:has(.event-link){cursor:pointer}
@@ -318,13 +331,11 @@ details.advanced { margin: 1rem 0; min-width: 0; }
 details.advanced > summary { cursor: pointer; font-weight: 600; color: var(--muted); margin-bottom: .6rem; }
 details.advanced[open] > summary { color: var(--text); }
 @media (max-width: 767px) { .ui.form details .fields { margin-left: 0 !important; margin-right: 0 !important; } .ui.form .field input, .ui.form .field select, .ui.form .field textarea { max-width: 100%; box-sizing: border-box; } }
-#exception-rule-list .rule-check { display: block; margin: .25rem 0; font-weight: normal; }
-#exception-rule-list .rule-check input { margin-right: .4rem; }
 #hero-action { margin-top: .7rem; }
 #hero-action[hidden] { display: none !important; }
 details.more-rules > summary { cursor: pointer; color: var(--accent); font-size: .9em; margin-top: .2rem; }
-#host-add, #exception-add { margin-top: 1rem; }
-#exceptions :is(.exception-editor-links a,#exception-add,#exception-policy a):not([hidden]) {display:flex;align-items:center;min-height:44px;width:100%}
+#host-add { margin-top: 1rem; }
+#exceptions :is(.exception-editor-links a,#exception-policy a):not([hidden]) {display:flex;align-items:center;min-height:44px;width:100%}
 #exception-policy a{margin-top:.6rem}
 @media (max-width: 767px) {
  .row-actions .ui.button, details.more > summary { min-height: 2.75rem; }
@@ -349,13 +360,9 @@ details.more-rules > summary { cursor: pointer; color: var(--accent); font-size:
 .checklist li.info::before { content: "i"; color: var(--muted); font-style: italic; }
 /* Amber hero: darker so white text stays readable (WCAG AA for normal text) */
 .hero.state-warn { background: linear-gradient(90deg, #8f4b00, #a35a00); }
-.exception-scope { font-weight: 600; margin: .8rem 0 !important; }
-.ui.form .field > label.under-field { display: block; margin: .6rem 0 0; font-weight: 400; }
-.expiry-state { font-size: .88em; font-weight: 400; white-space: nowrap; }
 @media (min-width: 768px) { #expired-exceptions { max-width: calc(50% - .5rem); } #expired-exceptions-note { max-width: 46rem; } }
 @media (min-width: 1100px) { #exception-list .row-actions { flex-wrap: nowrap; } }
 #exception-policy { color: var(--muted); font-size:max(14px,1em); }
-#expiry-editor { margin: 1rem 0; }
 #alerts-test-note { margin-left: .5rem; font-size: .9em; }
 #hero-action { background: #fff !important; color: #1f2937 !important; box-shadow: none !important; font-weight: 700; }
 @media (max-width: 700px) { .hero-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; gap: .5rem; } .hm-label { font-size: .78rem; } }
@@ -828,7 +835,7 @@ header.brand .brand-logo { margin-left: calc(-56px * 59 / 512); transform: trans
 #exception-list .review-select {display:inline-flex;gap:.45rem;align-items:center;min-height:44px;cursor:pointer}
 #exception-list .exception-group {table-layout:fixed;width:100%;min-width:0}
 #exception-list .exception-group td,#exception-list .exception-group td strong {white-space:normal;overflow-wrap:anywhere;min-width:0}
-#host-page :is(#host-cancel,#host-decisions,#host-exceptions,#host-profile-review-button,#host-add-exception,#host-suggested-profiles a):not([hidden]) {display:flex;align-items:center;width:100%;min-height:44px}
+#host-page :is(#host-cancel,#host-decisions,#host-exceptions,#host-profile-review-button,#host-suggested-profiles a):not([hidden]) {display:flex;align-items:center;width:100%;min-height:44px}
 #host-review .learning-decision + .learning-decision {margin-top:1rem}
 #host-context .row-actions,#host-review .row-actions {align-items:center;gap:8px}
 #host-context .row-actions button,#host-review .row-actions button {margin:0;min-height:44px}
@@ -942,7 +949,6 @@ html.dark .origin-crs-community{color:#c4a7f5}
 .profile-review .inline-notice + button{margin-top:.5rem}
 /* Beat the generic inline-flex checkbox label: one scope choice per line on wide screens too. */
 body .decision-disclosure label:has(input:is([type=checkbox],[type=radio])){display:flex}
-#event-card .decision-suggestion{margin-top:.6em}
 /* Profile review: one line says what changes, unchanged lines stay folded. */
 #profile-back{display:flex;align-items:center;min-height:44px}
 .profile-review .profile-summary{font-weight:600;margin:.25rem 0 .75rem}
@@ -982,61 +988,61 @@ body .decision-disclosure label:has(input:is([type=checkbox],[type=radio])){disp
    dropdowns started at different heights). Every setting is one row: name and
    help on the left, its control in one column on the right; every group is
    the same box with its heading inside; on a phone the row stacks. */
-:is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card){--set-ctl:22rem;--set-gap:2rem;max-width:60rem}
-:is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card) [hidden]{display:none!important}
-:is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card) fieldset{border:1px solid var(--border);border-radius:.5rem;padding:0 1.25rem .35rem;margin:0 0 1.25rem;background:var(--card)}
-:is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card) fieldset>legend{float:left;width:100%;padding:1rem 0 .4rem;margin:0;font-size:1.07rem;font-weight:700}
-:is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card) fieldset>legend+*{clear:both}
-:is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card) fieldset>p{margin:0 0 .6rem}
-:is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card) fieldset fieldset{border:0;border-top:1px solid var(--border);border-radius:0;padding:0;margin:0;background:none}
-:is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card) fieldset fieldset>legend{font-size:1rem;padding-top:.85rem}
-:is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card) .fields{display:block!important;margin:0!important}
-:is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card) .fields>.field{width:auto!important;padding:.85rem 0!important}
-:is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card) .field{display:grid;grid-auto-flow:row dense;grid-template-columns:minmax(0,1fr) var(--set-ctl);column-gap:var(--set-gap);align-items:start;margin:0!important;padding:.85rem 0;border-top:1px solid var(--border)}
+:is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card,#exception-form){--set-ctl:22rem;--set-gap:2rem;max-width:60rem}
+:is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card,#exception-form) [hidden]{display:none!important}
+:is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card,#exception-form) fieldset{border:1px solid var(--border);border-radius:.5rem;padding:0 1.25rem .35rem;margin:0 0 1.25rem;background:var(--card)}
+:is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card,#exception-form) fieldset>legend{float:left;width:100%;padding:1rem 0 .4rem;margin:0;font-size:1.07rem;font-weight:700}
+:is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card,#exception-form) fieldset>legend+*{clear:both}
+:is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card,#exception-form) fieldset>p{margin:0 0 .6rem}
+:is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card,#exception-form) fieldset fieldset{border:0;border-top:1px solid var(--border);border-radius:0;padding:0;margin:0;background:none}
+:is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card,#exception-form) fieldset fieldset>legend{font-size:1rem;padding-top:.85rem}
+:is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card,#exception-form) .fields{display:block!important;margin:0!important}
+:is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card,#exception-form) .fields>.field{width:auto!important;padding:.85rem 0!important}
+:is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card,#exception-form) .field{display:grid;grid-auto-flow:row dense;grid-template-columns:minmax(0,1fr) var(--set-ctl);column-gap:var(--set-gap);align-items:start;margin:0!important;padding:.85rem 0;border-top:1px solid var(--border)}
 :is(#settings-protection,#expiry-policy-details)>:is(.field,.fields:first-child>.field):first-child{border-top:0;padding-top:0}
-:is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card) .field>*{grid-column:1;min-width:0;margin:0}
-:is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card) .field>:is(select,input:not([type=checkbox]):not([type=radio])){grid-column:2;grid-row:1/span 2;width:100%!important;max-width:none!important;align-self:start}
-:is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card) .field>:is(#device-measurement,button){grid-column:2;justify-self:start}
-:is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card) .field-action>button{grid-row:1;margin:0;width:100%}
-:is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card) .field>#device-measurement #measure-start{width:100%;margin:0}
+:is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card,#exception-form) .field>*{grid-column:1;min-width:0;margin:0}
+:is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card,#exception-form) .field>:is(select,input:not([type=checkbox]):not([type=radio])){grid-column:2;grid-row:1/span 2;width:100%!important;max-width:none!important;align-self:start}
+:is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card,#exception-form) .field>:is(#device-measurement,button){grid-column:2;justify-self:start}
+:is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card,#exception-form) .field-action>button{grid-row:1;margin:0;width:100%}
+:is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card,#exception-form) .field>#device-measurement #measure-start{width:100%;margin:0}
 #settings-protection,#expiry-policy-details>.field{border:1px solid var(--border)!important;border-radius:.5rem;padding:.85rem 1.25rem!important;margin:0 0 1.25rem!important;background:var(--card)}
 #settings-protection>.fields>.field:last-child{padding-bottom:0!important}
 #settings-protection>.fields:first-child>.field:first-child{border-top:0;padding-top:0!important}
-:is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card) .field>label:first-child,:is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card) .field>.setting-name,:is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card) .field>:is(.setting-heading,.field-info){padding-top:.75rem}
-:is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card) .field>label:first-child,:is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card) .field>.setting-name{font-size:1em;font-weight:600}
-:is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card) .field :is(.setting-info,.field-info-button){margin-block:-11px}
-:is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card) .field>:is(.setting-heading,.field-info){margin:0}
-:is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card) .field>:is(p,span,a,div):not(:first-child){margin-top:.25rem}
-:is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card) .field>label:has(>input[type=checkbox]){grid-column:1/-1;display:grid;grid-template-columns:minmax(0,1fr) var(--set-ctl);column-gap:var(--set-gap);align-items:start;min-height:44px;padding:.75rem 0 0;cursor:pointer}
-:is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card) .field>label>input[type=checkbox]{grid-column:2;grid-row:1;justify-self:start;width:22px;height:22px;margin:-1px 0 0}
-:is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card) .field>#failure-host-list{grid-column:2;grid-row:1/span 2}
-:is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card) .field>#device-measurement{margin-top:10px;grid-row:2/span 4;justify-self:stretch}
-:is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card) .field:has(>#device-measurement)>:is(select,input){grid-row:1}
-:is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card) fieldset>#sinks{margin:.25rem 0 .75rem}
-:is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card) fieldset>button{margin:0 0 1rem}
+:is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card,#exception-form) .field>label:first-child,:is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card,#exception-form) .field>.setting-name,:is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card,#exception-form) .field>:is(.setting-heading,.field-info){padding-top:.75rem}
+:is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card,#exception-form) .field>label:first-child,:is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card,#exception-form) .field>.setting-name{font-size:1em;font-weight:600}
+:is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card,#exception-form) .field :is(.setting-info,.field-info-button){margin-block:-11px}
+:is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card,#exception-form) .field>:is(.setting-heading,.field-info){margin:0}
+:is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card,#exception-form) .field>:is(p,span,a,div):not(:first-child){margin-top:.25rem}
+:is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card,#exception-form) .field>label:has(>input[type=checkbox]){grid-column:1/-1;display:grid;grid-template-columns:minmax(0,1fr) var(--set-ctl);column-gap:var(--set-gap);align-items:start;min-height:44px;padding:.75rem 0 0;cursor:pointer}
+:is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card,#exception-form) .field>label>input[type=checkbox]{grid-column:2;grid-row:1;justify-self:start;width:22px;height:22px;margin:-1px 0 0}
+:is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card,#exception-form) .field>#failure-host-list{grid-column:2;grid-row:1/span 2}
+:is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card,#exception-form) .field>#device-measurement{margin-top:10px;grid-row:2/span 4;justify-self:stretch}
+:is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card,#exception-form) .field:has(>#device-measurement)>:is(select,input){grid-row:1}
+:is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card,#exception-form) fieldset>#sinks{margin:.25rem 0 .75rem}
+:is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card,#exception-form) fieldset>button{margin:0 0 1rem}
 @media (max-width:700px){
- :is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card) fieldset{padding:0 .85rem .35rem}
- :is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card) .field{grid-template-columns:minmax(0,1fr);row-gap:.35rem}
- :is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card) .field>*{grid-column:1!important;grid-row:auto!important}
- :is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card) .field>label:first-child,:is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card) .field>.setting-name,:is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card) .field>label:has(>input[type=checkbox]),:is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card) .field>:is(.setting-heading,.field-info){padding-top:0}
- :is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card) .field>:is(p:not(.setting-name),a,span.warn-text){order:1}
+ :is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card,#exception-form) fieldset{padding:0 .85rem .35rem}
+ :is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card,#exception-form) .field{grid-template-columns:minmax(0,1fr);row-gap:.35rem}
+ :is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card,#exception-form) .field>*{grid-column:1!important;grid-row:auto!important}
+ :is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card,#exception-form) .field>label:first-child,:is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card,#exception-form) .field>.setting-name,:is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card,#exception-form) .field>label:has(>input[type=checkbox]),:is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card,#exception-form) .field>:is(.setting-heading,.field-info){padding-top:0}
+ :is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card,#exception-form) .field>:is(p:not(.setting-name),a,span.warn-text){order:1}
  #settings-protection,#expiry-policy-details>.field{padding:.6rem .85rem!important}
- :is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card) .field>label:has(>input[type=checkbox]){grid-template-columns:minmax(0,1fr) auto}
- :is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card) .field>label>input[type=checkbox]{grid-column:2!important;grid-row:1!important}
+ :is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card,#exception-form) .field>label:has(>input[type=checkbox]){grid-template-columns:minmax(0,1fr) auto}
+ :is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card,#exception-form) .field>label>input[type=checkbox]{grid-column:2!important;grid-row:1!important}
 }
 
 @media (max-width:700px){
- :is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card)>button{display:block;width:100%;margin:0 0 10px!important}
+ :is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card,#exception-form)>button{display:block;width:100%;margin:0 0 10px!important}
  #alerts-test-note{display:block}
 }
-:is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card) .field>.profile-picker{grid-column:2;grid-row:1/span 2;min-width:0}
-:is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card) .field>#host-suggested-profiles{grid-column:1/-1}
+:is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card,#exception-form) .field>.profile-picker{grid-column:2;grid-row:1/span 2;min-width:0}
+:is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card,#exception-form) .field>#host-suggested-profiles{grid-column:1/-1}
 .settings-box{border:1px solid var(--border);border-radius:.5rem;padding:.85rem 1.25rem;margin:0 0 1.25rem;background:var(--card)}
-:is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card) .settings-box>.field:first-child{border-top:0;padding-top:0}
+:is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card,#exception-form) .settings-box>.field:first-child{border-top:0;padding-top:0}
 @media (max-width:700px){
  .settings-box{padding:.6rem .85rem}
- :is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card) .field{row-gap:.45rem}
- :is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card) .field :is(.setting-info,.field-info-button){margin-block:0}
+ :is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card,#exception-form) .field{row-gap:.45rem}
+ :is(#settings-form,#expiry-policy-details,#alerts-form,#host-form,#host-advanced,#limits-card,#exception-form) .field :is(.setting-info,.field-info-button){margin-block:0}
 }
 .settings-box>.field:has(>#host-key[readonly])+.field{border-top:0;padding-top:0}
 /* Address settings belong to the advanced host settings: shown only while they are open (Save host sits between them). */
@@ -1252,3 +1258,99 @@ html.dark #chips, html.dark #host-chips { box-shadow: 0 0 0 1px var(--border); }
 #host-list tr.alias-row .host-link::before { content: '↳'; margin-right: .35em; color: var(--muted) !important; font-weight: 400; }
 @media (max-width: 767px) { #host-list .ui.table tbody tr.alias-row[data-host] > td { padding-left: 1.25rem !important; } }
 .host-page-upstream { margin: -.4rem 0 1rem; font-size: 13px; }
+
+/* Adding is a button beside the page title, never a text link at the end of the page. */
+.page-head { display: flex; align-items: center; justify-content: space-between; gap: 12px 24px; margin: 0 0 14px; }
+.page-head > h2 { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.page-head > .button { flex: 0 0 auto; min-height: 44px; margin: 0; }
+#host-editor > #host-add-exception:not([hidden]) { display: block; min-height: 44px; margin: 8px 0 20px; }
+.address-entry > #address-add { min-height: 44px; margin: 0; }
+@media (max-width: 700px) {
+ .page-head { flex-direction: column; align-items: stretch; }
+ .page-head > .button, #host-editor > #host-add-exception:not([hidden]) { width: 100%; }
+}
+
+/* A field with suggestions: the list lies over the page, so nothing moves while it is open. */
+.suggest { position: relative; min-width: 0; }
+.suggest > input { width: 100% !important; }
+.suggest-list { position: absolute; z-index: 30; top: calc(100% + 4px); left: 0; right: 0; max-height: 320px; overflow-y: auto; overscroll-behavior: contain; margin: 0; padding: 4px 0; list-style: none; background: var(--card); color: var(--text); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 8px 24px rgba(0, 0, 0, .22); }
+.suggest-list[hidden] { display: none; }
+.suggest-group { padding: 10px 14px 4px; font-size: 14px; font-weight: 700; color: var(--text); }
+.suggest-option { display: flex; flex-direction: column; justify-content: center; gap: 2px; min-height: 44px; padding: 7px 14px; cursor: pointer; overflow-wrap: anywhere; }
+.suggest-option small, .suggest-note { font-size: 14px; line-height: 1.35; color: var(--muted); }
+.suggest-option:hover, .suggest-option.active { background: color-mix(in srgb, var(--accent) 14%, var(--card)); }
+.suggest-option.active { box-shadow: inset 3px 0 0 var(--accent); }
+.suggest-note { padding: 10px 14px; }
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 14px; overflow-wrap: anywhere; }
+
+/* Adding an exception. Step 1: the blocked request; step 2: what is allowed. */
+html.dark #exception-wizard { color-scheme: dark; }
+#exception-wizard > h2 { margin-bottom: 4px; }
+#exception-wizard > h2:focus { outline: none; }
+.wizard-step { margin: 0 0 16px; color: var(--muted); }
+.wizard-step[hidden] { display: none; }
+#wizard-pick { max-width: 60rem; }
+#wizard-pick .muted { font-size: 14px; }
+.wizard-filter { display: grid; grid-template-columns: minmax(0, 1fr) 18rem; gap: 16px; margin: 20px 0 8px; }
+.wizard-filter > .field { margin: 0 !important; min-width: 0; }
+.wizard-filter .muted { margin: 4px 0 0; }
+.wizard-all:not([hidden]) { display: flex !important; align-items: center; gap: 10px; min-height: 44px; cursor: pointer; }
+.wizard-state { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 4px 0 10px; }
+.wizard-state > p { margin: 0; min-width: 0; }
+.wizard-state > .button { flex: 0 0 auto; min-height: 44px; margin: 0; }
+#wizard-requests { display: grid; gap: 8px; }
+#wizard-more { min-height: 44px; margin: 12px 0 0; }
+#exception-wizard .settings-item-status, .wizard-check, .wizard-tag { font-size: 14px; line-height: 1.4; white-space: normal; overflow: visible; overflow-wrap: anywhere; }
+.wizard-request .settings-item-title { display: block; overflow-wrap: anywhere; }
+.wizard-check { color: var(--text); }
+.wizard-tag { font-weight: 600; color: #6b4a00; }
+html.dark .wizard-tag { color: #ffd66b; }
+#exception-form { --set-ctl: 27rem; }
+#exception-form .muted, #exception-form small { font-size: 14px; }
+#exception-form .field > .suggest { grid-column: 2; grid-row: 1 / span 2; align-self: start; }
+#exception-form .field > p:empty { display: none; }
+#exception-evidence { margin: 0 0 16px; overflow-wrap: anywhere; }
+#exception-form .field > :is(.pieces, .pieces-words, #exception-whole, #exception-rule-list) { grid-column: 1 / -1; }
+#exception-form .field > #exception-rule-list { grid-row: auto; margin-top: 8px; }
+.pieces { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 2px; margin-top: 12px !important; }
+.pieces:empty { display: none; }
+.piece { min-width: 44px; min-height: 44px; padding: 0 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); color: var(--text); font: 14px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; overflow-wrap: anywhere; cursor: pointer; }
+.piece:hover, .piece:focus-visible { border-color: var(--accent); }
+.piece[aria-pressed=true] { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 18%, var(--card)); font-weight: 700; }
+.piece-pair { display: inline-flex; align-items: center; gap: 2px; min-width: 0; max-width: 100%; }
+.piece.fixed { display: inline-flex; align-items: center; min-width: 0; padding: 0 4px 0 0; border: 0; background: none; cursor: default; }
+.piece.fixed.any { justify-content: center; min-width: 32px; padding: 0; border: 1px dashed var(--border); }
+.piece-sep { color: var(--muted); font: 16px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.pieces-words { overflow-wrap: anywhere; }
+#exception-form .field > p.pieces-words { margin-top: 10px; }
+#exception-form fieldset > .pieces-words { padding: 0 0 .85rem; }
+#exception-form fieldset > .pieces-words[hidden] { display: none; }
+#exception-form .field > #exception-whole { justify-self: start; min-height: 44px; margin: 12px 0 0; }
+.rule-group { padding: 4px 0; border-top: 1px solid var(--border); }
+.rule-group:first-child { border-top: 0; }
+#exception-form .rule-check { display: flex !important; align-items: flex-start; gap: 12px; min-height: 44px; padding: 10px 0; font-weight: 400; cursor: pointer; }
+#exception-form .rule-check > input { flex: 0 0 auto; width: 22px; height: 22px; margin: 0; }
+#exception-form .rule-check > span { min-width: 0; overflow-wrap: anywhere; }
+#exception-form .rule-check small { display: block; }
+#exception-form .rule-group > .decision-disclosure { margin-left: 34px; }
+#exception-scope { margin: 0 0 12px; overflow-wrap: anywhere; }
+#exception-scope > p { margin: 0 0 8px; }
+#exception-scope > p:first-child, #exception-scope > .scope-wider { font-weight: 600; }
+#exception-form :is(#exception-stored, #exception-notes) { margin: 0 0 12px; }
+#exception-form :is(#exception-stored[hidden], #exception-notes:empty) { display: none; }
+#exception-form .decision-suggestion { background: color-mix(in srgb, var(--warn) 10%, var(--card)); box-shadow: inset 4px 0 0 var(--warn); margin: 0 0 16px; padding: 12px 16px 12px 20px; border-radius: 8px; }
+#exception-form .decision-suggestion.allow { background: color-mix(in srgb, var(--ok) 9%, var(--card)); box-shadow: inset 4px 0 0 var(--ok); }
+#exception-form .decision-suggestion p { margin: 4px 0 0; }
+.exception-twin:not([hidden]) { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin: 0 0 16px; font-weight: 600; }
+.exception-twin > .button { min-height: 44px; }
+.wizard-actions { display: flex; flex-wrap: wrap; gap: 12px; margin: 16px 0 24px; }
+#exception-form .wizard-actions > .button { min-height: 44px; margin: 0 !important; }
+@media (max-width: 700px) {
+ .wizard-filter { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+ .wizard-state { flex-direction: column; align-items: stretch; }
+ .wizard-actions { flex-direction: column; }
+ #exception-form .field > .suggest { grid-column: 1 !important; grid-row: auto !important; }
+ #exception-form .field > :is(.pieces, .pieces-words, #exception-whole, #exception-rule-list) { order: 2; }
+ #exception-form .field > #exception-whole { justify-self: stretch; }
+ #wizard-more { width: 100%; }
+}

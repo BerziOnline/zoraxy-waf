@@ -70,6 +70,11 @@ type Finding struct {
 	LastSeen         time.Time `json:"last_seen"`
 	EventID          string    `json:"event_id,omitempty"`  // newest event
 	Dismissed        bool      `json:"dismissed,omitempty"` // operator marked it as an attack
+	// Mixed: attack types one single request showed in one field (newest).
+	// Rules above are collected over many requests and cannot tell.
+	Mixed []string `json:"mixed,omitempty"`
+	// Strong: attack type several rules of one request agreed on in one field (newest).
+	Strong *events.Strong `json:"strong,omitempty"`
 }
 
 // HasRule reports whether the finding contains rule id.
@@ -262,6 +267,12 @@ func (s *Store) Record(key string, ev events.Event, login bool) {
 		}
 	}
 	f.Count++
+	if m := ev.MixedAttack(); m != nil {
+		f.Mixed = m
+	}
+	if m := ev.StrongAttack(); m != nil {
+		f.Strong = m
+	}
 	if login {
 		f.WithLogin++
 	}
@@ -476,7 +487,7 @@ func FindingKey(method, pattern string) string { return method + " " + pattern }
 // scanner, not marked) to make room for a finding with a login.
 func evictScanner(h *Host) bool {
 	victim := ""
-	// Scanners from the internet first; findings from the own network only
+	// Scanners from the internet first; findings from your own network only
 	// when there are none (behind another proxy every client is private).
 	for _, local := range []bool{false, true} {
 		for k, f := range h.Findings {
@@ -591,7 +602,7 @@ func SortedKeys(h Host) []string {
 // resolves it, only marking the finding as an attack.
 const NoRuleID = 0
 
-// maxLocalFindings: automation of the own network hits a few endpoints. More
+// maxLocalFindings: automation of your own network hits a few endpoints. More
 // findings from private addresses without a login mean Zoraxy sits behind
 // another proxy and sees no real client addresses; they hold nothing then.
 const maxLocalFindings = 10
@@ -610,20 +621,11 @@ func LocalHolds(h Host) bool {
 
 // IsLocal reports a client in a private, loopback or link-local network.
 // Learning and retained-event evidence must use the same definition.
-func IsLocal(ip string) bool {
-	a, err := netip.ParseAddr(ip)
-	a = a.Unmap()
-	return err == nil && (a.IsPrivate() || a.IsLoopback() || a.IsLinkLocalUnicast())
-}
+func IsLocal(ip string) bool { return events.PrivateIP(ip) }
 func isLocal(ip string) bool { return IsLocal(ip) }
 
-// IsLocalEvent says whether a request came from a private address. When the
-// core's answer and the address the trusted proxy appended disagree
-// (client_ip_claimed is set), one of them was chosen by the client and the
-// plugin cannot know which: the request counts as local only if both are.
-func VerifiedLocalEvent(ev events.Event) bool { return ev.ClientIPVerified && IsLocalEvent(ev) }
+// VerifiedLocalEvent: local, and the connection itself proves the address.
+func VerifiedLocalEvent(ev events.Event) bool { return ev.ClientIPVerified && ev.Local() }
 
-func IsLocalEvent(ev events.Event) bool {
-	// No marker means a pre-fix event whose stored address may be client-chosen.
-	return ev.ClientIPChecked && IsLocal(ev.ClientIP) && (ev.ClientIPClaimed == "" || IsLocal(ev.ClientIPClaimed))
-}
+// IsLocalEvent: see events.Event.Local.
+func IsLocalEvent(ev events.Event) bool { return ev.Local() }

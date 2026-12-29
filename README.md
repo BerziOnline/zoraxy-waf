@@ -40,7 +40,7 @@ Share cleaned exception patterns for known apps, not request values or client IP
 
 - **Exceptions and change history:** Exceptions default to a one-year review date; choose another date or no expiry. Decide whether an overdue exception stays active until review or its check runs again. Saved revisions can be restored.
 - **Alerts and self-tests:** Send alerts for attack bursts, engine health and due exceptions by webhook or SMTP (off by default). Each alert names the WAF, the host and the request, shows times in the server's local time and links straight to the request on the plugin page. Run a host self-test without adding events or changing counters.
-- **Inspection under load:** Set body and field limits per host and path (64 KiB and 1,000 fields by default). Short requests have a separate queue from large bodies. A speed control shows the memory and throughput trade-off without changing rules.
+- **Inspection under load:** Set body and field limits per host and path (64 KiB and 1,000 fields by default). Short requests have a separate queue from large bodies. A speed control shows the memory and throughput trade-off without changing rules. JSON, addresses and headers that cannot be checked to the end are refused on blocking hosts, never passed on unchecked.
 
 ## Requirements
 
@@ -65,6 +65,8 @@ Updating from 0.5.0: replace the binary in the same plugin folder; nothing else 
 Updating from 0.6.0: replace the binary in the same plugin folder; nothing else changes. Alerts link to the request once the plugin page has been opened in Zoraxy (or a fixed address is set under Settings → Notifications → Links in alerts).
 
 Updating from 0.7.0: replace the binary in the same plugin folder. Hosts with the WordPress, Nextcloud, DokuWiki or XenForo profile get the newer CRS package as an update in To do; until it is reviewed, those hosts run CRS without the package.
+
+Updating from 0.7.1: replace the binary in the same plugin folder; settings, exceptions and stored events stay. Blocking hosts now refuse requests with more than 32 KiB of address or headers (414 or 431); there is no exception for this.
 
 Everything is configured in the plugin UI (authenticated Zoraxy session, CSRF-checked). State lives in `<plugin dir>/data/`: config, change history, 30-day counters and redacted events (no bodies, passwords or cookie values).
 
@@ -96,8 +98,9 @@ To add a profile, open a pull request with `profiles/<service>.json`, generic de
 - Failure policy defaults to fail-open; choose fail-closed per host where traffic must be rejected when inspection fails. The core keeps the last approved policy across plugin crashes and restarts.
 - Body inspection is bounded (prefix size and timeout are settings). On new installs longer bodies (structured data and uploads) are rejected while a host blocks; for upload paths you choose, the start is inspected and the rest let through with partial coverage. Installs from before keep their setting. Zoraxy reads the prefix size when it starts: after raising it, restart Zoraxy (the overview reminds you).
 - An unresolved finding can hold a host in learning when it concerns an inspection limit, carries a login header or comes from a confirmed local source. A login header is only a signal, not proof of a valid session: only header names are used for that signal, never values.
-- Learning, methods and findings work per hostname, the identity Zoraxy's dynamic capture hands to plugins (it sends no route ID). An alias learns on its own.
+- Learning, methods and findings work per hostname, the identity Zoraxy's dynamic capture hands to plugins (it sends no route ID). An alias learns on its own. A name without settings of its own gets the default protection, also an invented one under a wildcard rule: with wildcard rules, set "Default protection" to block.
 - The host list needs the plugin's read-only API permission; Zoraxy hands over only its port, so the plugin tries loopback first and then this machine's own addresses (for a web UI bound to one LAN address). Zoraxy reads plugin permissions only when it starts, so restart Zoraxy once after installing or updating the plugin; until then the list shows hosts from traffic.
+- Zoraxy asks no plugin about its default site, nor about plain HTTP requests that come in beside its main port: port 80 for hosts with "Allow plain HTTP access", and "Alternative Listening Ports". The WAF does not see them; leave both off for hosts it should protect.
 - Request phases only: no response-body inspection, no brute-force detection by failed logins, no malware or file scanning. WebSocket handshakes are inspected, frames after the upgrade are not.
 - Rate limiting, IP and country blocking live in Zoraxy itself and are linked from the overview rather than duplicated.
 - CrowdSec AppSec is available as an alternative engine but not installed by this plugin; it needs a separately managed AppSec service.

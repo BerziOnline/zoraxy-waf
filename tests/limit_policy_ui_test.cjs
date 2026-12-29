@@ -5,7 +5,9 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');const path=require('node:path');
 const web=path.join(__dirname,'../internal/admin/web');
 const modulePath=path.join(web,'limit-policy.js');
-const policy=()=>import('data:text/javascript;base64,'+Buffer.from(fs.readFileSync(modulePath,'utf8')).toString('base64'));
+// Node treats the web files as CommonJS: load each as a data URL, its imports the same way.
+const dataURL=name=>'data:text/javascript;base64,'+Buffer.from(fs.readFileSync(path.join(web,name),'utf8').replace(/from '\.\/([a-z-]+\.js)'/g,(_,n)=>`from '${dataURL(n)}'`)).toString('base64');
+const policy=()=>import(dataURL('limit-policy.js'));
 test('removing the upload choice leaves the dated field choice untouched',async()=>{const p=await policy(),entry={id:'merge',host:'a.example',method:'POST',path:'/notes',created_at:'2026-03-01T10:00:00Z',expires_at:'2027-03-01T10:00:00Z',body_max_fields:2000,url_max_fields:2000,field_overflow:'block_notify',url_field_overflow:'block',upload_oversize:'prefix'},c={path_budgets:[structuredClone(entry)]};p.removeAddressPart(c,'merge','upload');const {upload_oversize,...left}=entry;assert.deepEqual(c.path_budgets,[left]);assert.equal(p.needsExpiry(left),true);p.removeAddressPart(c,'merge','fields');assert.deepEqual(c.path_budgets,[]);});
 const config={max_fields:1000,body_timeout_ms:2000,url_field_overflow:'block',field_overflow:'block_notify',structured_oversize:'legacy',upload_oversize:'reject',reject_oversize:false,hosts:{'a.example':{max_fields:2000,field_overflow:'prefix_notify',body_timeout_ms:1500}}};
 test('proposal rounds ceiling * 1.5 upward to 100 and caps at 10000',async()=>{const p=await policy();assert.equal(p.proposedLimit(101),200);assert.equal(p.proposedLimit(1000),1500);assert.equal(p.proposedLimit(6667),10000);assert.equal(p.proposedLimit(0),0);});

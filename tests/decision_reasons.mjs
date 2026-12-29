@@ -9,6 +9,9 @@ const f=(over={})=>({count:6,client_count:2,rules:[{id:932125,argument:'json.mes
 const cases=[
  ['own network',f(),s({trusted:true,source:'From your network (confirmed)'}),[part()],null,true,/^All 6 requests came from your own network/],
  ['app profile',f({app_context:'mattermost'}),s({source:'Source not confirmed'}),[part()],null,true,/^Mattermost uses this address: the Mattermost profile on this host covers it\.$/],
+ ['two attack types in one field, own network',f({mixed:['Cross-site scripting (XSS)','SQL injection']}),s({trusted:true,source:'From your network (confirmed)'}),[part()],null,false,/^One request showed Script injection and SQL injection in the same field\./],
+ ['two attack types in one field, app profile',f({app_context:'mattermost',mixed:['Command injection (RCE)','SQL injection']}),s(),[part()],null,false,/^One request showed Command injection \(RCE\) and SQL injection/],
+ ['several checks agree on one field, own network',f({strong:{type:'SQL injection',checks:3}}),s({trusted:true,source:'From your network (confirmed)'}),[part()],null,false,/^3 SQL injection checks of one request hit the same field\./],
  ['internet, no profile',f(),s(),[part()],null,false,/^The requests came from the internet, not from your network\.$/],
  ['scanner',f({scanner:true,app_context:'mattermost'}),s(),[part()],null,false,/^Only scanner rules matched/],
  ['broad: whole request',f(),s({trusted:true,source:'From your network (confirmed)'}),[part({argument:''})],null,false,/^An exception here would be broad: the check would stop for the whole request\.$/],

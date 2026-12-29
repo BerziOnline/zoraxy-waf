@@ -185,11 +185,12 @@ func TestFieldPolicyMemoryAndBodyExhaustion(t *testing.T) {
 			setMode(t, s, config.ModeBlock, func(c *config.Config) { c.FailClosed = closed; c.MaxFields = 1200; c.FieldOverflow = mode })
 			p := payload("POST", "/api", resourceBody(), withCType("application/json"))
 			code, h := callSniff(t, s, p)
-			if (code == wire.SniffDeny) != closed || closed && h.Get("X-Zoraxy-Deny-Status") != "503" {
+			// Not a failure of the WAF: refused whatever the failure policy says.
+			if code != wire.SniffDeny || h.Get("X-Zoraxy-Deny-Status") != "400" {
 				t.Fatalf("memory policy closed=%v mode=%s: %d %v", closed, mode, code, h)
 			}
-			list := s.Events().List(events.Filter{Action: events.ActionError})
-			if len(list) == 0 || list[0].InspectionLimit != "json_memory" || list[0].Coverage != "unknown" || list[0].Partial != events.PartialFields || list[0].FieldLimit != 1200 {
+			list := s.Events().List(events.Filter{Action: events.ActionBlocked})
+			if len(list) == 0 || list[0].InspectionLimit != "json_memory" || list[0].Coverage != "partial" || list[0].Partial != events.PartialFields || list[0].FieldLimit != 1200 {
 				t.Fatalf("lost memory coverage: %+v", list)
 			}
 		}

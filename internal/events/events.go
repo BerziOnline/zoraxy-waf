@@ -25,6 +25,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"zoraxy-waf-plugin/internal/config"
 	"zoraxy-waf-plugin/internal/engine"
 	"zoraxy-waf-plugin/internal/fieldscope"
 	"zoraxy-waf-plugin/internal/limitstats"
@@ -95,7 +96,7 @@ type Event struct {
 	Error              string         `json:"error,omitempty"`
 	FieldLimit         int            `json:"field_limit,omitempty"`
 	FieldOverflow      string         `json:"field_overflow,omitempty"`
-	InspectionLimit    string         `json:"inspection_limit,omitempty"` // fields, body, time, capacity, json_memory, json_depth
+	InspectionLimit    string         `json:"inspection_limit,omitempty"` // fields, body, time, capacity, json_memory, json_depth, request_head
 	LimitAction        string         `json:"limit_action,omitempty"`
 	URLFieldLimit      int            `json:"url_field_limit,omitempty"`
 	URLFieldOverflow   string         `json:"url_field_overflow,omitempty"`
@@ -137,7 +138,7 @@ func FromRequest(r *engine.Request, matches []engine.Match) Event {
 		ID:       r.ID,
 		Time:     time.Now().UTC(),
 		RouteID:  clip(strings.ToLower(r.RouteID), 253),
-		Host:     clip(canonicalHost(r.Host), 253),
+		Host:     clip(config.CanonicalHost(r.Host), 253),
 		ClientIP: clip(r.ClientIP, 64),
 		Method:   clip(r.Method, 16),
 		Path:     clip(path, 1024),
@@ -168,14 +169,6 @@ func FromRequest(r *engine.Request, matches []engine.Match) Event {
 		ev.Matches = append(ev.Matches, m)
 	}
 	return ev
-}
-
-func canonicalHost(h string) string {
-	h = strings.ToLower(h)
-	if i := strings.LastIndexByte(h, ':'); i > 0 && !strings.HasSuffix(h, "]") {
-		h = h[:i]
-	}
-	return strings.TrimSuffix(h, ".")
 }
 
 // redactQuery keeps parameter names and replaces every value.
@@ -318,9 +311,12 @@ type Filter struct {
 	// them: by attack type and by first detection rule.
 	Category  string
 	FirstRule int
-	// Attacks leaves out requests that were not inspected for lack of
-	// capacity: blocked or would-block, but not counted as attacks.
+	// Attacks leaves out requests that only a limit stopped: blocked or
+	// would-block, but no rule found anything (as the attack alert counts).
 	Attacks bool
+	// Meaning selects the blocked and recorded requests of one kind
+	// (Event.Meaning), as the overview counts them. Others stay listed.
+	Meaning string
 }
 
 // passed says whether the request went on to its service. A would-block
@@ -419,10 +415,15 @@ func (f Filter) match(ev *Event) bool {
 			return false
 		}
 	}
-	if f.Attacks && ev.Uninspected() {
+	if f.Attacks && ev.LimitOnly() {
 		return false
 	}
-	if f.Category != "" && ev.Category() != f.Category {
+	if f.Meaning != "" {
+		if m := ev.Meaning(); m != "" && m != f.Meaning {
+			return false
+		}
+	}
+	if f.Category != "" && !ev.inCategory(f.Category) {
 		return false
 	}
 	if f.FirstRule != 0 {
@@ -496,7 +497,7 @@ func newStore(dir string, ring, maxBytes, maxFiles, queue int, start bool) *Stor
 }
 
 func (s *Store) Add(ev Event) {
-	if ev.UploadConfirmed && ev.ContentClass == "upload" && ev.Partial == PartialUpload && ev.LimitKind() == "body" && ev.LimitAction == "allowed_partial" {
+	if ev.UploadConfirmed && ev.ContentClass == "upload" && ev.Partial == PartialUpload && ev.LimitKind() == "body" && ev.LimitAction == "allowed_partial" || ev.chosenPartial() {
 		ev.Severity = "log"
 	}
 	if ev.Version == 0 {

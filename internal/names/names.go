@@ -176,6 +176,32 @@ func (c *Cache) lookup(m map[string]entry, pendingKey, key string) {
 	m[key] = entry{value: out, until: now.Add(keep)}
 }
 
+// Resolve waits until the names of the local addresses in ips are known or
+// ctx ends, for a report that nobody watches while it is built.
+func (c *Cache) Resolve(ctx context.Context, ips []string) {
+	if c == nil {
+		return
+	}
+	for {
+		open := false
+		for _, ip := range ips {
+			if a, err := netip.ParseAddr(ip); err == nil && Local(ip) {
+				key := a.Unmap().String()
+				_, known := c.read(c.names, "n:"+key, key)
+				open = open || !known
+			}
+		}
+		if !open {
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+}
+
 // Wait blocks until the running lookups are done (tests).
 func (c *Cache) Wait() { c.wg.Wait() }
 

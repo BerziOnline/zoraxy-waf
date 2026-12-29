@@ -59,7 +59,7 @@ func newEngine(t *testing.T, url, key string) *Engine {
 
 func request(body string) *engine.Request {
 	return &engine.Request{
-		ID: "r1", Method: "POST", RawURI: "/login?next=%2Fhome", Proto: "HTTP/1.1", Host: "shop.example",
+		ID: "r1", Method: "POST", RawURI: "/login?next=%2Fhome", Proto: "HTTP/1.1", Host: "shop.example", HostHeader: "Shop.example:8443",
 		ClientIP: "203.0.113.50",
 		Header: map[string][]string{
 			"User-Agent":              {"Mozilla/5.0 test"},
@@ -87,7 +87,7 @@ func TestPostWithBodyAndTrustedMetadataOverride(t *testing.T) {
 	want := map[string]string{
 		"X-Crowdsec-Appsec-Ip":           "203.0.113.50",
 		"X-Crowdsec-Appsec-Uri":          "/login?next=%2Fhome",
-		"X-Crowdsec-Appsec-Host":         "shop.example",
+		"X-Crowdsec-Appsec-Host":         "Shop.example:8443",
 		"X-Crowdsec-Appsec-Verb":         "POST",
 		"X-Crowdsec-Appsec-Api-Key":      apiKey,
 		"X-Crowdsec-Appsec-User-Agent":   "Mozilla/5.0 test",

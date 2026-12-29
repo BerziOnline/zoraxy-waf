@@ -18,6 +18,14 @@ func validLimitState(l *limitReportState) bool {
 			len(r.EventID) > 64 || len(r.UserAgent) > 512 || len(r.ContentType) > 128 || len(r.App) > 256 || len(r.Link) > 4096 {
 			return false
 		}
+		if len(r.Events) > maxLimitEvents {
+			return false
+		}
+		for _, id := range r.Events {
+			if !validEventID(id) {
+				return false
+			}
+		}
 		for ip := range r.IPs {
 			if len(ip) > 45 {
 				return false

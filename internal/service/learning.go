@@ -289,7 +289,7 @@ type FindingView struct {
 	// name ("" = an own exception) and the variant (body-form, empty-body).
 	HandledBy      string `json:"handled_by,omitempty"`
 	HandledVariant string `json:"handled_variant,omitempty"`
-	// Status: open (a login or the own network: real users or the
+	// Status: open (a login or your own network: real users or the
 	// operator's automation; keeps the host learning), scanner (no login,
 	// from the internet; does not hold the host back), dismissed (marked as an
 	// attack), resolved (method allowed or exception covers it).
@@ -797,7 +797,7 @@ func (s *Service) LearningTick() []string {
 // applyMu and refuses a host that is gone or no longer ready.
 func (s *Service) graduate(host string, ls *LearnState) error {
 	{
-		note := fmt.Sprintf("Learning finished for %s after %d days: %d requests checked, no decisions open. The host now blocks attacks.", host, ls.Days, ls.Requests)
+		note := fmt.Sprintf(NoteLearned+"%s after %d days: %d requests checked, no decisions open. The host now blocks attacks.", host, ls.Days, ls.Requests)
 		_, err := s.ApplyNote(note, func(c *config.Config) error {
 			// Decide again under applyMu with the current configuration and
 			// record: a restart, a new finding, a removed exception or a longer

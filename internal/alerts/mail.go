@@ -27,6 +27,7 @@ import (
 	"net/smtp"
 	"net/textproto"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -37,7 +38,7 @@ type SMTP struct {
 	Host string `json:"host"`
 	Port int    `json:"port"`
 	// Security: "starttls" (usually port 587), "tls" (usually port 465) or
-	// "none" (a relay on the own network; a login then only to loopback).
+	// "none" (a relay on your own network; a login then only to loopback).
 	Security string `json:"security"`
 	Username string `json:"username,omitempty"`
 	Password string `json:"password,omitempty"`
@@ -400,8 +401,10 @@ func renderMailLinks(md, allow string) (plain, htmlBody string) {
 	md = strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(md)
 	var p, h strings.Builder
 	h.WriteString(`<div style="font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;font-size:14px;line-height:1.5;color:#1b1c1d">`)
+	start := h.Len()
 	const cell = `padding:4px 12px 4px 0;border-bottom:1px solid #e3e4e5`
 	var inList, inTable, tableHead bool
+	var heads []string // column heads of the running table, for the plain text
 	closeBlocks := func() {
 		if inList {
 			h.WriteString("</ul>")
@@ -424,7 +427,7 @@ func renderMailLinks(md, allow string) (plain, htmlBody string) {
 			}
 			if !inTable {
 				closeBlocks()
-				h.WriteString(`<table style="border-collapse:collapse;margin:8px 0">`)
+				h.WriteString(`<table style="border-collapse:collapse;margin:14px 0 8px">`)
 				inTable, tableHead = true, true
 			}
 			h.WriteString("<tr>")
@@ -440,11 +443,18 @@ func renderMailLinks(md, allow string) (plain, htmlBody string) {
 			}
 			h.WriteString("</tr>")
 			if tableHead {
-				tableHead = false
-				continue // "| | This period | Change |" has no plain-text use
+				tableHead, heads = false, cells
+				continue // the plain text names the columns in each row
 			}
 			if len(cells) > 0 {
-				p.WriteString(inlinePlainLinks(allow, cells[0]) + ": " + inlinePlainLinks(allow, strings.Join(nonEmpty(cells[1:]), " · ")) + "\n")
+				// "Attacks: 12 · 25–31 May: 9": the first number is this period.
+				values := slices.Clone(cells[1:])
+				for i := range values {
+					if i > 0 && values[i] != "" && i+1 < len(heads) && heads[i+1] != "" {
+						values[i] = heads[i+1] + ": " + values[i]
+					}
+				}
+				p.WriteString(inlinePlainLinks(allow, cells[0]) + ": " + inlinePlainLinks(allow, strings.Join(nonEmpty(values), " · ")) + "\n")
 			}
 		case strings.HasPrefix(line, "- "):
 			if !inList {
@@ -452,7 +462,7 @@ func renderMailLinks(md, allow string) (plain, htmlBody string) {
 				h.WriteString(`<ul style="margin:4px 0;padding-left:20px">`)
 				inList = true
 			}
-			h.WriteString("<li>" + inlineHTMLLinks(allow, line[2:]) + "</li>")
+			h.WriteString(`<li style="margin:3px 0">` + inlineHTMLLinks(allow, line[2:]) + "</li>")
 			p.WriteString("- " + inlinePlainLinks(allow, line[2:]) + "\n")
 		case strings.TrimSpace(line) == "":
 			closeBlocks()
@@ -463,11 +473,14 @@ func renderMailLinks(md, allow string) (plain, htmlBody string) {
 			if len(line) > 2 && strings.HasPrefix(line, "_") && strings.HasSuffix(line, "_") {
 				text, note = line[1:len(line)-1], true
 			}
-			if note {
-				h.WriteString(`<div style="color:#6b6f73">` + inlineHTMLLinks(allow, text) + "</div>")
-			} else {
-				h.WriteString("<div>" + inlineHTMLLinks(allow, text) + "</div>")
+			style := "" // blank lines leave no gap in HTML: section headings carry their own
+			switch {
+			case note:
+				style = ` style="color:#6b6f73;margin:4px 0"`
+			case h.Len() > start && len(line) > 4 && strings.HasPrefix(line, "**") && strings.HasSuffix(line, "**"):
+				style = ` style="margin-top:16px"`
 			}
+			h.WriteString("<div" + style + ">" + inlineHTMLLinks(allow, text) + "</div>")
 			p.WriteString(inlinePlainLinks(allow, text) + "\n")
 		}
 	}

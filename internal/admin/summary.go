@@ -175,7 +175,7 @@ func protection(cfg config.Config, h service.Health, feed events.Stats, sum Summ
 		add("mode", false, fmt.Sprintf("Report only by default: %d of %d hosts block", sum.Learning.Blocking, active), hostMix(sum.Learning), "Hosts", "hosts")
 	case cfg.Mode == config.ModeReport:
 		add("mode", false, "Report only: nothing is blocked",
-			fmt.Sprintf("%d attacks in the last 7 days reached your sites.", sum.History.D7.Attacks()), "Change default mode", "settings")
+			fmt.Sprintf("%d attacks in the last 7 days reached your sites.", sum.History.D7.AttacksPassed()), "Change default mode", "settings")
 	default:
 		if cfg.SetupRequired() {
 			add("mode", false, "Inspection is off", "", "Turn on", "overview")
@@ -411,10 +411,13 @@ func widget(sum Summary) Widget {
 	if hist.UsualDays > 0 {
 		avg = fmt.Sprintf("usually %.1f per day (last %d full days)", hist.UsualDay, hist.UsualDays)
 	}
+	if n := hist.Today.AttacksPassed(); n > 0 {
+		avg = fmt.Sprintf("%d not blocked (learning or report only) · %s", n, avg)
+	}
 	w.Metrics = append(w.Metrics,
-		WidgetMetric{Label: "Attacks today", Value: strconv.FormatUint(hist.Today.Attacks(), 10), Note: avg},
-		WidgetMetric{Label: "Blocked (24 h)", Value: strconv.FormatUint(hist.H24.Blocked, 10), Note: "stopped before routing"},
-		WidgetMetric{Label: "Not blocked (24 h)", Value: strconv.FormatUint(hist.H24.WouldBlock, 10), Note: "learning or report only"},
+		WidgetMetric{Label: "Attacks from outside today", Value: strconv.FormatUint(hist.Today.Attacks(), 10), Note: avg},
+		WidgetMetric{Label: "From your network (24 h)", Value: strconv.FormatUint(hist.H24.Own, 10), Note: "flagged by a rule, usually your own apps"},
+		WidgetMetric{Label: "Over a limit (24 h)", Value: strconv.FormatUint(hist.H24.Limited, 10), Note: "too large or too slow, no attack found"},
 		WidgetMetric{Label: "Not fully inspected (24 h)", Value: strconv.FormatUint(hist.H24.NotFullyInspected(), 10), Note: "engine errors, overload, passed partly inspected"})
 	for i, c := range sum.Ranking.Categories {
 		if i == 4 {

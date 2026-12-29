@@ -113,13 +113,14 @@ func TestGenericParserFailureAndLimits(t *testing.T) {
 		rule           int
 	}{
 		{"malformed-json", `{"a":`, "application/json", 200002},
-		{"depth", strings.Repeat("[", 1100) + "0" + strings.Repeat("]", 1100), "text/plain", 200002},
+		{"json_depth", strings.Repeat("[", 1100) + "0" + strings.Repeat("]", 1100), "text/plain", 200002},
+		{"json_memory", strings.Repeat("[", 900) + "0" + strings.Repeat("]", 900), "text/plain", 200002},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := post("/x", tc.ct, tc.body)
 			d, err := e.Inspect(context.Background(), r, engine.Options{ParanoiaLevel: 1, Exclusions: []engine.Exclusion{{RuleID: 920420, Protocol: "body-form"}}})
-			if tc.name == "depth" {
-				if err != engine.ErrResourceLimit || d.InspectionLimit != "json_depth" || !hasRuleInRange(d, tc.rule, tc.rule) {
+			if strings.HasPrefix(tc.name, "json_") {
+				if err != engine.ErrResourceLimit || d.InspectionLimit != tc.name || !hasRuleInRange(d, tc.rule, tc.rule) {
 					t.Fatalf("depth budget changed: %+v %v", d, err)
 				}
 			} else if err != nil || !d.Interrupted || !hasRuleInRange(d, tc.rule, tc.rule) {
@@ -154,5 +155,18 @@ func TestGenericBodyFormBudget(t *testing.T) {
 	t.Logf("128-KiB sniff: bytes=%d duration=%s processor=%s", len(r.Body), time.Since(start), p)
 	if !ok || p != "JSON" {
 		t.Fatal(fmt.Sprint(ok, p))
+	}
+}
+
+// The rules check the Host header as it was sent, also behind the name.
+func TestHostHeaderIsCheckedAsSent(t *testing.T) {
+	e := fieldEngine(t, 1000)
+	for header, found := range map[string]bool{"": false, "shop.example:443": false, "192.0.2.1:443": true} {
+		r := limitReq("GET", "/", "", "")
+		r.Host, r.HostHeader = "shop.example", header
+		d, err := e.Inspect(t.Context(), r, engine.Options{ParanoiaLevel: 1})
+		if err != nil || hasRuleInRange(d, 920350, 920350) != found {
+			t.Errorf("%q: %v %v", header, ruleIDs(d), err)
+		}
 	}
 }

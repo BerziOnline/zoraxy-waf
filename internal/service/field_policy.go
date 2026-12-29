@@ -34,6 +34,11 @@ func (s *Service) reportLimit(e config.Effective, p wire.InspectPayload, in limi
 	if len(learned) > 0 {
 		learnedMax = learned[0]
 	}
+	// Whoever chose to check only the start of large app data (not the default
+	// of older versions) knows it: events and reports count such requests.
+	if reason == "body" && action == "allowed_partial" && in.ContentClass == "structured" && e.StructuredOversize == config.OversizePrefix && len(p.Body) > 0 {
+		return
+	}
 	count, limit, policy := 0, 0, action
 	if reason == "fields" {
 		count, limit, policy = in.BodyFields, e.MaxFields, e.FieldOverflow
@@ -82,7 +87,11 @@ func (s *Service) recordEarlyLimit(snap *snapshot, e config.Effective, p wire.In
 		waitMS = wait[0]
 	}
 	id := events.NewID()
-	s.reportLimit(e, p, limitInput{WaitMS: waitMS, BodyBytes: len(p.Body), Incomplete: true, EventID: id, Status: status}, limitAction(e, action, status >= 400, true), reason, false)
+	outcome := limitAction(e, action, status >= 400, true)
+	if reason == "request_head" { // refused for what the client sent, no failure of the WAF
+		outcome = limitAction(e, action, action == events.ActionBlocked, false)
+	}
+	s.reportLimit(e, p, limitInput{WaitMS: waitMS, BodyBytes: len(p.Body), Incomplete: true, EventID: id, Status: status}, outcome, reason, false)
 	ev := events.FromRequest(&engine.Request{ID: id, Host: p.Host, RouteID: p.RouteID, Method: p.Method, RawURI: p.RequestURI, ClientIP: p.ClientIP, Header: p.Header}, nil)
 	ev.ClientIPClaimed = p.ClientIPClaimed
 	fields, text := snap.cfg.QoSClassification()
@@ -105,11 +114,33 @@ func (s *Service) recordEarlyLimit(snap *snapshot, e config.Effective, p wire.In
 	policy := "unknown"
 	stampLimits(&ev, e, in, policy)
 	ev.InspectionLimit = reason
-	ev.LimitAction = limitAction(e, action, status >= 400, true)
-	if reason == "time" || reason == "capacity" {
+	ev.LimitAction = outcome
+	switch reason {
+	case "time", "capacity":
 		ev.Error = ev.LimitExplanation()
+	case "request_head":
+		ev.Error = ""
 	}
 	s.ev.Add(ev)
+}
+
+// refuseHead decides about a request whose method, address or headers are too
+// long to check (wire.HeadStatus). A blocking host refuses it whatever happens
+// when checks fail: the client chose the length, and an attack could hide in it.
+func (s *Service) refuseHead(snap *snapshot, e config.Effective, p wire.InspectPayload, status int) wire.InspectResult {
+	p.RequestURI = p.RequestURI[:min(len(p.RequestURI), 4<<10)] // more is not shown anyway
+	action, result := events.ActionWouldBlock, wire.InspectResult{Action: "allow"}
+	s.mu.Lock()
+	if e.Mode == config.ModeBlock {
+		action, result = events.ActionBlocked, wire.InspectResult{Action: "deny", Status: status, Reason: "waf-request-head"}
+		s.stats.Blocked++
+	} else {
+		s.stats.WouldBlock++
+	}
+	s.mu.Unlock()
+	s.hist.RecordFlagged(action, events.MeansLimit)
+	s.recordEarlyLimit(snap, e, p, "request_head", action, status)
+	return result
 }
 
 // headerValue: the one value of a header (any case); empty when absent or sent

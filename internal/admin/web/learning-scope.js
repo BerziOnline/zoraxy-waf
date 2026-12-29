@@ -2,7 +2,7 @@ import {fieldWords,checkName} from './check-words.js';
 
 // Keep the evidence, displayed scope, preview payload and saved scope together.
 export const date=t=>new Date(t).toLocaleDateString('en-GB',{day:'numeric',month:'short',year:'numeric'});
-export const readable=p=>p.replaceAll('{id}','(any ID)');
+export const readable=p=>p.replaceAll('{id}','(any ID)').replaceAll('{any}','(any name)');
 // Long paths wrap after a slash, never inside a word (phone: '/api/import/northwind/batch').
 export function wrapPath(node){if(typeof document==='undefined'||!/\S{20,}/.test(node.textContent))return node;const text=node.textContent;node.replaceChildren(...text.split(/(?<=\/)/).flatMap((part,i)=>i?[document.createElement('wbr'),part]:[part]));return node;}
 export const ips=f=>f.client_count?`${f.client_count}${f.client_count>=32?'+':''} IP${f.client_count===1?'':'s'}`:'IP count not recorded';
@@ -34,10 +34,20 @@ export function scopeFor(r,f,data,enabled,addressReview=()=>({})){
  return {trusted,source,kind,parts,address,safe,review};
 }
 export const broadScope=(parts,a)=>parts.some(p=>!p.argument&&!p.protocol||!p.exact_host||/[*{]/.test(p.path)||p.argument.includes('{')||/(?:^\*|\.\*|\[\*\])$/.test(p.argument))||!!a&&(a.kind==='structured'||/[{*]/.test(a.path));
+// Several attack types in one field of one request (named by the server); '' otherwise.
+export const familyName=s=>s==='Cross-site scripting (XSS)'?'Script injection':s;
+export function mixedAttack(f){
+ const l=(f.mixed||[]).map(familyName);
+ return l.length>1?`${l.slice(0,-1).join(', ')} and ${l.at(-1)}`:'';
+}
+// Several checks of one attack type in one field of one request (named by the server); '' otherwise.
+export const strongAttack=f=>f.strong?`${f.strong.checks} ${familyName(f.strong.type)} checks`:'';
 export function suggestion(f,s,parts,a){
  if(broadScope(parts,a))return 'Keep blocking — the exception would be broad';
  if(!s.safe||!parts.length&&!a)return 'Keep blocking — no safe exception is available';
  if(f.scanner)return 'Keep blocking — possible scanner';
+ if(mixedAttack(f))return `Keep blocking — ${mixedAttack(f)} in one field`;
+ if(strongAttack(f))return `Keep blocking — ${strongAttack(f)} hit one field`;
  if(suggestAllow(s.kind,f,s.trusted))return `Allow — ${s.trusted?'from your network (confirmed)':'app profile matches'}`;
  return `Keep blocking — origin not confirmed · ${ips(f)}`;
 }
@@ -46,7 +56,7 @@ export function suggestion(f,s,parts,a){
 const plural=(n,w)=>`${n} ${w}${n===1?'':'s'}`;
 const APPS={mattermost:'Mattermost',immich:'Immich',authentik:'Authentik',nextcloud:'Nextcloud',vaultwarden:'Vaultwarden',gitea:'Gitea'};
 export const appName=id=>APPS[id]||(id?id[0].toUpperCase()+id.slice(1):'');
-function broadWhy(parts,a){
+export function broadWhy(parts,a){
  if(parts.some(p=>!p.argument&&!p.protocol))return 'the check would stop for the whole request';
  if(parts.some(p=>/(?:^\*|\.\*|\[\*\])$/.test(p.argument)||p.argument.includes('{')))return 'every field of that part of the request would skip the check';
  if(parts.some(p=>/[*{]/.test(p.path))||a&&/[{*]/.test(a.path))return 'it would cover several addresses, not just this one';
@@ -68,6 +78,7 @@ export function verdict(f,s,parts,a){
  if(!s.safe)return keep('No narrow exception is possible: no safe field limit is known for this address.');
  const origin=s.source==='From the internet'?'The requests came from the internet, not from your network.':'Not every request is confirmed to come from your network.';
  if(f.scanner)return keep('Only scanner rules matched: the requests name a known scanning tool.',s.trusted?'':origin);
+ if(mixedAttack(f)||strongAttack(f))return keep(`${mixedAttack(f)?`One request showed ${mixedAttack(f)} in the same field`:`${strongAttack(f)} of one request hit the same field`}. Real attacks look like this, normal apps rarely do.`,'Allow it only if you know the request: a test, or text with program code.',s.trusted?'It came from your own network. If you do not know it, check the device that sent it.':'');
  if(s.trusted)return allow(`All ${plural(f.count||0,'request')} came from your own network, confirmed on the connection itself.`,narrow(parts,a));
  if(suggestAllow(s.kind,f,s.trusted))return allow(`${appName(f.app_context)} uses this address: the ${appName(f.app_context)} profile on this host covers it.`,narrow(parts,a),`${origin.replace(/\.$/,'')}; the app profile decides here.`);
  return keep(origin,s.kind==='structured'&&f.app_context?'Large app requests from outside your network need more than a profile match.':'No app profile on this host covers this address.','An exception would let the same request through from anyone.');

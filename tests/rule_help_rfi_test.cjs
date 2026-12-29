@@ -1,7 +1,7 @@
 const assert=require('node:assert/strict');
 (async()=>{
  const {assessFinding,findingHelp,exceptionActionLabel}=await import('../internal/admin/web/rule-help.js');
- assert.equal(exceptionActionLabel([{id:931120,argument:'json.message'}]),'Allow this field');
+ assert.equal(exceptionActionLabel([{id:931120,argument:'json.message'}]),'Allow this field ›');
  const facts={931120:{family:'rfi'}};
  const base={host:'chat.example',method:'POST',path:'/api/v4/posts',count:2,rules:[{id:931120,argument:'json.message'}],evidence:{samples:2,scored_samples:2,max_score:5,facts_available:true,families:['rfi'],locations:['field value · json.message']}};
  const sentence='The flagged value was a sentence (it contained spaces), not a bare link. Remote file inclusion needs a bare link to a file.';

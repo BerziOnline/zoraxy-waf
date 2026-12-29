@@ -34,7 +34,7 @@ const fixture=spawn('python3',[join(__dirname,'ui_fixture.py')],{env:{...process
  await p.locator('#host-field-policy').screenshot({path:join(out,'host-fields.png')});
  await p.locator('#host-max-fields').fill('');await p.locator('#host-field-overflow').selectOption('');await save('#host-form');assert.equal((await cfg()).hosts['api.example'].max_fields||0,0);assert.equal((await cfg()).hosts['api.example'].field_overflow||'','');
  assert.match(await p.locator('#host-fields-impact').textContent(),/2500/);
- await p.locator('[data-tab="exceptions"]').click();await p.locator('#exception-add').click();await p.locator('#exception-rule').fill('200005');await p.locator('#exception-host').fill('api.example');await p.locator('#exception-path').fill('/bulk');
+ await p.locator('[data-tab="exceptions"]').click();await p.locator('#exception-add').click();await p.locator('#exception-manual').click();await p.locator('#exception-rule').fill('200005');await p.locator('#exception-host').fill('api.example');await p.locator('#exception-path').fill('/bulk');
  assert.match(await p.locator('#exception-scope').textContent(),/2500 fields per source/);assert.match(await p.locator('#exception-scope').textContent(),/other rules and body limits still apply/);
  await p.locator('#exception-cancel').click();await p.locator('[data-tab="settings"]').click();await p.locator('#settings-menu [data-settings="advanced"]').click();
  await p.locator('#max-fields').fill('10001');assert.equal(await p.locator('#max-fields').evaluate(e=>e.checkValidity()),false);await p.locator('#max-fields').fill('2500');

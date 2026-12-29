@@ -66,7 +66,7 @@ try{
  await finding.getByText('Technical details',{exact:true}).click();const scope=JSON.parse(await finding.locator('.scope-preview').innerText());
  assert.deepEqual(scope.map(({rule_id,host,method,path,argument})=>({rule_id,host,method,path,argument})),[{rule_id:942151,host:'chat.example',method:'POST',path:'/api/v4/posts',argument:'json.message'}]);assert.equal((await community()).entries.length,0);
  // Viewing the card has not saved an exception. Use the manual editor for the private reason and no-expiry checks.
- await frame.locator('[data-tab="exceptions"]').click();await frame.locator('#exception-add').click();
+ await frame.locator('[data-tab="exceptions"]').click();await frame.locator('#exception-add').click();await frame.locator('#exception-manual').click();
  for(const [id,value] of Object.entries({rule:scope[0].rule_id,host:scope[0].host,method:scope[0].method,path:scope[0].path,argument:scope[0].argument}))await frame.locator('#exception-'+id).fill(String(value));
  assert.equal((await community()).entries.length,0);
  await frame.locator('#exception-reason').fill('Local private reason not for publication');await frame.locator('#exception-never').check();await frame.getByRole('button',{name:'Save exception',exact:true}).click();await frame.locator('#exception-editor').waitFor({state:'hidden'});
@@ -90,7 +90,7 @@ try{
  await frame.locator('#community-switch').check();await frame.locator('#community-switch:enabled').waitFor();
  queued=(await community()).entries[0];await tick(queued.next);await waitItem(saved.id,e=>e.state==='sent');await refresh();assert.equal(submitted,preview);assert.equal(githubWrites,1);await row(saved.id).locator('> details').evaluate(e=>{e.open=true;});await row(saved.id).getByText('Sent patterns cannot be retracted here. Before approval, the maintainer can reject a pattern and close and empty its issue.',{exact:true}).waitFor();await pair('05-sent','#community-shared-card');
  // A real sent receipt plus a newly saved unknown app exercises mixed counts.
- await frame.locator('[data-tab="exceptions"]').click();await frame.locator('#exception-add').click();
+ await frame.locator('[data-tab="exceptions"]').click();await frame.locator('#exception-add').click();await frame.locator('#exception-manual').click();
  for(const [id,value] of Object.entries({'exception-rule':'942151','exception-host':'mixed-local.example','exception-path':'/api/local','exception-method':'POST','exception-argument':'json.message','exception-reason':'Mixed overview local example'}))await frame.locator('#'+id).fill(value);
  await frame.locator('#exception-never').check();await frame.getByRole('button',{name:'Save exception',exact:true}).click();await frame.locator('#exception-editor').waitFor({state:'hidden'});
  await frame.locator('[data-tab="overview"]').click();assert.equal(await frame.locator('#community-overview-notice').isVisible(),false);await pair('05b-overview-nothing-waiting','#overview');
@@ -133,7 +133,7 @@ try{
  assert.deepEqual(after.exceptions.find(e=>e.id===saved.id),saved);
  await row(saved.id).getByText('Local — Already in the app profile',{exact:true}).waitFor();
  // Add manual unknown / refused / waiting / future examples through the real UI.
- const add=async(name,path,host='chat.example',field='json.message')=>{await frame.locator('[data-tab="exceptions"]').click();await frame.locator('#exception-add').click();for(const [id,value] of Object.entries({'exception-rule':'942151','exception-host':host,'exception-path':path,'exception-method':'POST','exception-argument':field,'exception-reason':name}))await frame.locator('#'+id).fill(value);await frame.locator('#exception-never').check();await frame.getByRole('button',{name:'Save exception',exact:true}).click();await frame.locator('#exception-editor').waitFor({state:'hidden'});const ex=(await state()).exceptions.find(e=>e.reason===name);assert.ok(ex);return ex;};
+ const add=async(name,path,host='chat.example',field='json.message')=>{await frame.locator('[data-tab="exceptions"]').click();await frame.locator('#exception-add').click();await frame.locator('#exception-manual').click();for(const [id,value] of Object.entries({'exception-rule':'942151','exception-host':host,'exception-path':path,'exception-method':'POST','exception-argument':field,'exception-reason':name}))await frame.locator('#'+id).fill(value);await frame.locator('#exception-never').check();await frame.getByRole('button',{name:'Save exception',exact:true}).click();await frame.locator('#exception-editor').waitFor({state:'hidden'});const ex=(await state()).exceptions.find(e=>e.reason===name);assert.ok(ex);return ex;};
  const future=await add('Never share before app recognition','/api/future','future.example');await openShield();await row(future.id).getByRole('button',{name:'Never share',exact:true}).click();await waitItem(future.id,e=>e.excluded);await refresh();assert.equal(await row(future.id).getByRole('button',{name:'Share',exact:true}).count(),0);await row(future.id).locator('> details > summary').click();
  // Exclusion masks the original reason, but the missing body and lack of an
  // applied/selected app now retain the picker. Choosing an app must not consent.

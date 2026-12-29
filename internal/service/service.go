@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -100,6 +101,9 @@ type Service struct {
 	// falseBlocks lists the possible false blocks for the alert; installed
 	// by the admin UI, which owns the rule ("flagged requests").
 	falseBlocks atomic.Pointer[func() []alerts.FalseBlock]
+	// keptLimit answers whether the admin keeps all requests of a limit
+	// notice blocked; installed by the admin UI like falseBlocks.
+	keptLimit   atomic.Pointer[func() func(alerts.LimitRow) bool]
 	alertLink   alertLinkStore
 	meter       deviceMeter
 	capacity    capacityCounters
@@ -186,15 +190,7 @@ func New(o Options) (*Service, error) {
 	s := &Service{opts: o, gc: gc, current: newSnapshot(c, e), loadError: loadError, ev: events.NewStore(o.DataDir, c.Events.RingSize, c.Events.MaxFileKB*1024, c.Events.MaxFiles), hist: history.New(o.DataDir, o.Now), tally: tally.New(o.DataDir, time.Local), histDone: make(chan struct{}), learn: learning.Open(o.DataDir), limits: limitstats.New(), limitsSince: o.Now()}
 	total, heavy := c.QoSLimits(runtime.GOMAXPROCS(0))
 	s.qos = admission.NewWithClock(admission.Limits{Total: total, Heavy: heavy}, o.InspectionNow)
-	if s.tally.Fresh() {
-		// First start with rankings: count what the event log already holds.
-		events.ReadStored(o.DataDir, c.Events.MaxFiles, func(ev events.Event) {
-			if (ev.Action == events.ActionBlocked || ev.Action == events.ActionWouldBlock) && !ev.Uninspected() { // as counted live
-				s.tally.Add(attackOf(ev))
-			}
-		})
-		s.tally.Flush()
-	}
+	s.sortStored()
 	// The notifier exists before any loop can apply a configuration.
 	s.alertCtx, s.alertCancel = context.WithCancel(context.Background())
 	s.notifier = alerts.New("Zoraxy WAF", s.opts.Now)
@@ -290,6 +286,13 @@ func (s *Service) Close() {
 func (s *Service) Apply(mutate func(*config.Config) error) (config.Config, error) {
 	return s.ApplyNote("", mutate)
 }
+
+// Beginnings of the notes the report sums up per kind of change; a host
+// follows.
+const (
+	NoteLearned = "Learning finished for "
+	NoteProfile = "Applied reviewed service profile to "
+)
 
 // ApplyNote is Apply with a note in the change history, for changes the
 // plugin makes itself (activation, learning finished).
@@ -489,16 +492,19 @@ func (s *Service) alertProbe() alerts.Probe {
 	}
 	for _, b := range c.PathBudgets {
 		if expiry := b.Expiry(); !expiry.IsZero() {
-			p.Exceptions["path-budget:"+b.ID] = alerts.Expiring{Label: "Partial inspection on " + b.Host + " " + b.Method + " " + b.Path, ExpiresAt: expiry}
+			p.Exceptions["path-budget:"+b.ID] = alerts.Expiring{Label: "Partial inspection on " + b.Host + " " + b.Method + " " + config.ReadablePath(b.Path), ExpiresAt: expiry}
 		}
 	}
 	// The usual rate: complete days before today, at most 7.
 	if h := s.hist.Summary(time.Local); h.UsualDays > 0 {
-		p.UsualKnown, p.UsualPerHour = true, h.UsualDay/24
+		p.UsualKnown, p.UsualPerHour = true, h.UsualHits/24
 	}
 	// Built outside the notifier's lock: the list comes from the recent events.
 	if c.Alerts.Enabled && c.Alerts.FalseBlocks {
 		p.FalseBlocks = s.FalseBlocks()
+	}
+	if c.Alerts.Enabled {
+		p.KeptLimit = s.KeptLimit()
 	}
 	return p
 }
@@ -517,13 +523,25 @@ func (s *Service) FalseBlocks() []alerts.FalseBlock {
 	return nil
 }
 
+// SetKeptLimitSource installs the lookup of the admin's "Keep blocking"
+// decisions for limit notices.
+func (s *Service) SetKeptLimitSource(f func() func(alerts.LimitRow) bool) { s.keptLimit.Store(&f) }
+
+// KeptLimit returns the lookup for this moment; nil without any decision.
+func (s *Service) KeptLimit() func(alerts.LimitRow) bool {
+	if f := s.keptLimit.Load(); f != nil && *f != nil {
+		return (*f)()
+	}
+	return nil
+}
+
 // burstSummary condenses the attack events since a time for an attack-rate
 // alert: counts, top sources, attack types and targets (path and field name,
 // never values), and the hosts that let attacks through.
 func (s *Service) burstSummary(since time.Time) alerts.Burst {
 	var b alerts.Burst
 	ips, types, targets, passed, country := map[string]int{}, map[string]int{}, map[string]int{}, map[string]bool{}, map[string]string{}
-	for _, ev := range s.ev.List(events.Filter{Since: since}) {
+	for _, ev := range s.ev.List(events.Filter{Since: since, Attacks: true}) {
 		host := ev.RouteID
 		if host == "" {
 			host = ev.Host
@@ -677,11 +695,18 @@ func (s *Service) inspect(w http.ResponseWriter, r *http.Request) {
 	defer s.release(snap)
 	path, _, _ := strings.Cut(p.RequestURI, "?")
 	effective := snap.cfg.EffectiveRequest(p.Host, p.RouteID, p.Method, path, s.opts.Now())
+	if p.HeadCut && p.Host == "" && snap.cfg.BlocksAnywhere() {
+		effective.Mode = config.ModeBlock // it may be meant for a host that blocks
+	}
 	if effective.Mode == config.ModeOff {
 		s.mu.Lock()
 		s.stats.Skipped++
 		s.mu.Unlock()
 		JSON(w, wire.InspectResult{Action: "allow"})
+		return
+	}
+	if status := p.HeadStatus(); status != 0 {
+		JSON(w, s.refuseHead(snap, effective, p, status))
 		return
 	}
 	result, err := s.evaluate(r.Context(), snap, effective, p, entry)
@@ -718,11 +743,18 @@ func (s *Service) sniff(w http.ResponseWriter, r *http.Request) {
 	defer s.release(snap)
 	path, _, _ := strings.Cut(p.RequestURI, "?")
 	effective := snap.cfg.EffectiveRequest(p.Host, p.RouteID, p.Method, path, s.opts.Now())
+	if p.HeadCut && p.Host == "" && snap.cfg.BlocksAnywhere() {
+		effective.Mode = config.ModeBlock // it may be meant for a host that blocks
+	}
 	if effective.Mode == config.ModeOff {
 		s.mu.Lock()
 		s.stats.Skipped++
 		s.mu.Unlock()
 		w.WriteHeader(wire.SniffSkip)
+		return
+	}
+	if status := p.HeadStatus(); status != 0 {
+		answerSniff(w, s.refuseHead(snap, effective, p, status))
 		return
 	}
 	missing := s.noteBody(p, effective.MaxBodyKB)
@@ -754,6 +786,10 @@ func (s *Service) sniff(w http.ResponseWriter, r *http.Request) {
 		s.sniffFailure(w, effective.FailClosed && effective.Mode == config.ModeBlock)
 		return
 	}
+	answerSniff(w, result)
+}
+
+func answerSniff(w http.ResponseWriter, result wire.InspectResult) {
 	if result.Action == "deny" {
 		w.Header().Set("X-Zoraxy-Deny-Status", strconv.Itoa(result.Status))
 		if result.Reason != "" {
@@ -908,27 +944,24 @@ func declaresBody(h map[string][]string) bool {
 	return false
 }
 
+// maxPayload holds the longest request the WAF checks (wire.HeadStatus):
+// address and host are sent twice and up to six times as long when encoded,
+// then the headers and 128 KiB of body.
+const maxPayload = 2 << 20
+
 func (s *Service) decodePayload(w http.ResponseWriter, r *http.Request) (wire.InspectPayload, bool) {
-	const maxPayload = 2 << 20
-	if r.ContentLength > maxPayload {
-		http.Error(w, "Payload too large", 413)
-		return wire.InspectPayload{}, false
-	}
 	p, err := wire.DecodeInspectPayload(r.Body, maxPayload)
 	if err != nil {
 		s.mu.Lock()
 		s.stats.BadRequests++
 		s.mu.Unlock()
-		code := 400
-		if strings.Contains(err.Error(), "size limit") {
-			code = 413
-		}
-		http.Error(w, "Invalid inspection payload", code)
+		http.Error(w, "Invalid inspection payload", 400)
 		return wire.InspectPayload{}, false
 	}
-	p.ClientIPChecked = true
+	p.HostHeader, p.Host = p.Host, config.RoutedHost(p.Host)
+	p.ClientIPChecked = !p.HeadCut // without the headers nobody can tell
 	peer := parseClientAddress(p.RemoteAddr)
-	p.ClientIPVerified = peer.IsValid() && (p.ClientIP == "" || parseClientAddress(p.ClientIP) == peer) && forwardHeadersAgree(p.Header, peer)
+	p.ClientIPVerified = p.ClientIPChecked && peer.IsValid() && (p.ClientIP == "" || parseClientAddress(p.ClientIP) == peer) && forwardHeadersAgree(p.Header, peer)
 	if ip := effectiveClientIP(p); ip != p.ClientIP {
 		p.ClientIPClaimed, p.ClientIP = p.ClientIP, ip
 		s.mu.Lock()
@@ -1003,7 +1036,7 @@ func (s *Service) evaluate(ctx context.Context, snap *snapshot, effective config
 	start := s.opts.InspectionNow()
 	measure("inspect")
 	waitMS := float64(start.Sub(queued)) / float64(time.Millisecond)
-	req := &engine.Request{ID: events.NewID(), Method: p.Method, RawURI: p.RequestURI, Proto: p.Proto, Host: p.Host, RouteID: p.RouteID, ClientIP: p.ClientIP, Header: p.Header, Body: p.Body, BodyTruncated: p.BodyTruncated}
+	req := &engine.Request{ID: events.NewID(), Method: p.Method, RawURI: p.RequestURI, Proto: p.Proto, Host: p.Host, HostHeader: p.HostHeader, RouteID: p.RouteID, ClientIP: p.ClientIP, Header: p.Header, Body: p.Body, BodyTruncated: p.BodyTruncated}
 	if len(req.Body) > effective.MaxBodyKB*1024 {
 		req.Body = req.Body[:effective.MaxBodyKB*1024]
 		req.BodyTruncated = true
@@ -1043,7 +1076,16 @@ func (s *Service) evaluate(ctx context.Context, snap *snapshot, effective config
 		// on a fail-open host that would let it through.
 		err = ctx.Err()
 	}
-	inspectionFailed := err != nil
+	// JSON with a rest that cannot be checked is the request's doing, not a
+	// failure of the WAF. The failure policy must not turn it into a pass: an
+	// attack could hide behind it.
+	uncheckable := errors.Is(err, engine.ErrResourceLimit)
+	if uncheckable {
+		// The parser's own rules only repeat the reason; an exception for them
+		// would not let the request pass.
+		d.Matches = slices.DeleteFunc(d.Matches, func(m engine.Match) bool { return m.RuleID == 200002 || config.IsFieldLimitRule(m.RuleID) })
+	}
+	inspectionFailed := err != nil && !uncheckable
 	policyOversize := req.BodyTruncated && !missingBody && oversizePolicy == "reject"
 	// The client stopped sending before Zoraxy's wait ran out: the rest of
 	// the body is unread, not too large. Same rejection, own reason and 408.
@@ -1056,6 +1098,10 @@ func (s *Service) evaluate(ctx context.Context, snap *snapshot, effective config
 		// A known byte-limit violation is an explicit policy decision, not
 		// an engine failure that fail-open may silently turn into a pass.
 		d.Interrupted, d.Status, err = true, byteStatus, nil
+	}
+	uncheckable = uncheckable && !policyOversize // the size limit comes first
+	if uncheckable {
+		d.Interrupted, d.Status, err = true, http.StatusBadRequest, nil
 	}
 	limitReason := d.InspectionLimit
 	if policyOversize && d.Status == byteStatus {
@@ -1106,6 +1152,9 @@ func (s *Service) evaluate(ctx context.Context, snap *snapshot, effective config
 			if policyOversize && d.Status == byteStatus {
 				result.Reason = denyText
 			}
+			if uncheckable {
+				result.Reason = "waf-" + strings.ReplaceAll(limitReason, "_", "-")
+			}
 		}
 	} else if partial != "" {
 		// What was inspected is clean, the rest was not seen: the body behind
@@ -1154,18 +1203,19 @@ func (s *Service) evaluate(ctx context.Context, snap *snapshot, effective config
 		s.learn.Observe(effective.Key, s.opts.Now())
 		s.learn.ObservePath(effective.Key, path, learning.WithLoginHeader(req.Header), s.opts.Now())
 	}
-	s.hist.Record(action)
+	if action == events.ActionAllowed { // all others are counted below, with their event
+		s.hist.Record(action)
+	}
 	if err == nil && partial != "" && result.Action != "deny" {
 		// Reached the service partly inspected: counted per host, also when
 		// the inspected part held an attack the mode did not block. A request
 		// the engine failed on was not inspected at all and counts as an error.
 		s.hist.RecordPartial(effective.Key, partial)
 	}
-	if action == events.ActionBlocked || action == events.ActionWouldBlock {
-		s.notifier.RecordAttack(action == events.ActionBlocked)
-	}
 	unusual, learnedMax := s.observeLimitInput(effective, p, input, limitAction(effective, action, result.Action == "deny", err != nil))
-	if limitReason != "" {
+	// The limits have their own notices. A request the rules refused is no
+	// limit notice, even if its body was cut (events.RuleBlock).
+	if limitReason != "" && !(events.Event{Action: action, Status: eventStatus, InspectionLimit: limitReason, Matches: d.Matches}).RuleBlock() {
 		ref := input
 		if action != events.ActionAllowed { // stored below under the request's ID
 			ref.EventID, ref.Status = req.ID, eventStatus
@@ -1227,8 +1277,19 @@ func (s *Service) evaluate(ctx context.Context, snap *snapshot, effective config
 			}
 			ev.Coverage = "unknown"
 		}
-		attack := action == events.ActionBlocked || action == events.ActionWouldBlock
-		if attack {
+		meaning := ev.Meaning()
+		attack := meaning == events.MeansAttack
+		if meaning != "" {
+			s.hist.RecordFlagged(action, meaning)
+		} else {
+			s.hist.Record(action)
+		}
+		// A limit block has its own alert; a wave of rule hits counts from
+		// anywhere, a taken-over device in your own network included.
+		if meaning != "" && meaning != events.MeansLimit {
+			s.notifier.RecordAttack(action == events.ActionBlocked)
+		}
+		if meaning != "" {
 			ev.Country = s.geo.cached(ev.ClientIP)
 		}
 		s.opts.Names.Name(ev.ClientIP) // looked up now, so alerts and lists can name it
@@ -1244,7 +1305,7 @@ func (s *Service) evaluate(ctx context.Context, snap *snapshot, effective config
 			}
 		}
 		result.EventID = ev.ID
-		if action == events.ActionWouldBlock && (effective.Mode == config.ModeLearn || effective.Mode == config.ModeReport) {
+		if action == events.ActionWouldBlock && !uncheckable && (effective.Mode == config.ModeLearn || effective.Mode == config.ModeReport) {
 			// Login is judged on all original header names; the event keeps a
 			// capped list only.
 			modernFieldFinding := effective.StructuredOversize != "legacy" && effective.StructuredOversize != "" && d.FieldLimit
@@ -1285,6 +1346,38 @@ func exceptionLabel(e config.Exception) string {
 		return fmt.Sprintf("field %s not inspected on %s %s", e.Argument, e.Host, e.Path)
 	}
 	return fmt.Sprintf("rule %d on %s %s", e.RuleID, e.Host, e.Path)
+}
+
+// sortStored tells attacks from outside, own apps and mere limits apart in
+// counters an older version wrote, once, from the event log. It also fills
+// the rankings of a first start.
+func (s *Service) sortStored() {
+	fresh := s.tally.Fresh()
+	if !fresh && !s.tally.Unsorted() && !s.hist.Unsorted() {
+		return
+	}
+	var flagged []history.Flagged
+	var stored []tally.Stored
+	for _, ev := range s.ev.List(events.Filter{Action: events.ActionBlocked + "," + events.ActionWouldBlock}) {
+		meaning := ev.Meaning()
+		// At full capacity a recorded oversize request was counted as an error.
+		if !(ev.NotInspected && ev.Action == events.ActionWouldBlock && ev.InspectionLimit == "body") {
+			flagged = append(flagged, history.Flagged{Time: ev.Time, Meaning: meaning, Passed: ev.Action == events.ActionWouldBlock, Count: max(1, uint64(ev.CoalescedCount))})
+		}
+		switch {
+		case fresh && meaning == events.MeansAttack:
+			s.tally.Add(attackOf(ev))
+		case !fresh && !ev.Uninspected(): // what older versions counted
+			stored = append(stored, tally.Stored{Attack: attackOf(ev), Outside: meaning == events.MeansAttack})
+		}
+	}
+	if s.hist.Unsorted() {
+		s.hist.Sort(flagged)
+	}
+	if s.tally.Unsorted() {
+		s.tally.Rebuild(stored)
+	}
+	s.tally.Flush()
 }
 
 // attackOf is the aggregate view of an attack event: the target is the

@@ -268,3 +268,12 @@ func TestBoundedTextSurvivesTheJournal(t *testing.T) {
 		}
 	}
 }
+
+// The link is its own line, not part of the last list entry.
+func TestLinkAfterAList(t *testing.T) {
+	for msg, want := range map[string]string{"Report\n- a\n- b\n": "- b\n\n[Open the WAF]", "- a\ntext": "- a\ntext\n[Open the WAF]", "": "\n[Open the WAF]"} {
+		if got := (Alert{Message: msg, Link: alertBase + "#open-tab=overview"}).withLinkLine(); !strings.Contains(got, want) {
+			t.Errorf("%q: %q", msg, got)
+		}
+	}
+}

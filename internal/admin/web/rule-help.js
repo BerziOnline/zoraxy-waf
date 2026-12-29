@@ -122,7 +122,7 @@ const joinWords=xs=>xs.length<3?xs.join(' and '):xs.slice(0,-1).join(', ')+', an
 export function exceptionActionLabel(rules){
  const ids=[...new Set(rules.map(r=>r.id))];
  if(!ids.length)return 'Exception details ›';
- if(ids.length===1&&ids[0]===931120&&rules.every(r=>r.argument))return new Set(rules.map(r=>r.argument)).size===1?'Allow this field':'Allow these fields';
+ if(ids.length===1&&ids[0]===931120&&rules.every(r=>r.argument))return new Set(rules.map(r=>r.argument)).size===1?'Allow this field ›':'Allow these fields ›';
  return rules.length===1?`Exception for ${ids[0]} ›`:ids.length===1?`Exceptions for rule ${ids[0]} ›`:`Exceptions for ${ids.length} rules ›`;
 }
 export function exceptionLoss(f,exceptionRules){

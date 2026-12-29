@@ -62,8 +62,19 @@ func TestLoadFitsEntriesThatNeverMatched(t *testing.T) {
 	if ValidKey("[2001:db8::1]") {
 		t.Fatal("bracketed keys never match CanonicalHost and must be refused")
 	}
-	if CanonicalHost("[2001:DB8::1]:443") != "2001:db8::1" || CanonicalHost("App.Example.") != "app.example" {
-		t.Fatal("canonical host")
+	for host, want := range map[string]string{
+		"[2001:DB8::1]:443": "2001:db8::1", "[2001:db8::1]": "2001:db8::1",
+		"App.Example": "app.example", "app.example:8443": "app.example", "app.example:1:2": "app.example", "app.example:[": "app.example",
+		"app.example::1": "app.example", "db::1": "db", "2001:db8::1": "2001", "app.example.": "app.example.", " app.example": " app.example",
+		"[app.example]:443": "[app.example]", "[app.example]": "[app.example]", "[192.0.2.1]:443": "[192.0.2.1]", "192.0.2.1:443": "192.0.2.1", "[": "[", "[:": "[", "[]": "[]", ":443": "", "": "",
+	} {
+		// What a request is stored under must stay the same when it is read again.
+		if got := RoutedHost(host); got != want || CanonicalHost(got) != want || RoutedHost(want) != want && want != "2001:db8::1" {
+			t.Errorf("%q: %q, want %q", host, got, want)
+		}
+	}
+	if CanonicalHost("2001:DB8::1") != "2001:db8::1" || CanonicalHost("[2001:db8::1]:443") != "2001:db8::1" || CanonicalHost("App.Example:443") != "app.example" {
+		t.Error("stored names")
 	}
 	bad := got.Exceptions[0]
 	bad.Path = "/a/x*/b"

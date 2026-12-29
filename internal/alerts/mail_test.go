@@ -510,17 +510,17 @@ func TestNotifierSendsMail(t *testing.T) {
 	if _, plain, _ := srv.last(t); !strings.Contains(plain, "Zoraxy WAF alerting works") || n.Stats().Sent != 1 {
 		t.Fatalf("test alert not in the mailbox: %q", plain)
 	}
-	if sent, err := n.ReportTo(context.Background(), "Weekly report", "**Weekly report**\nAll hosts block.\n\n| | This period | Change |\n|---|---:|---:|\n| Attacks | 12 | +3 |\n| Blocked | 12 | +3 |\n\n- `shop.example` **7**\n_Rankings on record since 2 Nov._", nil, func(string) bool { return false }); err != nil || len(sent) != 1 {
+	if sent, err := n.ReportTo(context.Background(), "Weekly report", "✅ **No attacks from outside.**\nAll hosts block.\n\n| Requests | 2–8 Nov | 26 Oct – 1 Nov |\n|---|---:|---:|\n| Attacks | 12 | 9 |\n| Blocked | 12 | 9 |\n\n**By host**\n- `shop.example` **7**\n\n_Recorded since 2 Nov._", nil, func(string) bool { return false }); err != nil || len(sent) != 1 {
 		t.Fatal(sent, err)
 	}
 	m, plain, htmlBody := srv.last(t)
 	if subject, _ := new(mime.WordDecoder).DecodeHeader(m.Header.Get("Subject")); subject != "Zoraxy WAF – Weekly report" {
 		t.Fatalf("subject %q", subject)
 	}
-	if !strings.Contains(plain, "Attacks: 12 · +3\n") || strings.Contains(plain, "|") || !strings.Contains(plain, "- shop.example 7\n") || !strings.Contains(plain, "Rankings on record since 2 Nov.") {
+	if !strings.Contains(plain, "Attacks: 12 · 26 Oct – 1 Nov: 9\n") || strings.Contains(plain, "|") || !strings.Contains(plain, "- shop.example 7\n") || !strings.Contains(plain, "Recorded since 2 Nov.") {
 		t.Fatalf("report as plain text:\n%s", plain)
 	}
-	if !strings.Contains(htmlBody, "<table") || !strings.Contains(htmlBody, ">Attacks</td>") || !strings.Contains(htmlBody, "<li><code") || strings.Contains(htmlBody, "|") {
+	if !strings.Contains(htmlBody, "<table") || !strings.Contains(htmlBody, ">Attacks</td>") || !strings.Contains(htmlBody, `<li style="margin:3px 0"><code`) || !strings.Contains(htmlBody, `<div style="margin-top:16px"><strong>By host`) || strings.Contains(htmlBody, "|") {
 		t.Fatalf("report as HTML:\n%s", htmlBody)
 	}
 }

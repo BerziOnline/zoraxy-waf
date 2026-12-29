@@ -6,7 +6,9 @@
 package coraza
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"regexp"
@@ -71,8 +73,8 @@ Include @crs-setup.conf.example
 SecAction "id:900000,phase:1,pass,t:none,nolog,setvar:tx.blocking_paranoia_level=%[1]d"
 SecAction "id:900110,phase:1,pass,t:none,nolog,setvar:tx.inbound_anomaly_score_threshold=%[2]d,setvar:tx.outbound_anomaly_score_threshold=4"
 Include @owasp_crs/REQUEST-*.conf
-# Evaluate detectable attacks before mapping a parser resource failure to
-# fail-open/closed. Reuse 200002 so existing scoped exceptions still apply.
+# Evaluate detectable attacks before refusing a body for its unseen rest.
+# Reuse 200002 so existing scoped exceptions still apply.
 SecRule REQBODY_ERROR "!@eq 0" "id:200002,phase:2,t:none,log,deny,status:400,msg:'Failed to parse request body.',logdata:'%%{reqbody_error_msg}',severity:2"
 SecRule ARGUMENTS_LIMIT_REACHED|REQBODY_ERROR_MSG "@rx ^1$|byte budget" "id:%[6]d,phase:2,t:none,log,deny,status:400,msg:'Body has more fields than the WAF reads (%[4]d, or the memory budget for JSON): the fields behind the limit are not inspected'"
 `, pl, threshold, MaxBody, limit, config.FieldLimitRuleURL, config.FieldLimitRuleBody)
@@ -278,11 +280,20 @@ func (e *Engine) Close() error {
 // and between processing steps; a running rule phase is not interruptible,
 // so the caller bounds concurrency and request/body size.
 func (e *Engine) Inspect(ctx context.Context, r *engine.Request, o engine.Options) (d engine.Decision, err error) {
-	if err := ctx.Err(); err != nil {
-		return d, err
-	}
 	if o.MaxFields == 0 {
 		o.MaxFields = config.FieldLimit
+	}
+	defer func() {
+		// Time may run out before the body is measured. One that cannot be
+		// checked to the end is refused for that, not passed on as a failed check.
+		if errors.Is(err, context.DeadlineExceeded) && readAsJSON(r, o) {
+			if limit := jsonLimit(r.Body, o.MaxFields, jsonBudget(len(r.Body), o.MaxFields)); limit != "" {
+				d.InspectionLimit, err = limit, engine.ErrResourceLimit
+			}
+		}
+	}()
+	if err := ctx.Err(); err != nil {
+		return d, err
 	}
 	if o.URLMaxFields == 0 {
 		o.URLMaxFields = o.MaxFields
@@ -309,13 +320,13 @@ func (e *Engine) Inspect(ctx context.Context, r *engine.Request, o engine.Option
 	} else {
 		tx = waf.NewTransaction()
 	}
-	urlLimit := false
+	urlLimit, limit := false, "" // limit: what ends the check of a JSON body early
 	defer func() {
 		// Coverage survives deadline/error exits and clearing the shared native
 		// flag between URL/body phases; argument collections are never modified.
 		d.FieldLimit = d.FieldLimit || urlLimit || fieldLimitReached(tx)
 		if d.InspectionLimit == "" {
-			d.InspectionLimit = resourceLimit(tx)
+			d.InspectionLimit = resourceLimit(tx, limit)
 		}
 		// Logging phase and cleanup run on every exit path.
 		tx.ProcessLogging()
@@ -390,13 +401,9 @@ func (e *Engine) Inspect(ctx context.Context, r *engine.Request, o engine.Option
 		proto = "HTTP/1.1"
 	}
 	tx.ProcessURI(r.RawURI, r.Method, proto)
-	host := r.Host
-	if h, _, ok := strings.Cut(host, ":"); ok && !strings.HasPrefix(host, "[") {
-		host = h
-	}
-	tx.SetServerName(config.CanonicalHost(host))
-	if r.Host != "" {
-		tx.AddRequestHeader("Host", r.Host)
+	tx.SetServerName(config.CanonicalHost(r.Host))
+	if host := cmp.Or(r.HostHeader, r.Host); host != "" {
+		tx.AddRequestHeader("Host", host)
 	}
 	keys := make([]string, 0, len(r.Header))
 	for k := range r.Header {
@@ -419,7 +426,7 @@ func (e *Engine) Inspect(ctx context.Context, r *engine.Request, o engine.Option
 		return d, err
 	}
 	if it := tx.ProcessRequestHeaders(); it != nil {
-		return e.finish(tx, it)
+		return e.finish(tx, it, limit)
 	}
 	if processor != "" {
 		// Phase-one defaults may select a parser, so force the reviewed processor
@@ -437,20 +444,30 @@ func (e *Engine) Inspect(ctx context.Context, r *engine.Request, o engine.Option
 		return d, err
 	}
 	if len(r.Body) > 0 {
-		if it, _, err := tx.WriteRequestBody(r.Body); err != nil {
+		var it *types.Interruption
+		var err error
+		if strings.EqualFold(tx.(variableState).Variables().RequestBodyProcessor().Get(), "json") {
+			it, limit, err = writeJSON(tx, r.Body, o.MaxFields)
+		} else {
+			it, _, err = tx.WriteRequestBody(r.Body)
+		}
+		if err != nil {
 			return d, fmt.Errorf("write body: %w", err)
 		} else if it != nil {
-			return e.finish(tx, it)
+			return e.finish(tx, it, limit)
 		}
 	}
 	if err := ctx.Err(); err != nil {
+		if limit != "" { // known already: not for lack of time
+			return e.finish(tx, nil, limit)
+		}
 		return d, err
 	}
 	it, err := tx.ProcessRequestBody()
 	if err != nil {
 		return d, fmt.Errorf("process body: %w", err)
 	}
-	return e.finish(tx, it)
+	return e.finish(tx, it, limit)
 }
 
 var scoreRx = regexp.MustCompile(`Total Score: (\d+)`)

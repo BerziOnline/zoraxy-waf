@@ -9,7 +9,10 @@ import (
 
 // These are pinned Coraza parser errors, never raw error text in events.
 // A field-count exception must not hide an independent parser resource limit.
-func resourceLimit(tx types.Transaction) string {
+func resourceLimit(tx types.Transaction, measured string) string {
+	if measured != "" {
+		return measured
+	}
 	msg := tx.(variableState).Variables().RequestBodyErrorMsg().Get()
 	switch {
 	case strings.Contains(msg, "byte budget"):
@@ -20,12 +23,12 @@ func resourceLimit(tx types.Transaction) string {
 	return ""
 }
 
-func (e *Engine) finish(tx types.Transaction, it *types.Interruption) (engine.Decision, error) {
+func (e *Engine) finish(tx types.Transaction, it *types.Interruption, measured string) (engine.Decision, error) {
 	d := e.decide(tx, it)
-	d.InspectionLimit = resourceLimit(tx)
+	d.InspectionLimit = resourceLimit(tx, measured)
 	if d.InspectionLimit != "" {
-		// The parser-error/limit rule is not an attack. Hand resource exhaustion
-		// to the explicit host failure policy. A real attack still wins.
+		// The parser-error/limit rule is not an attack. The caller decides
+		// about a request with an unseen rest. A real attack still wins.
 		if it == nil || it.RuleID == 200002 || it.RuleID == 200005 {
 			d.Interrupted = false
 			return d, engine.ErrResourceLimit

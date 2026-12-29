@@ -85,8 +85,13 @@ func (c Config) validatePathBudgets() error {
 			return fmt.Errorf("path_budgets: missing, duplicate or invalid id")
 		}
 		ids[p.ID] = true
-		if !validBudgetHost(p.Host) || !limitstats.ValidMethod(p.Method) || !limitstats.ValidPath(p.Path) {
+		if !validBudgetHost(p.Host) || !limitstats.ValidMethod(p.Method) || !limitstats.ValidPattern(p.Path) {
 			return fmt.Errorf("path budget %q requires an exact canonical host, uppercase method and exact/{id} path", p.ID)
+		}
+		// Whatever passes unchecked in app data or beyond the field limit could
+		// hide an attack: a setting for any name covers uploads only.
+		if strings.Contains(p.Path, limitstats.AnyName) && (p.StructuredOversize != "" || p.URLMaxFields != 0 || p.BodyMaxFields != 0 || p.URLFieldOverflow != "" || p.FieldOverflow != "") {
+			return fmt.Errorf("address %q: a setting for any name in one place can only allow large uploads. Use exact addresses for the rest.", ReadablePath(p.Path))
 		}
 		if err := validateFieldPolicy(p.BodyMaxFields, p.FieldOverflow, true); err != nil {
 			return fmt.Errorf("path budget %q: %w", p.ID, err)
@@ -123,35 +128,38 @@ func (c Config) validatePathBudgets() error {
 				url = p.URLMaxFields
 			}
 			if body != url {
-				return fmt.Errorf("Edit the address setting: URL and body field limits must be equal (%s %s).", p.Method, strings.ReplaceAll(p.Path, "{id}", "(any ID)"))
+				return fmt.Errorf("Edit the address setting: URL and body field limits must be equal (%s %s).", p.Method, ReadablePath(p.Path))
 			}
 		}
 		for _, other := range c.PathBudgets[:i] {
 			if p.Host == other.Host && p.Method == other.Method && pathSpecificity(p.Path) == pathSpecificity(other.Path) && pathsOverlap(p.Path, other.Path) {
-				return fmt.Errorf("address settings for %s %s overlap. Edit the existing setting or choose a more specific address.", p.Method, strings.ReplaceAll(p.Path, "{id}", "(any ID)"))
+				return fmt.Errorf("address settings for %s %s overlap. Edit the existing setting or choose a more specific address.", p.Method, ReadablePath(p.Path))
 			}
 		}
 	}
 	return nil
 }
 
-func pathSpecificity(path string) int { return -strings.Count(path, "{id}") }
+// ReadablePath shows an address pattern in words.
+func ReadablePath(p string) string {
+	return strings.NewReplacer("{id}", "(any ID)", limitstats.AnyName, "(any name)").Replace(p)
+}
+
+// More literal segments win; an ID is more specific than any name.
+func pathSpecificity(path string) int {
+	return -strings.Count(path, "{id}") - limitstats.MaxPathLength*strings.Count(path, limitstats.AnyName)
+}
+
+// pathsOverlap: some request path could match both patterns.
 func pathsOverlap(a, b string) bool {
 	x, y := strings.Split(a, "/"), strings.Split(b, "/")
 	if len(x) != len(y) {
 		return false
 	}
 	for i := range x {
-		if x[i] == y[i] {
-			continue
+		if !limitstats.Covers("/"+x[i], "/"+y[i]) && !limitstats.Covers("/"+y[i], "/"+x[i]) {
+			return false
 		}
-		if x[i] == "{id}" && limitstats.Match("/{id}", "/"+y[i]) {
-			continue
-		}
-		if y[i] == "{id}" && limitstats.Match("/{id}", "/"+x[i]) {
-			continue
-		}
-		return false
 	}
 	return true
 }
@@ -182,14 +190,22 @@ func (c Config) hostFieldConfiguration(h HostOverride) FieldConfiguration {
 
 // EffectiveRequest composes global -> host/route -> exact-host path. More
 // literal segments win. Validation rejects equal-specificity overlaps. Matching
-// a path applies one complete entry; it never merges two path approvals.
+// a path applies one complete entry; it never merges two path approvals. Only
+// the large uploads of an {any} entry also reach an address with other
+// settings of its own: such an entry says nothing else, and it ends by itself.
 func (c Config) EffectiveRequest(host, route, method, path string, now time.Time) Effective {
 	e := c.Effective(host, route)
 	var chosen *PathBudget
+	var wide *PathBudget // the closest {any} entry
 	for i := range c.PathBudgets {
 		p := &c.PathBudgets[i]
 		if p.Host != CanonicalHost(host) || p.Method != method || !c.PathBudgetInForce(*p, now) || !limitstats.Match(p.Path, path) {
 			continue
+		}
+		if strings.Contains(p.Path, limitstats.AnyName) {
+			if wide == nil || pathSpecificity(p.Path) > pathSpecificity(wide.Path) {
+				wide = p
+			}
 		}
 		if chosen == nil || pathSpecificity(p.Path) > pathSpecificity(chosen.Path) {
 			chosen = p
@@ -217,6 +233,8 @@ func (c Config) EffectiveRequest(host, route, method, path string, now time.Time
 	}
 	if p.UploadOversize != "" {
 		e.UploadOversize = p.UploadOversize
+	} else if wide != nil && wide.UploadOversize != "" {
+		e.UploadOversize = wide.UploadOversize
 	}
 	return e
 }

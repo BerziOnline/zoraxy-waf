@@ -21,7 +21,11 @@ func (e Event) limitExplanation(detail inspectiontext.Context) string {
 	if e.Action == ActionError && e.timingMissing {
 		return "The check did not finish; the older plugin version did not record why. " + inspectiontext.FailureOutcome(e.LimitAction)
 	}
+	detail.Chosen = e.chosenPartial()
 	reason, count, limit := e.LimitKind(), e.BodyFields, e.FieldLimit
+	if e.RuleBlock() {
+		return inspectiontext.RuleBlock(reason, e.Action == ActionBlocked)
+	}
 	if reason == "fields" {
 		reason = "body_fields"
 		if e.URLFields > e.URLFieldLimit {

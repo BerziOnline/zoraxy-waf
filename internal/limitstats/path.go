@@ -8,6 +8,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"zoraxy-waf-plugin/internal/pathscope"
 )
 
 const (
@@ -60,6 +62,47 @@ func ValidMethod(method string) bool {
 // path cleaning, case folding or slash collapsing is performed.
 func ValidPath(pattern string) bool {
 	return !strings.ContainsAny(pattern, "?#") && validRawPath(pattern, true)
+}
+
+// AnyName stands for any one whole segment. Only an address the admin widened
+// carries it; observed paths and proposals never do.
+const AnyName = "{any}"
+
+// ValidPattern accepts what ValidPath accepts plus one entire {any} segment,
+// except as the first one: that would cover unrelated services.
+func ValidPattern(pattern string) bool {
+	switch strings.Count(pattern, AnyName) {
+	case 0:
+		return ValidPath(pattern)
+	case 1:
+	default:
+		return false
+	}
+	segments := strings.Split(pattern, "/")
+	for i, s := range segments {
+		if s == AnyName {
+			if i < 2 {
+				return false
+			}
+			segments[i] = "{id}"
+		}
+	}
+	return ValidPath(strings.Join(segments, "/"))
+}
+
+// Covers: every request path that other matches (an exact path or a pattern)
+// is also matched by pattern.
+func Covers(pattern, other string) bool {
+	a, b := strings.Split(pattern, "/"), strings.Split(other, "/")
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] && !(a[i] == AnyName && pathscope.SafeSegment(b[i])) && !(a[i] == "{id}" && id(b[i])) {
+			return false
+		}
+	}
+	return true
 }
 
 func validRawPath(path string, placeholders bool) bool {
@@ -142,10 +185,12 @@ func Normalise(path string) string {
 }
 
 // Match compares raw path bytes exactly, except that entire {id} pattern
-// segments match the same ID classes used by Normalise. A literal {id} in a
-// request is not an ID; an escaped ID is not decoded into one.
+// segments match the same ID classes used by Normalise and entire {any}
+// segments match one name. A literal {id} in a request is not an ID; an
+// escaped ID is not decoded into one. A name with an encoded slash or dot
+// never matches: the service may read it as another address.
 func Match(pattern, path string) bool {
-	if !ValidPath(pattern) {
+	if !ValidPattern(pattern) {
 		return false
 	}
 	p := rawPath(path, false)
@@ -157,11 +202,16 @@ func Match(pattern, path string) bool {
 		return false
 	}
 	for i := range a {
-		if a[i] == "{id}" {
+		switch {
+		case a[i] == "{id}":
 			if !id(b[i]) {
 				return false
 			}
-		} else if a[i] != b[i] {
+		case a[i] == AnyName:
+			if !pathscope.SafeSegment(b[i]) {
+				return false
+			}
+		case a[i] != b[i]:
 			return false
 		}
 	}

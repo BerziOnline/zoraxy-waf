@@ -1,6 +1,8 @@
 package events
 
 import (
+	"net/netip"
+	"slices"
 	"strings"
 
 	"zoraxy-waf-plugin/internal/config"
@@ -107,7 +109,153 @@ func (ev Event) Category() string {
 	if len(ev.Matches) > 0 {
 		return "Engine rule"
 	}
-	return "Unknown"
+	switch ev.LimitKind() {
+	case "":
+		return categoryUnknown
+	case "body":
+		return "Body too large"
+	case "body_wait":
+		return "Connection broke off"
+	case "fields":
+		return "Too many fields"
+	case "json_depth", "json_memory":
+		return "JSON too complex"
+	case "request_head":
+		return "Address or headers too long"
+	}
+	return "Not checked in time"
+}
+
+// categoryUnknown also named blocks by a limit before they had their own
+// category; the rankings keep such rows for 32 days.
+const categoryUnknown = "Unknown"
+
+func (ev Event) inCategory(name string) bool {
+	if name == categoryUnknown {
+		_, rule := ev.FirstRule()
+		return !rule && len(ev.Matches) == 0 && (ev.Action == ActionBlocked || ev.Action == ActionWouldBlock)
+	}
+	return ev.Category() == name
+}
+
+// ByteBlock is a block for what the WAF could not read: the body was over the
+// limit (413), the client paused while sending it (408), its JSON was too
+// complex (400) or method, address or
+// headers were too long (400, 414, 431). Such a request stays blocked whatever rules it also touched,
+// so allowing a rule would change nothing.
+func (ev Event) ByteBlock() bool {
+	switch ev.LimitKind() {
+	case "body":
+		return ev.Status == 413
+	case "body_wait":
+		return ev.Status == 408
+	case "json_depth", "json_memory":
+		return ev.Status == 400
+	case "request_head":
+		return true
+	}
+	return false
+}
+
+// chosenPartial: large app data passed with only its start checked, because
+// the admin chose that for the address or host. The default of older versions
+// ("legacy") does the same without anyone having chosen it.
+func (ev Event) chosenPartial() bool {
+	return ev.ContentClass == "structured" && ev.StructuredOversize == config.OversizePrefix && ev.Partial == PartialBody &&
+		ev.LimitKind() == "body" && ev.LimitAction == "allowed_partial" && ev.ObservedBodyBytes > 0
+}
+
+// LimitOnly: a size, time or capacity limit stopped the request, and what was
+// inspected held no attack.
+func (ev Event) LimitOnly() bool {
+	if ev.Uninspected() {
+		return true
+	}
+	if ev.LimitKind() == "" {
+		return false
+	}
+	size := ev.ByteBlock()
+	return !slices.ContainsFunc(ev.Matches, func(m engine.Match) bool {
+		// Below firstCRSRule: the plugin's own parser and limit rules. A mere
+		// protocol finding (numeric host name) did not stop a request that was
+		// refused for its size or for a pause.
+		k := Category(m.RuleID)
+		return m.RuleID >= firstCRSRule && k != "" && !(size && k == "Protocol violation")
+	})
+}
+
+const firstCRSRule = 900000
+
+// RuleBlock: the request also reached a size, field or sending limit, but the
+// limit did not decide. The rules refused it (or would have) for what was
+// found in the checked part, so it must not be explained as a size problem.
+func (ev Event) RuleBlock() bool {
+	if ev.Action != ActionBlocked && ev.Action != ActionWouldBlock {
+		return false
+	}
+	switch ev.LimitKind() {
+	case "body", "body_wait", "fields", "json_depth", "json_memory":
+	default:
+		return false
+	}
+	return !ev.LimitOnly() && !ev.ByteBlock() && !slices.ContainsFunc(ev.Matches, func(m engine.Match) bool { return config.IsFieldLimitRule(m.RuleID) })
+}
+
+// MixedAttack names the attack types that hit one and the same field, when
+// there are several; nil otherwise. An app trips one type now and then, two
+// at once in one field look like a real attack wherever the request came from.
+func (ev Event) MixedAttack() []string {
+	fields := map[string][]string{}
+	var out []string
+	for _, p := range DetectionParts(ev) {
+		k := Category(p.RuleID)
+		if p.Argument == "" || !attackType(p.RuleID) || slices.Contains(fields[p.Argument], k) {
+			continue
+		}
+		fields[p.Argument] = append(fields[p.Argument], k)
+		if l := fields[p.Argument]; len(l) > 1 && len(l) > len(out) {
+			out = l
+		}
+	}
+	out = slices.Clone(out)
+	slices.Sort(out)
+	return out
+}
+
+// Strong is an attack type that several rules agree on in one field.
+type Strong struct {
+	Type   string `json:"type"`
+	Checks int    `json:"checks"`
+}
+
+// StrongAttack names the attack type several rules agree on in one and the
+// same field; nil otherwise. A false alarm usually trips one or two rules,
+// whoever sent it.
+func (ev Event) StrongAttack() *Strong {
+	type spot struct{ field, kind string }
+	seen := map[spot][]int{}
+	var out *Strong
+	for _, p := range DetectionParts(ev) {
+		k := spot{p.Argument, Category(p.RuleID)}
+		if p.Argument == "" || !attackType(p.RuleID) || slices.Contains(seen[k], p.RuleID) {
+			continue
+		}
+		seen[k] = append(seen[k], p.RuleID)
+		need := 3
+		if p.RuleID < 930000 {
+			need = 2 // request smuggling and header injection: few rules, no app content
+		}
+		if n := len(seen[k]); n >= need && (out == nil || n > out.Checks) {
+			out = &Strong{k.kind, n}
+		}
+	}
+	return out
+}
+
+// attackType: the rule looks for an attack in a value. Format, method,
+// scanner and multipart checks do not.
+func attackType(rule int) bool {
+	return rule >= 921000 && rule < 922000 || rule >= 930000 && rule < 935000 || rule >= 941000 && rule < 945000
 }
 
 // Where names the part of the request the first detection rule matched, in
@@ -176,4 +324,41 @@ func plainName(s string) bool {
 		}
 	}
 	return true
+}
+
+// What a blocked or recorded request means for the admin.
+const (
+	MeansAttack = "attack" // a rule hit from outside
+	MeansOwn    = "own"    // a rule hit from your own network: usually an app or a test
+	MeansLimit  = "limit"  // a size, time or capacity limit, no attack found
+)
+
+// Meaning sorts the blocked and recorded requests; "" for all others. Every
+// number, ranking and report uses this one sorting.
+func (ev Event) Meaning() string {
+	switch {
+	case ev.Action != ActionBlocked && ev.Action != ActionWouldBlock:
+		return ""
+	case ev.LimitOnly():
+		return MeansLimit
+	case ev.Local():
+		return MeansOwn
+	}
+	return MeansAttack
+}
+
+// PrivateIP reports an address in a private, loopback or link-local network.
+func PrivateIP(ip string) bool {
+	a, err := netip.ParseAddr(ip)
+	a = a.Unmap()
+	return err == nil && (a.IsPrivate() || a.IsLoopback() || a.IsLinkLocalUnicast())
+}
+
+// Local says whether a request came from a private address. When the core's
+// answer and the address the trusted proxy appended disagree (ClientIPClaimed
+// is set), one of them was chosen by the client and the plugin cannot know
+// which: the request counts as local only if both are. No marker means an
+// older event whose stored address may be client-chosen.
+func (ev Event) Local() bool {
+	return ev.ClientIPChecked && PrivateIP(ev.ClientIP) && (ev.ClientIPClaimed == "" || PrivateIP(ev.ClientIPClaimed))
 }

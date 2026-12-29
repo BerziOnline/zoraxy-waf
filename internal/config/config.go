@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"sort"
@@ -605,18 +606,37 @@ func (c Config) Clone() Config {
 	return d
 }
 
-// CanonicalHost lowercases, strips a port and a trailing dot.
-func CanonicalHost(h string) string {
-	h = strings.ToLower(strings.TrimSpace(h))
-	if !strings.Contains(h, ":") {
-		// The usual Host header: no port, no IPv6 (and no error value
-		// allocated on every request).
-	} else if host, _, err := net.SplitHostPort(h); err == nil {
-		h = host
-	} else if strings.HasPrefix(h, "[") && strings.HasSuffix(h, "]") {
-		h = h[1 : len(h)-1]
+// RoutedHost is the name Zoraxy routes a request by: its Host in lower case,
+// up to the first colon, whatever follows it. Nothing else is tidied up, not
+// even a space or a dot at the end: a client could otherwise pick the settings
+// of a host its request does not go to. Only an IPv6 address in brackets, which
+// Zoraxy never routes to a host of its own, is kept as a name.
+func RoutedHost(host string) string {
+	host = strings.ToLower(host)
+	name, _, _ := strings.Cut(host, ":")
+	if name == host || host[0] != '[' {
+		return name
 	}
-	return strings.TrimSuffix(h, ".")
+	address, _, err := net.SplitHostPort(host)
+	if err != nil {
+		address = strings.TrimSuffix(host[1:], "]")
+	}
+	if a, err := netip.ParseAddr(address); err != nil || !a.Is6() {
+		return name
+	}
+	return address
+}
+
+// CanonicalHost is RoutedHost for a stored or typed name. There an IPv6
+// address may come without brackets; the Host of a request must not be read
+// that way (db::1 goes to the host db).
+func CanonicalHost(name string) string {
+	if strings.Contains(name, ":") {
+		if _, err := netip.ParseAddr(name); err == nil {
+			return strings.ToLower(name)
+		}
+	}
+	return RoutedHost(name)
 }
 
 // lookupKey returns the hosts-map key applying to a request: the route id
@@ -712,6 +732,16 @@ func (c Config) Effective(host, routeID string) Effective {
 	}
 	e.FailClosed = c.FailClosed != c.inverted(host, routeID)
 	return e
+}
+
+// BlocksAnywhere: requests to at least one host are blocked.
+func (c Config) BlocksAnywhere() bool {
+	for _, h := range c.Hosts {
+		if h.Mode == ModeBlock {
+			return true
+		}
+	}
+	return c.Mode == ModeBlock
 }
 
 // ParanoiaLevels lists the distinct paranoia levels referenced by the config,

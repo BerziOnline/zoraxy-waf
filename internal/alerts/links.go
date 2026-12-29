@@ -110,6 +110,14 @@ func ValidLinkBase(s string) (string, error) {
 	return "", errors.New("The address is too long")
 }
 
+// AppLabel is appLabel for the report. The result can hold text the client
+// chose: show it as code.
+func AppLabel(ua string) string { return appLabel(ua) }
+
+// EventsURL opens the event list filtered by the given values; "" while the
+// plugin page address is not known.
+func (n *Notifier) EventsURL(q url.Values) string { return n.linker().eventsURL(q) }
+
 // appLabel names the client program from its User-Agent in a few words, for
 // the admin who has to decide whether the request is theirs. It is a hint,
 // never a decision input: any client can send any User-Agent.
@@ -256,7 +264,11 @@ func (a Alert) withLinkLine() string {
 	case strings.Contains(a.Link, "#open-events?"):
 		label = "Open these requests in the WAF"
 	}
-	return strings.TrimRight(a.Message, "\n") + "\n" + link(label, a.Link)
+	text, end := strings.TrimRight(a.Message, "\n"), "\n"
+	if strings.HasPrefix(text[strings.LastIndexByte(text, '\n')+1:], "- ") {
+		end = "\n\n" // else Markdown makes the link part of the last list entry
+	}
+	return text + end + link(label, a.Link)
 }
 
 // pathPattern turns a normalised path ("/a/{id}/b") into the event list's
@@ -265,6 +277,9 @@ func pathPattern(p string) string { return strings.ReplaceAll(p, "{id}", "*") }
 
 // falseBlockURL lists the blocked requests of one false-block pattern.
 func (l linker) falseBlockURL(b FalseBlock) string {
+	if b.Scan != nil { // its newest request; the decision there is for the whole test
+		return l.eventURL(b.Scan.Event)
+	}
 	q := url.Values{"host": {b.Host}, "method": {b.Method}, "path": {pathPattern(b.Path)}}
 	if b.Rule > 0 {
 		q.Set("rule_ids", fmt.Sprint(b.Rule))

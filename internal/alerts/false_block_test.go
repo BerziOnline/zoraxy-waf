@@ -297,3 +297,41 @@ func TestFalseBlockAlertNamesItsSources(t *testing.T) {
 		t.Fatalf("no sources, no line: %s", a.Message)
 	}
 }
+
+// Several attack types in one field are no typical mistake: the notice must
+// not talk the admin into allowing it, and names the device to look at.
+func TestMixedAttackIsNotCalledAMistake(t *testing.T) {
+	b := chatBlock(time.Now())
+	b.Mixed = []string{"Cross-site scripting (XSS)", "SQL injection"}
+	b.Sources, b.DistinctSources = []Top{{Key: "192.168.1.8", Count: 4}}, 1
+	a := falseBlockAlert(b)
+	if a.Title != "Blocked attack pattern from your own network" || strings.Contains(a.Message, "most likely a user") || strings.Contains(a.Message, "allow them") {
+		t.Errorf("%s: %s", a.Title, a.Message)
+	}
+	for _, want := range []string{"Cross-site scripting (XSS) and SQL injection in the same field", "Keep blocking", "192.168.1.8", "check the device"} {
+		if !strings.Contains(a.Message, want) {
+			t.Errorf("missing %q: %s", want, a.Message)
+		}
+	}
+	b.Local, b.LocalCount = false, 0
+	if a := falseBlockAlert(b); a.Title != "Blocked attack pattern from several addresses" || strings.Contains(a.Message, "check the device") {
+		t.Errorf("%s: %s", a.Title, a.Message)
+	}
+}
+
+func TestSecurityTestNotice(t *testing.T) {
+	b := FalseBlock{Key: "probe:a1", Host: "api.example", Count: 31, Local: true, Last: time.Now(), Sources: []Top{{Key: "192.168.1.8", Count: 31}}, DistinctSources: 1, Scan: &Scan{Kinds: 9, Seconds: 14}}
+	a := falseBlockAlert(b)
+	if a.Title != "Security test or scan from your own network" || strings.Contains(a.Message, "allow them") {
+		t.Errorf("%s: %s", a.Title, a.Message)
+	}
+	for _, want := range []string{"api.example: 31 requests", "9 different kinds of check within 14 seconds", "192.168.1.8", "check the device"} {
+		if !strings.Contains(a.Message, want) {
+			t.Errorf("missing %q: %s", want, a.Message)
+		}
+	}
+	b.Scan, b.Strong = nil, "3 SQL injection checks"
+	if a := falseBlockAlert(b); a.Title != "Blocked attack pattern from your own network" || !strings.Contains(a.Message, "3 SQL injection checks hit the same field") {
+		t.Errorf("%s: %s", a.Title, a.Message)
+	}
+}

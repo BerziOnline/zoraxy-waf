@@ -137,7 +137,11 @@ func (s *Service) qosRejected(snap *snapshot, e config.Effective, p wire.Inspect
 		s.stats.Saturated++
 	}
 	s.mu.Unlock()
-	s.hist.Record(action)
+	if policy {
+		s.hist.RecordFlagged(action, events.MeansLimit)
+	} else {
+		s.hist.Record(action)
+	}
 	ev := events.FromRequest(&engine.Request{ID: events.NewID(), Host: p.Host, RouteID: p.RouteID, Method: p.Method, RawURI: p.RequestURI, ClientIP: p.ClientIP, Header: p.Header}, nil)
 	ev.ClientIPClaimed = p.ClientIPClaimed
 	ev.ClientIPChecked = p.ClientIPChecked

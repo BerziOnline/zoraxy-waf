@@ -27,13 +27,13 @@ func TestOfficialPluginsCompileAndRemainHostScoped(t *testing.T) {
 		}
 		return d
 	}
-	for _, host := range []string{"cloud.example.test", "CLOUD.EXAMPLE.TEST.:443"} {
+	for _, host := range []string{"cloud.example.test", "CLOUD.EXAMPLE.TEST:443", "cloud.example.test:443:1"} {
 		d := inspectWith(host, withMethod("PROPFIND", get("/remote.php/dav/files/user/Documents/")))
 		if d.Interrupted {
 			t.Errorf("profiled WebDAV false positive: %v", ruleIDs(d))
 		}
 	}
-	for _, host := range []string{"other.example.test", "cloudXexample.test", "cloud.example.test.attacker.test", "prefixcloud.example.test"} {
+	for _, host := range []string{"other.example.test", "cloudXexample.test", "cloud.example.test.attacker.test", "prefixcloud.example.test", "cloud.example.test.", "[cloud.example.test]:443"} {
 		d := inspectWith(host, withMethod("PROPFIND", get("/remote.php/dav/files/user/Documents/")))
 		if !d.Interrupted || !hasRuleInRange(d, 911100, 911100) {
 			t.Errorf("plugin leaked onto %s: %v", host, ruleIDs(d))

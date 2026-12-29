@@ -11,8 +11,8 @@ export function fieldImpact(limit, policy, mode, alertsReady) {
  return outcome + (alertsReady ? ' Notifications use the saved alert receivers.' : ' Events are recorded, but notifications are off: under Settings › Notifications, enable alerts and save a receiver.');
 }
 export function partialDescription(ev) {
- if (ev.inspection_limit === 'json_memory') return 'JSON expansion exceeded the inspection memory budget';
- if (ev.inspection_limit === 'json_depth') return 'JSON nesting exceeded the inspection depth budget';
+ if (ev.inspection_limit === 'json_memory') return 'JSON unpacks to more than can be checked in time';
+ if (ev.inspection_limit === 'json_depth') return 'JSON nested too deep to check to the end';
  if (ev.partial === 'fields') return ev.field_limit > 0 ? `fields behind the first ${ev.field_limit} not inspected` : 'fields beyond the inspection limit not inspected';
  return 'body partly inspected';
 }

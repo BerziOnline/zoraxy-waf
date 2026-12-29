@@ -14,7 +14,7 @@ test('opening an event reads current findings for its decision',async()=>{
  const {assessFinding}=await import('../internal/admin/web/rule-help.js');
  const f={app_context:'mattermost',count:1,rules:[{id:931120,argument:'json.message'}],evidence:{samples:1,rfi_value_spaces:true}};
  const resolve=(hosts,suggestion)=>{assert.equal(fresh,true,'host data refreshed before assessment');assert.equal(hosts,current);assert.equal(suggestion,row);assessed=true;return f};
- const run=new Function('api','resolveFinding','allowRequest','$','addressKind','assessFinding','findingInput',`const config={revision:1},hostsData={hosts:[]},ruleFacts={},FIELD_LIMIT_RULES=[],el=null,button=null;${src};return suggestions`)(api,resolve,options=>options.legitimate,()=>({querySelector:()=>null}),()=>null,assessFinding,input=>input);
+ const run=new Function('api','resolveFinding','allowRequest','$','addressKind','assessFinding','findingInput','uncheckable',`const config={revision:1},hostsData={hosts:[]},ruleFacts={},FIELD_LIMIT_RULES=[],el=null,button=null;${src};return suggestions`)(api,resolve,options=>options.legitimate,()=>({querySelector:()=>null}),()=>null,assessFinding,input=>input,()=>'');
  const recommendation=()=>run({id:'one'},{isConnected:true},{});
  assert.equal(await recommendation(),true);assert.ok(assessed);
  f.status='dismissed';assert.equal(await recommendation(),false,'marked as attack is not a legitimate profile match');

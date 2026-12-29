@@ -48,13 +48,13 @@ func TestThirdPartyPluginExclusionsRemainHostScoped(t *testing.T) {
 		}, 942100},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			lookalikes := []string{otherHost, tc.anotherProfileHost, "x" + tc.host, tc.host + ".example.test", strings.Replace(tc.host, ".", "x", 1)}
+			lookalikes := []string{otherHost, tc.anotherProfileHost, "x" + tc.host, tc.host + ".example.test", strings.Replace(tc.host, ".", "x", 1), tc.host + "."}
 			for _, host := range lookalikes {
 				if d := inspectHost(t, host, tc.request()); !hasRuleInRange(d, tc.rule, tc.rule) {
 					t.Errorf("host %s lost CRS rule %d: %v", host, tc.rule, ruleIDs(d))
 				}
 			}
-			for _, host := range []string{tc.host, strings.ToUpper(tc.host) + ".:443"} {
+			for _, host := range []string{tc.host, strings.ToUpper(tc.host) + ":443"} {
 				if d := inspectHost(t, host, tc.request()); d.Interrupted || hasRuleInRange(d, tc.rule, tc.rule) {
 					t.Errorf("profiled host %s still flags legitimate traffic: %v", host, ruleIDs(d))
 				}

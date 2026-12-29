@@ -33,10 +33,10 @@ func TestFilterAttackTypeAndFirstRule(t *testing.T) {
 	}
 }
 
-// Requests turned away or passed because inspection capacity ran out are
-// stored as blocked or would-block, but the rankings do not count them as
-// attacks: Filter.Attacks leaves them out the same way.
-func TestFilterAttacksLeavesOutCapacityEvents(t *testing.T) {
+// Requests that a size limit or lacking inspection capacity stopped are stored
+// as blocked or would-block, but no rule found an attack in them: the attack
+// alert does not count them and Filter.Attacks leaves them out.
+func TestFilterAttacksLeavesOutLimitEvents(t *testing.T) {
 	attack := Event{Action: ActionBlocked, Matches: []engine.Match{{RuleID: 942100}}}
 	limit := Event{Action: ActionBlocked, InspectionLimit: "body", Coverage: "partial"}
 	qos := Event{Action: ActionWouldBlock, InspectionLimit: "client_share", Coverage: "unknown", Error: CapacityExhausted}
@@ -46,13 +46,13 @@ func TestFilterAttacksLeavesOutCapacityEvents(t *testing.T) {
 	passed := Event{Action: ActionWouldBlock, Coverage: "unknown", InspectionLimit: "core_passed", Error: "Core passed it on before inspection finished", Matches: []engine.Match{{RuleID: 942100}}} // inspected in part: counted
 	f := Filter{Attacks: true}
 	for _, c := range []struct {
-		ev   Event
-		want bool
-	}{{attack, true}, {limit, true}, {qos, false}, {big, false}, {share, false}, {marked, false}, {passed, true}} {
+		ev              Event
+		want, inspected bool
+	}{{attack, true, true}, {limit, false, true}, {qos, false, false}, {big, false, false}, {share, false, false}, {marked, false, false}, {passed, true, true}} {
 		if got := f.match(&c.ev); got != c.want {
 			t.Errorf("%s %s: got %v", c.ev.Action, c.ev.InspectionLimit, got)
 		}
-		if c.ev.Uninspected() == c.want {
+		if c.ev.Uninspected() == c.inspected {
 			t.Errorf("Uninspected() of %s %s", c.ev.Action, c.ev.InspectionLimit)
 		}
 	}

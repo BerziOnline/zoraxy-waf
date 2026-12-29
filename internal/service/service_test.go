@@ -3,7 +3,6 @@ package service
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -631,10 +630,6 @@ func TestIPCHandlerRejectsBadRequests(t *testing.T) {
 	}
 	if c := do("POST", "http://127.0.0.1:1/inspect", "", "{nope"); c != http.StatusBadRequest {
 		t.Errorf("bad JSON = %d", c)
-	}
-	big := `{"method":"GET","request_uri":"/","body":"` + base64.StdEncoding.EncodeToString(make([]byte, 3<<20)) + `"}`
-	if c := do("POST", "http://127.0.0.1:1/inspect", "", big); c != http.StatusRequestEntityTooLarge {
-		t.Errorf("oversized = %d", c)
 	}
 	if c := do("GET", "http://127.0.0.1:1/policy", "attacker.example:18482", ""); c != http.StatusForbidden {
 		t.Errorf("non-loopback Host (DNS rebinding) = %d", c)

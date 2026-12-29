@@ -42,7 +42,7 @@ const BASE = 'http://127.0.0.1:18483/plugin.ui/io.github.berzionline.zoraxy.waf/
         // Attacks of two types, on two hosts, from two IPs (the fixture's hosts learn: recorded, not blocked).
         const ctx = page.context();
         const attack = (host, ip, q) => ctx.request.post('http://127.0.0.1:18482/inspect', {data: {method: 'GET', host, hostname: host, request_uri: '/search?q=' + encodeURIComponent(q), proto: 'HTTP/1.1', client_ip: ip, remote_addr: ip + ':4000', route_id: host, protocol_version: 1, header: {'User-Agent': ['Mozilla/5.0'], 'Accept': ['text/html'], 'Accept-Language': ['en-US']}}});
-        for (const [host, ip, q] of [['shop.example', '203.0.113.10', '<script>alert(1)</script>'], ['shop.example', '203.0.113.10', '<img src=x onerror=alert(2)>'], ['api.example', '10.0.0.41', "1' UNION SELECT password FROM users--"]]) {
+        for (const [host, ip, q] of [['shop.example', '203.0.113.10', '<script>alert(1)</script>'], ['shop.example', '203.0.113.10', '<img src=x onerror=alert(2)>'], ['api.example', '203.0.113.11', "1' UNION SELECT password FROM users--"], ['api.example', '10.0.0.41', "1' UNION SELECT password FROM users--"]]) {
           // Learning takes effect once the new settings are in place: a request
           // in that moment is still handled as before (protection off, no event).
           let r, ev;
@@ -74,7 +74,8 @@ const BASE = 'http://127.0.0.1:18483/plugin.ui/io.github.berzionline.zoraxy.waf/
         return {q, rows};
       };
       const host = (await page.locator('#top-hosts .rank-label').first().textContent().catch(() => '')).split(' · ')[0];
-      await follow('attacks today', () => page.locator('#hm-today').click(), {action: 'blocked,would_block', since: true});
+      const today = await follow('attacks today', () => page.locator('#hm-today').click(), {action: 'blocked,would_block', means: 'attack', since: true});
+      check(`${width} attacks today: from outside only`, today.rows.every(e => !e.client_ip.startsWith('10.')) && String(today.rows.length) === await page.evaluate(() => document.getElementById('hm-today').textContent), String(today.rows.length));
       // The link sets the visible filters: period, both result chips; the period line names it.
       check(`${width} attacks today: period select`, await page.locator('#filter-period').inputValue() === 'today');
       check(`${width} attacks today: chips`, JSON.stringify(await page.locator('#chips [aria-pressed=true]').evaluateAll(b => b.map(x => x.dataset.chip))) === '["blocked","would_block"]');
@@ -83,8 +84,6 @@ const BASE = 'http://127.0.0.1:18483/plugin.ui/io.github.berzionline.zoraxy.waf/
       const shortIDs = await page.locator('#event-list code.event-id').allTextContents();
       check(`${width} event ids shown`, shortIDs.length > 0 && shortIDs.every(x => /^[0-9a-f]{8}$/.test(x)), shortIDs.join(','));
       if (width === 390) {
-        // Own-network client: its host name under the IP.
-        check(`${width} client name`, /10\.0\.0\.41\s*desk\.example/.test(await page.locator('#event-list').innerText()), (await page.locator('#event-list').innerText()).slice(0, 300));
         await page.locator('#filters-toggle').click();
         check(`${width} filters panel opens`, await page.locator('#more-filters').isVisible() && await page.locator('#filters-toggle').getAttribute('aria-expanded') === 'true');
         const one = page.waitForResponse(r => r.url().includes('/api/events?') && new URL(r.url()).searchParams.get('id') === shortIDs[0]);
@@ -100,13 +99,16 @@ const BASE = 'http://127.0.0.1:18483/plugin.ui/io.github.berzionline.zoraxy.waf/
         await page.locator('#filters-toggle').click();
         // The detail card shows the full ID with copy actions.
         await page.locator('#event-list .event-link').first().click();
-        check(`${width} detail id`, /^Event ID [0-9a-f]{32} · Copy ID · Copy link$/.test((await page.locator('#event-card .event-id-line').textContent()).replace(/\s+/g, ' ').trim()), await page.locator('#event-card .event-id-line').textContent());
+        check(`${width} detail id`, /^Event ID [0-9a-f]{32} Copy ID · Copy link$/.test((await page.locator('#event-card .event-id-line').textContent()).replace(/\s+/g, ' ').trim()), await page.locator('#event-card .event-id-line').textContent());
         await page.locator('#event-list .event-link').first().click();
       }
       const st = await page.evaluate(async () => (await (await fetch('api/summary')).json()).history);
-      const b = await follow('not blocked 24 h', () => page.locator('#hm-recorded').click(), {action: 'would_block', until: null});
+      const b = await follow('own network 24 h', () => page.locator('#hm-own').click(), {action: 'blocked,would_block', means: 'own', until: null});
+      check(`${width} own network: rows`, b.rows.length > 0 && b.rows.every(e => e.client_ip === '10.0.0.41'), String(b.rows.length));
+      // Its host name under the IP.
+      check(`${width} client name`, /10\.0\.0\.41\s*desk\.example/.test(await page.locator('#event-list').innerText()), (await page.locator('#event-list').innerText()).slice(0, 300));
       check(`${width} 24 h starts at the first hour bucket`, Date.parse(b.q.get('since')) === Date.parse(st.hours[0].time), b.q.get('since') + ' / ' + st.hours[0].time);
-      const h = await follow('top target', () => page.locator('#top-hosts').getByRole('link', {name: 'Events ›'}).first().click(), {action: 'blocked,would_block', attacks: '1', since: true, until: null, rule_ids: null, limit_kind: null});
+      const h = await follow('top target', () => page.locator('#top-hosts').getByRole('link', {name: 'Events ›'}).first().click(), {action: 'blocked,would_block', means: 'attack', since: true, until: null, rule_ids: null, limit_kind: null});
       check(`${width} top target: host`, h.q.get('host') && h.rows.every(e => e.host === h.q.get('host') || e.route_id === h.q.get('host')), h.q.get('host') + ' / ' + host);
       check(`${width} top target: host select`, await page.locator('#filter-host').inputValue() === h.q.get('host'));
       check(`${width} top target: period select`, ['today', '7d', '30d'].includes(await page.locator('#filter-period').inputValue()), await page.locator('#filter-period').inputValue());
@@ -135,8 +137,7 @@ const BASE = 'http://127.0.0.1:18483/plugin.ui/io.github.berzionline.zoraxy.waf/
       // Diagnostics is a card of the overview, not a disclosure.
       await overview();
       check(`${width} diagnostics card`, await page.locator('#activity .card.diagnostics h4').isVisible() && await page.locator('#activity details.advanced').count() === 0);
-      // Top sources name an own-network IP.
-      check(`${width} source name`, /desk\.example/.test(await page.locator('#top-ips').innerText()));
+      check(`${width} own network is no attack source`, !/10\.0\.0\.41/.test(await page.locator('#top-ips').innerText()) && /203\.0\.113\.10/.test(await page.locator('#top-ips').innerText()));
       // Selects in the product's style.
       const sel = await page.evaluate(() => { const s = getComputedStyle(document.getElementById('filter-host')); return [s.appearance, s.borderTopLeftRadius, s.height].join(' '); });
       check(`${width} select style`, sel === 'none 10px 44px', sel);

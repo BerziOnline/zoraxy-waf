@@ -96,7 +96,7 @@ func TestSummaryAndWidgetFromRealState(t *testing.T) {
 	if wd.State != "off" || wd.Headline != "Inspection off" || len(wd.Metrics) != 4 || wd.Metrics[0].Value != "3" || len(wd.Spark) != 24 || wd.Bars[0].Label != "SQL injection" {
 		t.Fatalf("widget %+v", wd)
 	}
-	if wd.Metrics[0].Note != "no 7-day reference yet" {
+	if wd.Metrics[0].Note != "3 not blocked (learning or report only) · no 7-day reference yet" {
 		t.Fatalf("a first-day install has no complete day to average: %q", wd.Metrics[0].Note)
 	}
 	if w := call(h, "GET", "/ui/api/widget", "", "", ""); w.Code != 403 {

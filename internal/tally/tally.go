@@ -11,6 +11,7 @@
 package tally
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"hash/fnv"
@@ -32,7 +33,7 @@ const (
 	version  = 1
 )
 
-// Attack is one blocked or would-be-blocked request.
+// Attack is one attack from outside (events.MeansAttack), blocked or recorded.
 type Attack struct {
 	Time     time.Time
 	IP       string
@@ -72,6 +73,9 @@ type day struct {
 	Rules     map[string]*keyStat `json:"rules"`
 	Cats      map[string]*keyStat `json:"cats"`
 	Countries map[string]*keyStat `json:"countries"`
+	// Mixed: also holds your own network and mere limits. An older version
+	// counted the day and the event log could no longer sort it.
+	Mixed bool `json:"mixed,omitempty"`
 }
 
 func newDay() *day {
@@ -94,6 +98,7 @@ type Store struct {
 	dirty   map[string]bool // days changed since the last flush
 	legacy  bool            // tally.json still to be replaced by day files
 	fresh   bool
+	old     map[string]bool // days an older version counted, until Rebuild
 }
 
 // dayFile is one day on disk; only days that changed are written again.
@@ -101,6 +106,9 @@ type dayFile struct {
 	Version int    `json:"version"`
 	Day     string `json:"day"`
 	Data    *day   `json:"data"`
+	// Sorted: attacks from outside only. Older versions also counted the own
+	// network and requests stopped by a limit.
+	Sorted bool `json:"sorted,omitempty"`
 }
 
 // New loads the day files in <dir>/tally/ (and once the older single
@@ -110,7 +118,7 @@ func New(dir string, loc *time.Location) *Store {
 	if loc == nil {
 		loc = time.Local
 	}
-	s := &Store{path: filepath.Join(dir, fileName), dir: filepath.Join(dir, "tally"), loc: loc, days: map[string]*day{}, dirty: map[string]bool{}, fresh: true}
+	s := &Store{path: filepath.Join(dir, fileName), dir: filepath.Join(dir, "tally"), loc: loc, days: map[string]*day{}, dirty: map[string]bool{}, fresh: true, old: map[string]bool{}}
 	load := func(k string, d *day) {
 		for _, m := range []map[string]*keyStat{d.Hosts, d.Rules, d.Cats, d.Countries} {
 			for _, ks := range m {
@@ -131,6 +139,7 @@ func New(dir string, loc *time.Location) *Store {
 			for k, d := range f.Days {
 				if d != nil {
 					load(k, d)
+					s.old[k] = true
 					s.dirty[k] = true // written as day files with the next flush
 				}
 			}
@@ -147,6 +156,9 @@ func New(dir string, loc *time.Location) *Store {
 		if json.Unmarshal(b, &f) == nil && f.Version == version && f.Data != nil && f.Day+".json" == filepath.Base(n) {
 			load(f.Day, f.Data) // a day file is newer than the legacy file
 			delete(s.dirty, f.Day)
+			if delete(s.old, f.Day); !f.Sorted {
+				s.old[f.Day] = true
+			}
 		}
 	}
 	return s
@@ -169,6 +181,61 @@ func (s *Store) Fresh() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.fresh
+}
+
+// Unsorted reports days an older version counted.
+func (s *Store) Unsorted() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.old) > 0
+}
+
+// Stored is a request an older version counted as an attack, from the event
+// log; Outside tells whether it still counts.
+type Stored struct {
+	Attack
+	Outside bool
+}
+
+// Rebuild counts the days of an older version again, once. A day the event
+// log no longer holds completely stays as it is, marked as mixed.
+func (s *Store) Rebuild(list []Stored) {
+	s.mu.Lock()
+	held := map[string]uint64{}
+	for _, a := range list {
+		held[s.dayKey(a.Time)]++
+	}
+	country, again := map[string]string{}, map[string]bool{}
+	for k := range s.old {
+		d := s.days[k]
+		if d == nil {
+			continue
+		}
+		s.dirty[k] = true // written with the mark
+		var counted uint64
+		for _, c := range d.Cats {
+			counted += c.Count
+		}
+		if held[k] < counted {
+			d.Mixed = true
+			continue
+		}
+		again[k] = true
+		for ip, st := range d.IPs {
+			if st.Country != "" {
+				country[ip] = st.Country // looked up after the event was stored
+			}
+		}
+		s.days[k] = newDay()
+	}
+	s.old = map[string]bool{}
+	s.mu.Unlock()
+	for _, a := range list {
+		if a.Outside && again[s.dayKey(a.Time)] {
+			a.Country = cmp.Or(a.Country, country[a.IP])
+			s.Add(a.Attack)
+		}
+	}
 }
 
 func (s *Store) dayKey(t time.Time) string { return t.In(s.loc).Format(time.DateOnly) }
@@ -295,6 +362,7 @@ func (s *Store) prune(now time.Time) {
 	for k := range s.days {
 		if k < limit {
 			delete(s.days, k)
+			delete(s.old, k)
 			s.dirty[k] = true // its file goes with the next flush
 		}
 	}
@@ -316,7 +384,7 @@ func (s *Store) Flush() error {
 	changed := s.dirty
 	s.dirty = map[string]bool{}
 	f := s.snapshotLocked(changed)
-	legacy := s.legacy
+	legacy, old := s.legacy, maps.Clone(s.old)
 	s.mu.Unlock()
 	var failed []string
 	var first error
@@ -326,7 +394,7 @@ func (s *Store) Flush() error {
 		for k := range changed {
 			var err error
 			if d, kept := f.Days[k]; kept {
-				err = s.writeDay(k, d)
+				err = s.writeDay(k, d, !old[k])
 			} else if err = os.Remove(filepath.Join(s.dir, k+".json")); errors.Is(err, os.ErrNotExist) {
 				err = nil
 			}
@@ -350,13 +418,13 @@ func (s *Store) Flush() error {
 	return first
 }
 
-func (s *Store) writeDay(k string, d *day) error {
+func (s *Store) writeDay(k string, d *day, sorted bool) error {
 	for _, m := range []map[string]*keyStat{d.Hosts, d.Rules, d.Cats, d.Countries} {
 		for _, ks := range m {
 			sort.Slice(ks.IPs, func(i, j int) bool { return ks.IPs[i] < ks.IPs[j] })
 		}
 	}
-	b, err := json.Marshal(dayFile{Version: version, Day: k, Data: d})
+	b, err := json.Marshal(dayFile{Version: version, Day: k, Data: d, Sorted: sorted})
 	if err != nil {
 		return err
 	}
@@ -387,7 +455,7 @@ func (s *Store) snapshotLocked(only map[string]bool) file {
 			c.Hosts, c.Cats = slices.Clone(st.Hosts), slices.Clone(st.Cats)
 			ips[ip] = &c
 		}
-		f.Days[k] = &day{IPsFull: d.IPsFull, IPs: ips, Hosts: listed(d.Hosts), Rules: listed(d.Rules), Cats: listed(d.Cats), Countries: listed(d.Countries)}
+		f.Days[k] = &day{IPsFull: d.IPsFull, IPs: ips, Hosts: listed(d.Hosts), Rules: listed(d.Rules), Cats: listed(d.Cats), Countries: listed(d.Countries), Mixed: d.Mixed}
 	}
 	return f
 }
@@ -446,17 +514,20 @@ type IPRow struct {
 
 // Period is everything a ranking or report needs for [from, to).
 type Period struct {
-	From        time.Time `json:"from"`
-	To          time.Time `json:"to"`
-	Since       time.Time `json:"since,omitzero"` // first day on record; later than From = incomplete period
-	Attacks     uint64    `json:"attacks"`
-	DistinctIPs int       `json:"distinct_ips"`
-	MoreIPs     bool      `json:"more_ips,omitempty"` // IPs were given up: at least DistinctIPs
-	Hosts       []Row     `json:"hosts"`
-	Rules       []Row     `json:"rules"`
-	Categories  []Row     `json:"categories"`
-	Countries   []Row     `json:"countries"`
-	IPs         []IPRow   `json:"ips"`
+	From  time.Time `json:"from"`
+	To    time.Time `json:"to"`
+	Since time.Time `json:"since,omitzero"` // first day on record; later than From = incomplete period
+	// MixedUntil: up to this day the counts also hold your own network and
+	// mere limits (see day.Mixed); nil when no day of the period does.
+	MixedUntil  *time.Time `json:"mixed_until,omitempty"`
+	Attacks     uint64     `json:"attacks"`
+	DistinctIPs int        `json:"distinct_ips"`
+	MoreIPs     bool       `json:"more_ips,omitempty"` // IPs were given up: at least DistinctIPs
+	Hosts       []Row      `json:"hosts"`
+	Rules       []Row      `json:"rules"`
+	Categories  []Row      `json:"categories"`
+	Countries   []Row      `json:"countries"`
+	IPs         []IPRow    `json:"ips"`
 }
 
 // Period sums the days whose local date lies in [from, to) and returns the
@@ -475,6 +546,13 @@ func (s *Store) Period(from, to time.Time, n int) Period {
 		}
 		if k < a || k > b {
 			continue
+		}
+		if d.Mixed {
+			if t, err := time.ParseInLocation(time.DateOnly, k, s.loc); err == nil {
+				if t = t.AddDate(0, 0, 1); out.MixedUntil == nil || t.After(*out.MixedUntil) {
+					out.MixedUntil = &t
+				}
+			}
 		}
 		hosts.add(d.Hosts)
 		rules.add(d.Rules)

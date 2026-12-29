@@ -1,4 +1,5 @@
-import {defaultExpiry,effectiveLimits,removeAddressPart} from './limit-policy.js';
+import {ANY,defaultExpiry,effectiveLimits,removeAddressPart} from './limit-policy.js';
+import {readable} from './learning-scope.js';
 
 export const expiredRule=c=>c.expired_exceptions==='keep'?'still applied until you decide':'not applied now';
 const DAY=86400000;
@@ -34,7 +35,7 @@ export function inventory(c,activity={},now=new Date(),routeFor=()=> ''){
  for(const p of c.path_budgets||[]){const parts=[];
   for(const [part,label] of [['upload','Large uploads'],['structured','Large app data']])if(p[part+'_oversize'])parts.push([part,`${label} (${p[part+'_oversize']==='reject'?'reject':'check the beginning'})`]);
   if(p.body_max_fields||p.url_max_fields||p.field_overflow||p.url_field_overflow){const body=p.body_max_fields,url=p.url_max_fields;parts.push(['fields',body===url&&body?`Many fields (up to ${body})`:body||url?`Many fields (app: ${body||'default'}, URL: ${url||'default'})`:'Extra field handling']);}
-  for(const [part,label] of parts)rows.push({key:JSON.stringify(['address',p.id,part]),host:p.host,address:p.id,part,items:[p],risk:part==='structured'||firstWildcard(p.path),shared:parts.length>1,removalLoosens:removalLoosens(part,p,effectiveLimits(c,p.host,{},routeFor(p.host))),text:`${label} at ${p.method} ${p.path.replaceAll('{id}','(any ID)')}.`,last:Date.parse(activity.addresses?.[p.id])||0});
+  for(const [part,label] of parts)rows.push({key:JSON.stringify(['address',p.id,part]),host:p.host,address:p.id,part,items:[p],risk:part==='structured'||firstWildcard(p.path)||p.path.includes(ANY),shared:parts.length>1,removalLoosens:removalLoosens(part,p,effectiveLimits(c,p.host,{},routeFor(p.host))),text:`${label} at ${p.method} ${readable(p.path)}.`,last:Date.parse(activity.addresses?.[p.id])||0});
  }
  const stamp=+now,soon=30*DAY;
  for(const r of rows){const dates=r.items.filter(x=>!x.no_expiry&&x.expires_at).map(x=>Date.parse(x.expires_at));const at=Math.min(...dates);r.due=at<=stamp;r.soon=dates.some(t=>t>stamp&&t<=stamp+soon);const mixed=r.items.some(x=>(x.expires_at||'')!==(r.items[0]?.expires_at||''));
@@ -44,7 +45,7 @@ export function inventory(c,activity={},now=new Date(),routeFor=()=> ''){
   r.extendable=r.items.length>0&&dates.length===r.items.length&&dates.some(t=>t<Date.parse(defaultExpiry(now)));
   r.reactivates=r.due&&c.expired_exceptions==='disable';
   r.suggestion=r.risk&&!r.method?'Review individually — covers more than one address.':r.reactivates?'Review individually — extending switches it on again.':r.removalLoosens?'Review individually — removing makes this address less strict.':r.method?'Review individually — extra methods have no match history.':r.last?(r.extendable?'Suggested: Extend':'No extension needed.'):activity.since?'Suggested: Remove':'Review individually — no stored match history.';
-  const first=r.items[0],where=`${first?.method||r.method||'any method'} ${r.host}${first?.path||''}`,checks=r.address?({upload:'host upload limits',structured:'host app-data limits',fields:'host field limits'})[r.part]:r.profile?'checks from outside this profile':r.method?'the default method restrictions':r.items.some(i=>i.all_rules)?'all rule checks':[...new Set(r.items.map(i=>checkName(i.rule_id)))].join(' and ')+' checks';
+  const first=r.items[0],where=`${first?.method||r.method||'any method'} ${r.host}${r.address?readable(first.path):first?.path||''}`,checks=r.address?({upload:'host upload limits',structured:'host app-data limits',fields:'host field limits'})[r.part]:r.profile?'checks from outside this profile':r.method?'the default method restrictions':r.items.some(i=>i.all_rules)?'all rule checks':[...new Set(r.items.map(i=>checkName(i.rule_id)))].join(' and ')+' checks';
   const aliases=r.items.some(x=>x.rule_id&&!x.exact_host&&!x.source);
   r.effect=`If you remove: ${checks} ${r.reactivates?'continue to apply':'apply again'} at ${where}${aliases?' and its route aliases':''}.`+(r.profile?' Extra methods stay unchanged.':'');
   r.extendEffect=r.reactivates||r.suggestion==='Suggested: Extend'?`If you extend: applies ${r.reactivates?'again ':''}until ${date(defaultExpiry(now))}.`:'';

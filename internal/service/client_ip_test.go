@@ -131,13 +131,16 @@ func TestClientIPVerifiedNeedsAgreeingForwardHeaders(t *testing.T) {
 	}
 }
 
-type clientIPRecorder struct{ seen string }
+type clientIPRecorder struct {
+	seen string
+	last *engine.Request
+}
 
 func (e *clientIPRecorder) Capabilities() engine.Capabilities { return engine.Capabilities{} }
 func (e *clientIPRecorder) Health() engine.Health             { return engine.Health{} }
 func (e *clientIPRecorder) Close() error                      { return nil }
 func (e *clientIPRecorder) Inspect(_ context.Context, r *engine.Request, _ engine.Options) (engine.Decision, error) {
-	e.seen = r.ClientIP
+	e.seen, e.last = r.ClientIP, r
 	return engine.Decision{Interrupted: true, Status: 403}, nil
 }
 

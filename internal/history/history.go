@@ -30,6 +30,13 @@ type Counts struct {
 	// the decision above (RecordPartial). An attribute of requests counted
 	// above, not a decision of its own: not part of Total.
 	Partial uint64 `json:"partial"`
+	// Own and Limited are parts of Blocked + WouldBlock (events.Meaning): rule
+	// hits from your own network, and requests only a limit stopped. Passed is
+	// the share of each that was recorded, not blocked.
+	Own           uint64 `json:"own,omitempty"`
+	OwnPassed     uint64 `json:"own_passed,omitempty"`
+	Limited       uint64 `json:"limited,omitempty"`
+	LimitedPassed uint64 `json:"limited_passed,omitempty"`
 }
 
 func (c *Counts) add(o Counts) {
@@ -39,14 +46,34 @@ func (c *Counts) add(o Counts) {
 	c.Error += o.Error
 	c.Oversize += o.Oversize
 	c.Partial += o.Partial
+	c.Own += o.Own
+	c.OwnPassed += o.OwnPassed
+	c.Limited += o.Limited
+	c.LimitedPassed += o.LimitedPassed
 }
 
 // NotFullyInspected: engine errors and overload (not inspected) plus requests
 // that reached their service partly inspected.
 func (c Counts) NotFullyInspected() uint64 { return c.Error + c.Partial }
 
-// Attacks are decisions where the engine found an attack, regardless of mode.
-func (c Counts) Attacks() uint64 { return c.Blocked + c.WouldBlock }
+// Flagged is every blocked or recorded request, whatever it means.
+func (c Counts) Flagged() uint64 { return c.Blocked + c.WouldBlock }
+
+// Hits are the flagged requests in which a rule found something.
+func (c Counts) Hits() uint64 { return less(c.Flagged(), c.Limited) }
+
+// Attacks are the hits from outside, regardless of mode.
+func (c Counts) Attacks() uint64 { return less(c.Hits(), c.Own) }
+
+// AttacksPassed is the share of Attacks that reached its service.
+func (c Counts) AttacksPassed() uint64 { return less(c.WouldBlock, c.OwnPassed+c.LimitedPassed) }
+
+func less(a, b uint64) uint64 {
+	if b > a {
+		return 0
+	}
+	return a - b
+}
 
 // Total is every inspected request in the bucket.
 func (c Counts) Total() uint64 { return c.Allowed + c.Blocked + c.WouldBlock + c.Error + c.Oversize }
@@ -88,6 +115,10 @@ type file struct {
 	Version       int       `json:"version"`
 	Hours         []bucket  `json:"hours"`
 	RecoveredFile string    `json:"recovered_file,omitempty"`
+	// Sorted: Own and Limited are recorded. Files of older versions lack it.
+	Sorted bool `json:"sorted,omitempty"`
+	// MixedUntil: hours before this unix time could not be sorted any more.
+	MixedUntil int64 `json:"mixed_until,omitempty"`
 }
 
 // Point is one chart bar: the bucket start and its counts.
@@ -110,6 +141,11 @@ type Summary struct {
 	DaysKnown int     `json:"days_known"` // complete local days on record before today, at most 30
 	UsualDay  float64 `json:"usual_day"`  // attacks per day over the UsualDays complete days before today
 	UsualDays int     `json:"usual_days"` // min(DaysKnown, 7); 0: no usual day yet
+	// MixedUntil: up to this day the counts of attacks also hold the own
+	// network and mere limits (an older version counted them); nil when none
+	// of the days shown does.
+	MixedUntil *time.Time `json:"mixed_until,omitempty"`
+	UsualHits  float64    `json:"-"` // as UsualDay, with your own network (the attack alert counts it)
 	// PartialH24: per host, requests of the last 24 hours that passed partly inspected.
 	PartialH24    []HostPartial `json:"partial_h24"`
 	StorageError  string        `json:"storage_error,omitempty"`
@@ -129,6 +165,8 @@ type Store struct {
 	loadErr       error // prevents any overwrite when existing history could not be read or preserved
 	writeErr      error
 	recoveredFile string
+	unsorted      bool
+	mixedUntil    int64
 }
 
 // New loads <dir>/history.json; a missing or unreadable file starts empty (the
@@ -155,6 +193,7 @@ func New(dir string, now func() time.Time) *Store {
 			if f.RecoveredFile != "" {
 				s.recoveredFile = filepath.Base(f.RecoveredFile)
 			}
+			s.unsorted, s.mixedUntil = !f.Sorted && len(f.Hours) > 0, f.MixedUntil
 			for _, h := range f.Hours {
 				c := h.Counts
 				s.buckets[h.T] = &c
@@ -208,6 +247,10 @@ func hour(t time.Time) int64 { return t.Unix() - t.Unix()%3600 }
 func (s *Store) Record(action string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.recordLocked(action)
+}
+
+func (s *Store) recordLocked(action string) *Counts {
 	now := s.now()
 	h := hour(now)
 	c := s.buckets[h]
@@ -228,9 +271,82 @@ func (s *Store) Record(action string) {
 	case "oversize":
 		c.Oversize++
 	default:
-		return
+		return c
 	}
 	s.dirty = true
+	return c
+}
+
+// RecordFlagged counts a blocked or recorded request and what it means
+// (events.Meaning).
+func (s *Store) RecordFlagged(action, meaning string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if c := s.recordLocked(action); action == "blocked" || action == "would_block" {
+		c.sort(meaning, action == "would_block", 1)
+	}
+}
+
+// sort never assigns more requests than the hour counted.
+func (c *Counts) sort(meaning string, passed bool, n uint64) {
+	free := less(c.Blocked, c.Own+c.Limited-c.OwnPassed-c.LimitedPassed)
+	if passed {
+		free = c.AttacksPassed()
+	}
+	n = min(n, free)
+	total, through := &c.Own, &c.OwnPassed
+	switch meaning {
+	case "own":
+	case "limit":
+		total, through = &c.Limited, &c.LimitedPassed
+	default:
+		return
+	}
+	*total += n
+	if passed {
+		*through += n
+	}
+}
+
+// Unsorted: the hours on record come from a version that did not keep Own and
+// Limited apart.
+func (s *Store) Unsorted() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.unsorted
+}
+
+// Flagged is a stored blocked or recorded request, for Sort.
+type Flagged struct {
+	Time    time.Time
+	Meaning string
+	Passed  bool
+	Count   uint64
+}
+
+// Sort assigns the requests the event log still holds to the hours on record,
+// once after the update. Hours it no longer holds completely keep counting
+// the rest as attacks (Summary.MixedUntil).
+func (s *Store) Sort(list []Flagged) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.unsorted {
+		return
+	}
+	held := map[int64]uint64{}
+	for _, f := range list {
+		h := hour(f.Time)
+		held[h] += f.Count
+		if c := s.buckets[h]; c != nil {
+			c.sort(f.Meaning, f.Passed, f.Count)
+		}
+	}
+	for h, c := range s.buckets {
+		if held[h] < c.Flagged() {
+			s.mixedUntil = max(s.mixedUntil, h+3600)
+		}
+	}
+	s.unsorted, s.dirty = false, true
 }
 
 func (s *Store) prune(now time.Time) {
@@ -338,7 +454,7 @@ func (s *Store) Flush() error {
 		s.mu.Unlock()
 		return nil
 	}
-	f := file{Version: 1, RecoveredFile: s.recoveredFile, FieldCosts: append([]float64(nil), s.fieldCosts...)}
+	f := file{Version: 1, Sorted: !s.unsorted, MixedUntil: s.mixedUntil, RecoveredFile: s.recoveredFile, FieldCosts: append([]float64(nil), s.fieldCosts...)}
 	hours := map[int64]*bucket{}
 	for t, c := range s.buckets {
 		hours[t] = &bucket{T: t, Counts: *c}
@@ -472,6 +588,11 @@ func (s *Store) Summary(loc *time.Location) Summary {
 		start := midnight.AddDate(0, 0, -i)
 		out.Days = append(out.Days, Point{Time: start, Counts: s.sum(start, start.AddDate(0, 0, 1))})
 	}
+	if t := time.Unix(s.mixedUntil-1, 0).In(loc); s.mixedUntil > 0 {
+		if day := time.Date(t.Year(), t.Month(), t.Day()+1, 0, 0, 0, 0, loc); day.After(out.Days[0].Time) {
+			out.MixedUntil = &day
+		}
+	}
 	first := int64(0)
 	for t := range s.buckets {
 		if first == 0 || t < first {
@@ -494,7 +615,8 @@ func (s *Store) Summary(loc *time.Location) Summary {
 	}
 	// The usual day: the average of the complete days before today, at most 7.
 	if out.UsualDays = min(out.DaysKnown, 7); out.UsualDays > 0 {
-		out.UsualDay = float64(s.sum(midnight.AddDate(0, 0, -out.UsualDays), midnight).Attacks()) / float64(out.UsualDays)
+		usual := s.sum(midnight.AddDate(0, 0, -out.UsualDays), midnight)
+		out.UsualDay, out.UsualHits = float64(usual.Attacks())/float64(out.UsualDays), float64(usual.Hits())/float64(out.UsualDays)
 	}
 	return out
 }

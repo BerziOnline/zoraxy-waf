@@ -63,16 +63,16 @@ const base = 'http://127.0.0.1:18483/plugin.ui/io.github.berzionline.zoraxy.waf/
   await shot('events-partial-light');
   await page.locator('#chips [data-chip=""]').click();
   await tab('exceptions'); await page.locator('#exception-filter').selectOption(''); await page.locator('#exception-policy').filter({ hasText: '1 expired' }).waitFor(); await shot('exceptions-hosts-light'); await showRow(page, '/api/import'); await page.locator('#exception-list tbody tr').filter({ hasText: '/api/import' }).filter({ hasText: 'Keep requests with extra app fields; other checks still apply' }).waitFor(); await shot('exceptions-light');
-  await page.locator('#exception-add').click(); await page.locator('#exception-rule').fill('941100'); await page.locator('#exception-host').fill('shop.example.com'); await page.locator('#exception-path').fill('/search'); await page.locator('#exception-reason').fill('Product search with HTML markup, checked');
+  await page.locator('#exception-add').click(); await page.locator('#exception-manual').click(); await page.locator('#exception-rule').fill('941100'); await page.locator('#exception-host').fill('shop.example.com'); await page.locator('#exception-path').fill('/search'); await page.locator('#exception-reason').fill('Product search with HTML markup, checked');
   await shot('editor-date-light'); await page.locator('#exception-never').check(); await shot('editor-never-light'); await page.locator('#exception-cancel').click();
   // The widest kind of exception (no rule inspects the field) may never expire too; the editor says what a date would be good for.
-  await showRow(page, '/application/o/token/'); await page.locator('#exception-list tbody tr').filter({ hasText: '/application/o/token/' }).getByRole('link', { name: 'Change review date ›' }).click(); await page.locator('#expiry-never').check();
-  { const t = await page.locator('#expiry-scope').textContent(); if (!t.includes('without an expiry date. No rule inspects this field. With a date you are reminded once a year to check that the service behind login.example.com still only compares this value and never interprets it.')) throw new Error('hint for a never-expiring field exception missing: ' + t); }
-  await shot('field-never-light'); await page.locator('#expiry-cancel').click();
-  await showRow(page, '/hooks/*'); await page.locator('#exception-list tbody tr').filter({ hasText: '/hooks/*' }).getByRole('link', { name: 'Change review date ›' }).click(); await page.locator('#expiry-never').check();
-  { const t = await page.locator('#expiry-scope').textContent(); if (t.includes('No rule inspects')) throw new Error('the hint belongs to field exceptions only: ' + t); } await page.locator('#expiry-cancel').click();
+  await showRow(page, '/application/o/token/'); await page.locator('#exception-list tbody tr').filter({ hasText: '/application/o/token/' }).getByRole('link', { name: 'Change review date ›' }).click(); await page.locator('#exception-never').check();
+  { const t = await page.locator('#exception-scope').textContent(); if (!t.includes('No rule inspects this field. With a date you are reminded once a year to check that the service behind login.example.com still only compares this value and never interprets it.')) throw new Error('hint for a never-expiring field exception missing: ' + t); }
+  await shot('field-never-light'); await page.locator('#exception-cancel').click();
+  await showRow(page, '/hooks/*'); await page.locator('#exception-list tbody tr').filter({ hasText: '/hooks/*' }).getByRole('link', { name: 'Change review date ›' }).click(); await page.locator('#exception-never').check();
+  { const t = await page.locator('#exception-scope').textContent(); if (t.includes('No rule inspects')) throw new Error('the hint belongs to field exceptions only: ' + t); } await page.locator('#exception-cancel').click();
   await showRow(page, '/hooks/*'); await page.locator('#exception-list tbody tr').filter({ hasText: '/hooks/*' }).getByRole('link', { name: 'Change review date ›' }).click(); await shot('line-expiry-light');
-  await page.locator('#expiry-never').check(); await shot('line-never-light'); await page.locator('#expiry-cancel').click();
+  await page.locator('#exception-never').check(); await shot('line-never-light'); await page.locator('#exception-cancel').click();
   await tab('exceptions'); await page.getByRole('link',{name:'Change this behaviour in Settings ›'}).click(); await shot('expiry-rule-keep'); await page.locator('#expired-exceptions').selectOption('disable'); await shot('settings-disable-light'); await page.locator('#expired-exceptions').selectOption('keep');
   await tab('alerts'); await shot('alerts-plain-light');
   await page.locator('#sink-format').selectOption('email'); await page.locator('#sink-name').fill('Ops mailbox'); await page.locator('#sink-to').fill('ops@example.com, security@example.com'); await page.locator('#sink-add').click();
@@ -84,8 +84,8 @@ const base = 'http://127.0.0.1:18483/plugin.ui/io.github.berzionline.zoraxy.waf/
   await page.evaluate(() => localStorage.removeItem('theme'));
   await page.setViewportSize({ width: 390, height: 844 }); await page.reload(); await page.locator('#notice').waitFor({ state: 'hidden' });
   await tab('exceptions'); await page.locator('#exception-filter').selectOption(''); await shot('exceptions-hosts-mobile'); await showRow(page, '/hooks/*'); await shot('exceptions-mobile');
-  await showRow(page, '/hooks/*'); await page.locator('#exception-list tbody tr').filter({ hasText: '/hooks/*' }).getByRole('link', { name: 'Change review date ›' }).click(); await shot('line-expiry-mobile'); await page.locator('#expiry-cancel').click();
-  await page.locator('#exception-add').click(); await shot('editor-mobile'); await page.locator('#exception-cancel').click();
+  await showRow(page, '/hooks/*'); await page.locator('#exception-list tbody tr').filter({ hasText: '/hooks/*' }).getByRole('link', { name: 'Change review date ›' }).click(); await shot('line-expiry-mobile'); await page.locator('#exception-cancel').click();
+  await page.locator('#exception-add').click(); await page.locator('#exception-manual').click(); await shot('editor-mobile'); await page.locator('#exception-cancel').click();
   await tab('settings'); await shot('settings-mobile');
   await tab('alerts'); await page.locator('#sink-format').selectOption('email'); await shot('alerts-mail-mobile');
   await page.close();

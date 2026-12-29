@@ -69,7 +69,7 @@ func (s *Service) knownOversizeAtCapacity(snap *snapshot, e config.Effective, p 
 	}
 	s.mu.Unlock()
 	if result.Action == "deny" {
-		s.hist.Record(ev.Action)
+		s.hist.RecordFlagged(ev.Action, events.MeansLimit)
 	} else {
 		s.hist.Record(events.ActionError)
 	}

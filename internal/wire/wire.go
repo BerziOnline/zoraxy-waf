@@ -5,6 +5,7 @@ package wire
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -98,6 +99,8 @@ type InspectPayload struct {
 	BodyTruncated   bool   `json:"body_truncated"`
 	ProtocolVersion int    `json:"protocol_version,omitempty"`
 	RouteID         string `json:"route_id,omitempty"`
+	HostHeader      string `json:"-"` // Host as it was sent; Host then holds the name Zoraxy routes by
+	HeadCut         bool   `json:"-"` // the call was too long to read; only its first fields and the client are known
 }
 
 type InspectResult struct {
@@ -107,9 +110,42 @@ type InspectResult struct {
 	EventID string `json:"event_id,omitempty"`
 }
 
+// What comes before the body has its own limits. Web servers usually stop at
+// 8 to 32 KiB, Zoraxy only at 1 MiB, and the rules read all of it: a long
+// cookie takes them more time than a body of the same size.
+const (
+	maxHead        = 32 << 10 // for the address, and for all headers together
+	maxMethod      = 32
+	headerOverhead = 32 // per header, as HTTP/2 counts them (RFC 9113, 6.5.2)
+)
+
+// HeadStatus is the refusal for a request with a method, address or headers
+// too long to check, or without an address: 400, 414 or 431, otherwise 0. The caller answers with it
+// as a decision. As an error of the call it would open a way around the WAF:
+// Zoraxy forwards a request whenever a call fails.
+func (p InspectPayload) HeadStatus() int {
+	size := len("Host") + max(len(p.Host), len(p.HostHeader)) + headerOverhead
+	for k, values := range p.Header {
+		for _, v := range values {
+			size += len(k) + len(v) + headerOverhead
+		}
+	}
+	switch {
+	case p.HeadCut, size > maxHead:
+		return 431
+	case p.RequestURI == "", !isToken(p.Method): // "CONNECT  HTTP/1.1" has no address
+		return 400
+	case len(p.RequestURI) > maxHead:
+		return 414
+	}
+	return 0
+}
+
 // DecodeInspectPayload decodes one inspection request. Unknown fields are
 // ignored so the core can add metadata without breaking older plugins, but
 // trailing data, unsupported protocol versions and malformed requests fail.
+// A call longer than max is no error either (HeadStatus): max leaves room for
+// every request within the limits above, with its body.
 func DecodeInspectPayload(r io.Reader, max int64) (InspectPayload, error) {
 	var p InspectPayload
 	data, err := io.ReadAll(io.LimitReader(r, max+1))
@@ -117,7 +153,7 @@ func DecodeInspectPayload(r io.Reader, max int64) (InspectPayload, error) {
 		return p, fmt.Errorf("read payload: %w", err)
 	}
 	if int64(len(data)) > max {
-		return p, errors.New("payload exceeds size limit")
+		return cutPayload(data, r), nil
 	}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	if err := dec.Decode(&p); err != nil {
@@ -132,18 +168,97 @@ func DecodeInspectPayload(r io.Reader, max int64) (InspectPayload, error) {
 	if p.ProtocolVersion < 0 || p.ProtocolVersion > ProtocolVersion {
 		return InspectPayload{}, fmt.Errorf("unsupported protocol_version %d", p.ProtocolVersion)
 	}
-	if !isToken(p.Method) {
-		return InspectPayload{}, errors.New("invalid method")
-	}
-	if p.RequestURI == "" || len(p.RequestURI) > 64*1024 {
-		return InspectPayload{}, errors.New("invalid request_uri")
-	}
 	return p, nil
+}
+
+// cutPayload keeps what the start of a call that is too long tells about the
+// request, and the client and the host behind the headers. It reads the call to
+// its end without storing it: Zoraxy takes an answer for certain only once it
+// got rid of its call.
+func cutPayload(start []byte, rest io.Reader) InspectPayload {
+	p := firstFields(start)
+	p.HeadCut = true
+	// Quotes inside a value are escaped, so this is always the field itself.
+	const clientPart = 4 << 10
+	marker, window, chunk := []byte(`"remote_addr":"`), start, make([]byte, 32<<10)
+	for {
+		n, err := rest.Read(chunk)
+		window = append(window, chunk[:n]...)
+		if i := bytes.Index(window, marker); i >= 0 && (len(window)-i > clientPart || err != nil) {
+			end := firstFields(append([]byte("{"), window[i:min(len(window), i+clientPart)]...))
+			p.RemoteAddr, p.ClientIP = end.RemoteAddr, end.ClientIP
+			p.Host, p.RequestURI = cmp.Or(p.Host, end.Host), cmp.Or(p.RequestURI, end.RequestURI)
+			_, _ = io.Copy(io.Discard, rest)
+			return p
+		} else if i < 0 {
+			i = max(0, len(window)-len(marker))
+			window = append(window[:0:0], window[i:]...)
+		}
+		if err != nil {
+			return p
+		}
+	}
+}
+
+// firstFields decodes the fields of a call one by one, up to the first one
+// that is incomplete. Of an incomplete host or address it keeps the start:
+// Zoraxy, too, finds the host by the part before the colon.
+func firstFields(data []byte) (p InspectPayload) {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	if _, err := dec.Token(); err != nil {
+		return p
+	}
+	for {
+		key, err := dec.Token()
+		if err != nil {
+			return p
+		}
+		at := int(dec.InputOffset())
+		var value any = new(json.RawMessage)
+		switch key {
+		case "method":
+			value = &p.Method
+		case "hostname", "host":
+			value = &p.Host
+		case "url", "request_uri":
+			value = &p.RequestURI
+		case "remote_addr":
+			value = &p.RemoteAddr
+		case "client_ip":
+			value = &p.ClientIP
+		}
+		if dec.Decode(value) != nil {
+			switch start := textStart(data[at:]); value {
+			case any(&p.Host):
+				p.Host = start
+			case any(&p.RequestURI):
+				p.RequestURI, _, _ = strings.Cut(start, "?")
+			}
+			return p
+		}
+	}
+}
+
+// textStart decodes the first KiB of a text value without an end (:"/path?…).
+// Less than that is no use: half a host name is another host.
+func textStart(raw []byte) (text string) {
+	raw, ok := bytes.CutPrefix(raw, []byte(`:"`))
+	if !ok || len(raw) < 1<<10 {
+		return ""
+	}
+	raw = raw[:1<<10]
+	// The last escape (\u0026) may be cut in the middle.
+	for cut := range len(`\u0026`) {
+		if json.Unmarshal([]byte(`"`+string(raw[:len(raw)-cut])+`"`), &text) == nil {
+			break
+		}
+	}
+	return text
 }
 
 // isToken reports whether s is a non-empty RFC 9110 token.
 func isToken(s string) bool {
-	if s == "" || len(s) > 32 {
+	if s == "" || len(s) > maxMethod {
 		return false
 	}
 	for _, c := range s {

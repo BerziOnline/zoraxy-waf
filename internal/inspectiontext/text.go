@@ -27,12 +27,31 @@ func FailureOutcome(action string) string {
 	}
 }
 
+// RuleBlock explains a request that also reached a limit, but that the rules
+// refused for what they found in the checked part.
+func RuleBlock(reason string, blocked bool) string {
+	why, limit := "for its size", "the size limit"
+	switch reason {
+	case "fields":
+		why, limit = "for its number of fields", "the field limit"
+	case "body_wait":
+		why, limit = "because the client stopped sending", "the interrupted transfer"
+	case "json_depth", "json_memory":
+		why, limit = "for its complex JSON", "the JSON limit"
+	}
+	if blocked {
+		return "Blocked by a rule, not " + why + "; nothing reached the app."
+	}
+	return "A rule matched, not " + limit + "; not blocked (learning/report mode)."
+}
+
 // LimitExplanation is the single wording source for notices and event details.
 // Only an explicitly completed prefix inspection may claim checked input.
 type Context struct {
 	Suggestion      *fieldbudget.Suggestion
 	CountIncomplete bool
 	MeasurementOnly bool
+	Chosen          bool // the admin chose to check only the start of large app data
 }
 
 func LimitExplanation(reason, action, content string, count, limit int, wait, inspect float64, timeout int, options ...Context) string {
@@ -85,7 +104,10 @@ func LimitExplanation(reason, action, content string, count, limit int, wait, in
 		if content == "upload" {
 			return "First part checked (form fields and start of the file); rest of the file passed. Expected for uploads."
 		}
-		return "Only the start of the body was checked; " + outcome + ". Raise the host body limit to check the whole JSON/form body."
+		if detail.Chosen {
+			return "Only the start of the body was checked, as set for this address or host; the rest passed unchecked."
+		}
+		return "Only the start of the body was checked; " + outcome + ". Raise the host body limit (at most 128 KiB) to check more of it."
 	case "body_fields", "fields", "url_fields":
 		label := "body fields"
 		if reason == "url_fields" {
@@ -122,10 +144,12 @@ func LimitExplanation(reason, action, content string, count, limit int, wait, in
 		return "The client stopped sending the body " + sent + ", so the WAF could not read the rest; " + outcome + ". Usually a slow or interrupted connection."
 	case "missing_body":
 		return "Zoraxy did not send the request body; " + outcome + ". Check body capture in Zoraxy."
+	case "request_head":
+		return "Method, address or headers are too long to check; " + outcome + ". Normal apps stay far below the limits: 32 KiB for the address, 32 KiB for all headers."
 	case "json_depth":
-		return "JSON nesting exceeds the inspection limit; " + outcome + ". Reduce nesting in the request."
+		return "JSON is nested too deep to check to the end; " + outcome + ". Normal apps do not nest this deep."
 	case "json_memory":
-		return "JSON exceeds the inspection memory budget; " + outcome + ". Send a smaller request."
+		return "JSON unpacks to more than the WAF can check in time; " + outcome + ". If your app needs this, raise the field limit for this address."
 	}
 	return ""
 }

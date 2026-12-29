@@ -1,13 +1,27 @@
 import {addressID} from './field-budget.js';
-import {defaultExpiry,idSegment} from './limit-policy.js';
+import {ANY,absorbAddresses,coversAddress,defaultExpiry,idSegment,pathError} from './limit-policy.js';
+import {readable} from './learning-scope.js';
 import {largeRequestPage} from './large-request-page.js';
+
+// Where a large upload can be allowed: this address, any ID, or any name in one place.
+export function addressChoices(path){
+ const parts=path.split('/'),general=parts.map(s=>idSegment.test(s)?'{id}':s),out=[{path,name:''}];
+ if(general.includes('{id}'))out.push({path:general.join('/'),name:''});
+ for(let i=2;i<parts.length;i++)if(parts[i]&&general[i]!=='{id}')out.push({path:general.map((s,j)=>j===i?ANY:s).join('/'),name:parts[i]});
+ return out.filter(c=>coversAddress(c.path,path));
+}
+const active=(c,p,now)=>p.no_expiry||!(Date.parse(p.expires_at)<=+now)||c.expired_exceptions==='keep';
 
 // The preview and the write path use the same conflict and expiry checks.
 export function addressReview(c,r,now=new Date()){
- const rows=(c.path_budgets||[]).filter(p=>p.host===r.host&&p.method===r.method),parts=r.path.split('/');
- const pattern=rows.some(p=>{const seg=p.path.split('/');return seg.includes('{id}')&&seg.length===parts.length&&seg.every((s,i)=>s==='{id}'?idSegment.test(parts[i]):s===parts[i]);});
- const row=rows.find(p=>p.path===r.path);
- if(pattern)return {blocked:true,note:'Already covered by an address pattern. Change it under Exceptions.'};
+ const rows=(c.path_budgets||[]).filter(p=>p.host===r.host&&p.method===r.method),covering=rows.filter(p=>p.path!==r.path&&coversAddress(p.path,r.path));
+ if(covering.some(p=>!p.path.includes(ANY)))return {blocked:true,note:'Already covered by an address pattern. Change it under Exceptions.'};
+ const wide=covering.find(p=>p.upload_oversize==='prefix'&&active(c,p,now)),row=rows.find(p=>p.path===r.path);
+ if(wide&&r.kind==='upload'&&!row)return {blocked:true,note:`Large uploads are already allowed at ${readable(wide.path)}.`};
+ const own=rowReview(c,row,now),kept=row&&!own.renew&&!own.replace;
+ return {...own,replaces:absorbAddresses({path_budgets:rows},{...r,upload_oversize:'prefix',expires_at:kept?row.expires_at:defaultExpiry(now)})};
+}
+function rowReview(c,row,now){
  if(!row)return {};
  const past=Date.parse(row.expires_at)<=+now;
  if(row.no_expiry||!row.expires_at||past&&c.expired_exceptions==='keep')return {row,renew:true,note:'The existing setting for this address will also be reviewed in 1 year.'};
@@ -19,8 +33,10 @@ export function addressReview(c,r,now=new Date()){
 // A single address row can carry several decisions. Never extend an older
 // approval or revive an expired neighbour while adding a different part.
 export function addAddressPart(c,r,kind,n,now=new Date()){
- if(!r.host||!r.method||!r.path?.startsWith('/')||/[{}*?#]/.test(r.path.split('/').filter(s=>!r.findingPattern||s!=='{id}').join('/')))throw Error('Choose an exact address or the ID pattern recorded for this decision.');
- const list=c.path_budgets||[],review=addressReview(c,r,now);
+ if(!r.host||!r.method||!r.path?.startsWith('/')||/[{}*?#]/.test(r.path.split('/').filter(s=>s!==ANY&&(!r.findingPattern||s!=='{id}')).join('/')))throw Error('Choose an exact address or the ID pattern recorded for this decision.');
+ if(r.path.includes(ANY)&&kind!=='upload')throw Error('A setting for any name in one place is for uploads only.');
+ if(r.path.includes(ANY)&&pathError(r.path,true))throw Error('Choose one place for any name.');
+ const list=c.path_budgets||[],review=addressReview(c,{...r,kind},now);
  if(review.blocked)throw Error(review.note);
  const fresh=!review.row||review.replace;
  const p=fresh?{id:addressID(),host:r.host,method:r.method,path:r.path,created_at:now.toISOString()}:{...review.row};
@@ -31,7 +47,8 @@ export function addAddressPart(c,r,kind,n,now=new Date()){
   p.field_overflow='block_notify';p.url_field_overflow='block';
  }else if(kind==='upload'||kind==='structured'){p[kind+'_oversize']='prefix';}else throw Error('Unknown address setting.');
  if(review.renew||!p.expires_at)p.expires_at=defaultExpiry(now);
- c.path_budgets=review.row?list.map(old=>old===review.row?p:old):[...list,p];
+ c.path_budgets=review.row?list.map(old=>old.id===review.row.id?p:old):[...list,p];
+ return absorbAddresses(c,p);
 }
 
 const loose=(v,s,legacy)=>!!v&&v!==s&&!(v==='legacy'&&legacy);

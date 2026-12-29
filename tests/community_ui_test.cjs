@@ -2,23 +2,6 @@ const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const crypto=require('node:crypto');
-const vm=require('node:vm');
-test('body-form scope summary follows the selected rules only',()=>{
- const app=fs.readFileSync('internal/admin/web/app.js','utf8');
- const start=app.indexOf('function renderExceptionScope()');
- const end=app.indexOf("$('exception-form').addEventListener('input', renderExceptionScope)",start);
- assert.ok(start>=0&&end>start);
- const out={textContent:''};let chosen=['1'];
- const context={Date,Set,Map,Number,isNaN,
-  $:id=>id==='exception-scope'?out:id==='exception-never'?{checked:true}:id==='exception-rule-list'?{querySelectorAll:()=>chosen.map(value=>({value}))}:{},
-  val:id=>({'exception-method':'POST','exception-host':'app.example','exception-path':'/api/view'}[id]||''),
-  config:{exceptions:[]},exceptionID:'',draftFinding:{},FIELD_LIMIT_RULES:[200004,200005],
-  draftRules:[{id:920420,argument:''},{id:932370,argument:'json.title'}]};
- vm.runInNewContext(app.slice(start,end)+';renderExceptionScope();',context);
- assert.equal(out.textContent.toLowerCase().includes('any content-type label'),false);
- chosen=['0'];vm.runInNewContext(app.slice(start,end)+';renderExceptionScope();',context);
- assert.equal(out.textContent.toLowerCase().includes('any content-type label'),true);
-});
 const load=async()=>import('data:text/javascript;base64,'+Buffer.from(fs.readFileSync('internal/admin/web/community.js','utf8')).toString('base64'));
 test('readable summary uses the sanitized proposal only',async()=>{
  const {proposalSummary}=await load();

@@ -54,9 +54,10 @@ func (s *Service) observeLimitInput(e config.Effective, p wire.InspectPayload, i
 
 func limitFindingResolved(c config.Config, host string, f *learning.Finding, now time.Time) bool {
 	e := c.EffectiveRequest(host, "", f.Method, f.Example, now)
+	// The setting must cover every address of the finding, not only its example.
 	if e.PathBudgetID != "" && strings.Contains(f.Path, "{id}") {
 		for _, p := range c.PathBudgets {
-			if p.ID == e.PathBudgetID && p.Path != f.Path {
+			if p.ID == e.PathBudgetID && !limitstats.Covers(p.Path, f.Path) {
 				return false
 			}
 		}

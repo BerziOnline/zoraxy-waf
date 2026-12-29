@@ -25,7 +25,7 @@ export function largeRecommendation(r,kind,review){
 export function largeRequestPage({page,before,next,data,el,button,cancel,commit,addressReview,addAddressPart,sizeGap}){
  const now=new Date(),expiry=defaultExpiry(now),choices=[],groups={block:[],keep:[],none:[]};
  for(const r of data.addresses)for(const kind of Object.keys(kinds))if(r[kind]){
-  const review=addressReview(next,r,now),[group,reason,fixed]=largeRecommendation(r,kind,review);
+  const review=addressReview(next,{...r,kind},now),[group,reason,fixed]=largeRecommendation(r,kind,review);
   groups[group].push({r,kind,review,reason,choice:!fixed&&group!=='none',keep:group==='keep'});
  }
  for(const r of data.unchanged||[])groups.none.push({r,kind:r.kind,reason:r.kind==='fields'?`${quantity(r.fields,'field')}, ${r.at_limit?'within':'below'} the limit.`:'Already strict.'});
@@ -57,7 +57,7 @@ export function largeRequestPage({page,before,next,data,el,button,cancel,commit,
  let pending=false;const save=button('',async()=>{
   if(pending)return;pending=true;save.disabled=true;for(const r of radios)r.disabled=true;page.setAttribute('aria-busy','true');
   try{const selected=structuredClone(next),at=new Date();for(const {r,kind,keep,review} of choices)if(keep){
-   const fresh=addressReview(next,r,at);if(date(defaultExpiry(at))!==date(expiry)||fresh.blocked||fresh.replace!==review.replace||fresh.renew!==review.renew)throw Error('The review date has changed. Reopen this page before saving.');
+   const fresh=addressReview(next,{...r,kind},at);if(date(defaultExpiry(at))!==date(expiry)||fresh.blocked||fresh.replace!==review.replace||fresh.renew!==review.renew)throw Error('The review date has changed. Reopen this page before saving.');
    addAddressPart(selected,{...r,findingPattern:r.path.split('/').includes('{id}')},kind,r.n,at);
   }await commit(selected);}catch(e){error.textContent=e.message;}finally{pending=false;save.disabled=false;for(const r of radios)r.disabled=false;page.removeAttribute('aria-busy');}
  },false,'primary');

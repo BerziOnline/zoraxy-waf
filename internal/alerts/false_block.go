@@ -21,15 +21,30 @@ type FalseBlock struct {
 	Category string // attack type of the rule
 	Where    string // part of the request ("Field “message”", "the request")
 	Count    int    // blocked requests of the pattern in the recent events
-	// Local: all of them from the own network; LocalCount: how many were.
+	// Local: all of them from your own network; LocalCount: how many were.
 	// Without any, several clients sent it over at least a day.
 	Local      bool
 	LocalCount int
 	Last       time.Time
+	// Mixed: the attack types that hit one field together. Rare for an app,
+	// so the message does not call the block a mistake.
+	Mixed []string
+	// Strong: how many checks of which type agreed on one field ("3 SQL
+	// injection checks"); "" when it could be a mistake.
+	Strong string
+	// Scan: not one pattern but a whole security test or scan (Count requests).
+	Scan *Scan
 	// Sources: the client addresses with the most of these blocks (up to 3,
 	// most first); DistinctSources counts all of them.
 	Sources         []Top
 	DistinctSources int
+}
+
+// Scan is a security test or scan: one client, many different checks.
+type Scan struct {
+	Kinds   int // different kinds of check
+	Seconds int
+	Event   string // its newest open request
 }
 
 // falseBlockMemory: how long a reported pattern that is no longer flagged is
@@ -142,6 +157,10 @@ func (n *Notifier) falseBlockAlertsLocked(now time.Time, list []FalseBlock, s Se
 	}
 	lines := make([]string, 0, falseBlockBundle)
 	for _, b := range fresh[:falseBlockBundle] {
+		if b.Scan != nil {
+			lines = append(lines, fmt.Sprintf("a security test or scan on %s (%d requests)", b.Host, b.Count))
+			continue
+		}
 		lines = append(lines, fmt.Sprintf("%s %s %s (rule %d, %d %s)", b.Host, b.Method, b.Path, b.Rule, b.Count, times(b.Count)))
 	}
 	offer("false-blocks", fresh)
@@ -152,6 +171,14 @@ func (n *Notifier) falseBlockAlertsLocked(now time.Time, list []FalseBlock, s Se
 		Fields: map[string]string{"patterns": fmt.Sprint(len(fresh))}}}
 }
 
+// andList: "A and B", "A, B and C".
+func andList(l []string) string {
+	if len(l) < 2 {
+		return strings.Join(l, "")
+	}
+	return strings.Join(l[:len(l)-1], ", ") + " and " + l[len(l)-1]
+}
+
 func falseBlockKey(pattern string) string { return "false-block:" + pattern }
 
 func times(n int) string {
@@ -159,6 +186,26 @@ func times(n int) string {
 		return "time"
 	}
 	return "times"
+}
+
+// scanAlert: one message for a whole security test or scan.
+func scanAlert(b FalseBlock, sources string) Alert {
+	title, next := "Security test or scan", "Keep them blocked on the Overview under To do; one click decides all of them."
+	if b.Local {
+		title += " from your own network"
+		next = "If this was your own test, keep them blocked on the Overview under To do; one click decides all of them. If not, check the device that sent it."
+	}
+	seconds := "1 second"
+	if b.Scan.Seconds != 1 {
+		seconds = fmt.Sprintf("%d seconds", b.Scan.Seconds)
+	}
+	fields := map[string]string{"host": b.Host, "count": fmt.Sprint(b.Count), "kinds": fmt.Sprint(b.Scan.Kinds)}
+	if !b.Last.IsZero() {
+		fields["last_seen"] = b.Last.UTC().Format(time.RFC3339)
+	}
+	return Alert{Key: falseBlockKey(b.Key), Severity: "warning", Title: title, Fields: fields,
+		Message: fmt.Sprintf("%s: %d requests of one device hit %d different kinds of check within %s. No app does that.%s Nothing changes by itself: what was blocked stays blocked. %s",
+			b.Host, b.Count, b.Scan.Kinds, seconds, sources, next)}
 }
 
 func falseBlockAlert(b FalseBlock) Alert {
@@ -190,9 +237,24 @@ func falseBlockAlert(b FalseBlock) Alert {
 		}
 		sources = " Sources: " + t + "."
 	}
-	msg := fmt.Sprintf("%s: %s %s was blocked %d %s by %s in %s. %s%s Nothing changes by itself: these requests stay blocked. "+
-		"If they are yours, allow them on the Overview under To do → flagged requests; if not, nothing to do.",
-		b.Host, b.Method, b.Path, b.Count, times(b.Count), rule, where, why, sources)
+	title, next := "Possible false block", "If they are yours, allow them on the Overview under To do → flagged requests; if not, nothing to do."
+	if b.Scan != nil {
+		return scanAlert(b, sources)
+	}
+	if len(b.Mixed) > 1 || b.Strong != "" {
+		found := b.Strong + " hit the same field"
+		if len(b.Mixed) > 1 {
+			found = andList(b.Mixed) + " in the same field"
+		}
+		title, why = "Blocked attack pattern from several addresses", found+": real attacks look like this, normal apps rarely do."
+		next = "Choose Keep blocking on the Overview under To do → flagged requests, unless you know this request (a test, or text with program code)."
+		if b.Local || b.LocalCount > 0 {
+			title = "Blocked attack pattern from your own network"
+			next += " If you do not know it, check the device that sent it."
+		}
+	}
+	msg := fmt.Sprintf("%s: %s %s was blocked %d %s by %s in %s. %s%s Nothing changes by itself: these requests stay blocked. %s",
+		b.Host, b.Method, b.Path, b.Count, times(b.Count), rule, where, why, sources, next)
 	fields := map[string]string{"host": b.Host, "method": b.Method, "path": b.Path, "rule": fmt.Sprint(b.Rule), "where": b.Where, "count": fmt.Sprint(b.Count), "origin": origin}
 	if len(b.Sources) > 0 {
 		list := make([]string, len(b.Sources))
@@ -204,5 +266,5 @@ func falseBlockAlert(b FalseBlock) Alert {
 	if !b.Last.IsZero() {
 		fields["last_seen"] = b.Last.UTC().Format(time.RFC3339)
 	}
-	return Alert{Key: falseBlockKey(b.Key), Severity: "warning", Title: "Possible false block", Message: msg, Fields: fields}
+	return Alert{Key: falseBlockKey(b.Key), Severity: "warning", Title: title, Message: msg, Fields: fields}
 }

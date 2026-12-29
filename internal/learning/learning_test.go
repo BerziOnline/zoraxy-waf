@@ -206,7 +206,7 @@ func TestOpenRemovesInterruptedWrites(t *testing.T) {
 	}
 }
 
-// Requests from the own network are the operator's automation, not a
+// Requests from your own network are the operator's automation, not a
 // scanner: they hold the host like a login. An engine that blocks without
 // naming rules leaves a finding too.
 func TestLocalClientsAndRulelessDetections(t *testing.T) {
@@ -235,7 +235,7 @@ func TestLocalClientsAndRulelessDetections(t *testing.T) {
 		t.Fatalf("a detection without rules leaves a finding: %+v", ruleless)
 	}
 	if evictScanner(&h) && (h.Findings[FindingKey("PATCH", "/hooks/abc")] == nil) {
-		t.Fatal("a finding from the own network is never evicted as a scanner")
+		t.Fatal("a finding from your own network is never evicted as a scanner")
 	}
 }
 
@@ -247,7 +247,7 @@ func TestManyLocalFindingsMeanAProxyInFront(t *testing.T) {
 		s.Record("p.example", ev(path(i), "172.18.0.2", false, 941100), false)
 	}
 	if !LocalHolds(s.Snapshot()["p.example"]) {
-		t.Fatal("a few findings from the own network hold the host")
+		t.Fatal("a few findings from your own network hold the host")
 	}
 	s.Record("p.example", ev(path(maxLocalFindings), "172.18.0.2", false, 941100), false)
 	if LocalHolds(s.Snapshot()["p.example"]) {
@@ -259,5 +259,30 @@ func TestManyLocalFindingsMeanAProxyInFront(t *testing.T) {
 	s.Record("p.example", ev("/login-finding", "172.18.0.2", true, 941100), true)
 	if h := s.Snapshot()["p.example"]; h.DroppedLogin != 0 || h.Findings[FindingKey("PATCH", "/login-finding")] == nil {
 		t.Fatalf("a login finding must evict a local one when nothing else is left: dropped_login=%d", h.DroppedLogin)
+	}
+}
+
+// Two attack types in one request and field are remembered; the same types
+// spread over several requests are not (a wiki trips them one by one).
+func TestFindingRemembersMixedAttack(t *testing.T) {
+	s := Open(t.TempDir())
+	e := ev("/api/posts", "192.168.1.8", true, 0)
+	record := func(rules ...int) []string {
+		e.Matches = nil
+		for _, r := range rules {
+			e.Matches = append(e.Matches, engine.Match{RuleID: r, Targets: []string{"ARGS:body"}})
+		}
+		s.Record("wiki.example", e, true)
+		h := s.Snapshot()["wiki.example"]
+		return h.Findings[SortedKeys(h)[0]].Mixed
+	}
+	if record(933160) != nil || record(941160) != nil {
+		t.Fatal("one type per request is no mixed attack")
+	}
+	if got := record(941100, 942100); len(got) != 2 {
+		t.Fatalf("%q", got)
+	}
+	if got := record(941160); len(got) != 2 {
+		t.Fatalf("a later harmless request must not hide it: %q", got)
 	}
 }

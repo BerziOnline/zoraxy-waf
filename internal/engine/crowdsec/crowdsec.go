@@ -13,6 +13,7 @@ package crowdsec
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -169,7 +170,7 @@ func (e *Engine) do(ctx context.Context, r *engine.Request) (engine.Decision, er
 	ua := req.Header.Get("User-Agent") // after the copy above, whatever case the client sent
 	req.Header.Set("X-Crowdsec-Appsec-Ip", r.ClientIP)
 	req.Header.Set("X-Crowdsec-Appsec-Uri", r.RawURI)
-	req.Header.Set("X-Crowdsec-Appsec-Host", r.Host)
+	req.Header.Set("X-Crowdsec-Appsec-Host", cmp.Or(r.HostHeader, r.Host))
 	req.Header.Set("X-Crowdsec-Appsec-Verb", r.Method)
 	req.Header.Set("X-Crowdsec-Appsec-Api-Key", e.key)
 	req.Header.Set("X-Crowdsec-Appsec-User-Agent", ua)
